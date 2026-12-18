@@ -42,6 +42,7 @@ type peerConfig struct {
 	password      string
 	offerStartTLS bool
 	offerSM       bool
+	omitPreAuthSM bool
 	failSMEnable  bool
 	autoAck       bool
 	answerPings   bool
@@ -251,7 +252,7 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 	}
 
 	var featureOrder []string
-	if s.cfg.offerSM {
+	if s.cfg.offerSM && !s.cfg.omitPreAuthSM {
 		featureOrder = append(featureOrder, `<sm xmlns='`+testNamespaceStreamManagement+`'/>`)
 	}
 	featureOrder = append(featureOrder, `<mechanisms xmlns='`+testNamespaceSASL+`'><mechanism>PLAIN</mechanism></mechanisms>`)

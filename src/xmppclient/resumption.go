@@ -15,14 +15,19 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
-var errStreamResumeRejected = errors.New("XMPP server rejected stream resumption")
+var (
+	errStreamResumeRejected    = errors.New("XMPP server rejected stream resumption")
+	errStreamResumeUnavailable = errors.New("XMPP server did not advertise stream resumption")
+)
 
 type resumeOutcome struct {
-	attempted bool
-	resumed   bool
-	failed    bool
-	serverH   uint64
-	streamID  string
+	attempted  bool
+	resumed    bool
+	failed     bool
+	secure     bool
+	advertised bool
+	serverH    uint64
+	streamID   string
 }
 
 // resumptionFeature attempts to resume an existing stream before SASL. It is
@@ -40,6 +45,9 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 			// When resumption is possible this feature must be selected before
 			// SASL. A refusal returns an error and causes a fresh connection,
 			// not an authentication attempt on a half-resumed stream.
+			if saved != nil && saved.StreamID != "" {
+				outcome.advertised = true
+			}
 			return saved != nil && saved.StreamID != "", nil, nil
 		},
 		Negotiate: func(ctx context.Context, session *xmpp.Session, _ interface{}) (xmpp.SessionState, io.ReadWriter, error) {

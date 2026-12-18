@@ -66,15 +66,27 @@ var _ xmppconn.Dialer = (*Dialer)(nil)
 
 func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Connection, error) {
 	conn, err := d.dial(ctx, account, true)
-	if err != nil && errors.Is(err, errStreamResumeRejected) && d.Store != nil {
-		// The old stream is gone. Discard its identifier and authenticate a new
-		// session on a new connection; never try SASL on the refused stream.
+	if err != nil && (errors.Is(err, errStreamResumeRejected) || errors.Is(err, errStreamResumeUnavailable)) && d.Store != nil {
+		// The old stream is gone or the server no longer offers pre-auth
+		// resumption. Discard its identifier and authenticate a fresh session;
+		// never authenticate on a half-resumed stream.
 		if delErr := d.Store.DeleteResumableSession(ctx, account.Bare()); delErr != nil {
-			d.Log.Warn().Err(delErr).Msg("Failed to remove rejected resumable stream state")
+			d.Log.Warn().Err(delErr).Msg("Failed to remove unusable resumable stream state")
 		}
 		return d.dial(ctx, account, false)
 	}
 	return conn, err
+}
+
+func (d *Dialer) authFeatures() []xmpp.StreamFeature {
+	return []xmpp.StreamFeature{
+		xmpp.SASL("", d.Creds.Password,
+			sasl.ScramSha256Plus, sasl.ScramSha256,
+			sasl.ScramSha1Plus, sasl.ScramSha1,
+			sasl.Plain,
+		),
+		xmpp.BindResource(),
+	}
 }
 
 func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume bool) (xmppconn.Connection, error) {
@@ -122,20 +134,24 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		}
 	}
 	outcome := &resumeOutcome{}
-	features := []xmpp.StreamFeature{xmpp.StartTLS(tlsConfig)}
+	startTLS := xmpp.StartTLS(tlsConfig)
+	negotiateStartTLS := startTLS.Negotiate
+	startTLS.Negotiate = func(ctx context.Context, session *xmpp.Session, data interface{}) (xmpp.SessionState, io.ReadWriter, error) {
+		mask, rw, err := negotiateStartTLS(ctx, session, data)
+		if err == nil && mask&xmpp.Secure == xmpp.Secure {
+			outcome.secure = true
+			// A pre-TLS SM advertisement does not permit pre-auth resumption.
+			outcome.advertised = false
+		}
+		return mask, rw, err
+	}
+	features := []xmpp.StreamFeature{startTLS}
 	if saved != nil {
 		// A resumable connection has exactly one path after TLS: resume the
 		// old stream. Refusal aborts this connection and Dial retries fresh.
 		features = append(features, resumptionFeature(saved, outcome))
 	} else {
-		features = append(features,
-			xmpp.SASL("", d.Creds.Password,
-				sasl.ScramSha256Plus, sasl.ScramSha256,
-				sasl.ScramSha1Plus, sasl.ScramSha1,
-				sasl.Plain,
-			),
-			xmpp.BindResource(),
-		)
+		features = append(features, d.authFeatures()...)
 	}
 	negotiate := xmpp.NewNegotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
 		return xmpp.StreamConfig{Features: features}
@@ -148,6 +164,10 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	if err != nil {
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
+		}
+		if saved != nil && outcome.secure && !outcome.advertised &&
+			strings.Contains(err.Error(), "features advertised out of order") {
+			return nil, fmt.Errorf("%w: %v", errStreamResumeUnavailable, err)
 		}
 		return nil, fmt.Errorf("establish XMPP session: %w", err)
 	}

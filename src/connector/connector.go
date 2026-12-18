@@ -17,11 +17,12 @@ import (
 )
 
 type Connector struct {
-	br      *bridgev2.Bridge
-	Config  Config
-	Store   *store.SQLStore
-	box     *security.Box
-	fetcher *media.Fetcher
+	br          *bridgev2.Bridge
+	Config      Config
+	Store       *store.SQLStore
+	box         *security.Box
+	fetcher     *media.Fetcher
+	networkIcon networkIconCache
 }
 
 var (
@@ -51,6 +52,7 @@ func (c *Connector) Start(ctx context.Context) error {
 	if err := c.Store.Upgrade(ctx); err != nil {
 		return fmt.Errorf("upgrade XMPP connector schema: %w", err)
 	}
+	c.ensureNetworkIcon(ctx)
 	return nil
 }
 
@@ -58,6 +60,7 @@ func (c *Connector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{
 		DisplayName:          "XMPP",
 		NetworkURL:           "https://xmpp.org",
+		NetworkIcon:          c.networkIcon.get(),
 		NetworkID:            "xmpp",
 		BeeperBridgeType:     "github.com/mautrix-xmpp/mautrix-xmpp",
 		DefaultPort:          29346,

@@ -12,7 +12,7 @@ Two Matrix users cannot own the same XMPP JID. A login conflict is rejected rath
 
 Personal filtering spaces are a bridge-level setting, not a connector side effect. When enabled in the bridge configuration, every login has a private space containing the portals that account is in. Users can find each account under its own space, and removing a room from the space does not unbridge it.
 
-The connector embeds the XMPP PNG at build time and uploads it through the appservice bot during startup. New spaces use that uploaded `mxc://` URI as their avatar; when the embedded image changes, existing personal spaces are updated as well. The same icon is applied to the appservice bot itself when `appservice.bot.avatar` is empty, including on existing installations. An explicit `mxc://` avatar or `remove` in that setting remains authoritative and is not overwritten.
+The connector embeds the XMPP PNG at build time and uploads it through the appservice bot during startup. The upload is cached by content hash, but the bot profile and personal space avatars are reconciled on every startup and whenever a space is created or loaded, so missing or externally changed avatars are repaired. When the embedded image changes, a new file is uploaded and all personal spaces are updated to it. The same icon is applied to the appservice bot itself when `appservice.bot.avatar` is empty. An explicit `mxc://` avatar or `remove` in that setting remains authoritative and is not overwritten.
 
 ## Double puppeting
 

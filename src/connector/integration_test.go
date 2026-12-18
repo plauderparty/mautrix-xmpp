@@ -783,6 +783,27 @@ func TestPasswordLoginCreatesPersonalSpaceWhenEnabled(t *testing.T) {
 	if !invited {
 		t.Fatalf("space invite list %v does not contain the login owner", req.Invite)
 	}
+	icon := tb.connector.networkIcon.get()
+	if !validNetworkIcon(icon) {
+		t.Fatalf("connector network icon was not uploaded: %q", icon)
+	}
+	avatarFound := false
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.RoomID != login.SpaceRoom || evt.Type != event.StateRoomAvatar || evt.StateKey != "" {
+			continue
+		}
+		var content event.RoomAvatarEventContent
+		if err := json.Unmarshal(evt.Content, &content); err != nil {
+			t.Fatalf("decode space avatar event: %v", err)
+		}
+		if content.URL == icon {
+			avatarFound = true
+			break
+		}
+	}
+	if !avatarFound {
+		t.Fatalf("personal space %s did not receive uploaded network icon %q", login.SpaceRoom, icon)
+	}
 
 	again, err := passwordLoginForTest(tb, "@alice:test", "kalle@arkon.space", "secret", "-")
 	if err != nil {

@@ -19,7 +19,12 @@ func (c *Connector) ensurePersonalSpace(ctx context.Context, login *bridgev2.Use
 	}
 	spaceCtx, cancel := context.WithTimeout(login.Log.WithContext(ctx), personalSpaceCreateTimeout)
 	defer cancel()
-	if _, err := login.GetSpaceRoom(spaceCtx); err != nil {
+	roomID, err := login.GetSpaceRoom(spaceCtx)
+	if err != nil {
 		login.Log.Warn().Err(err).Msg("Failed to create personal filtering space")
+		return
+	}
+	if err := c.applyNetworkIconToSpace(spaceCtx, roomID); err != nil {
+		login.Log.Warn().Err(err).Stringer("space_room_id", roomID).Msg("Failed to update network icon on personal space")
 	}
 }

@@ -85,3 +85,39 @@ func TestLoadKeyRequiresPrivatePermissions(t *testing.T) {
 		t.Fatalf("private key rejected: %v", err)
 	}
 }
+
+func TestDeriveIsPurposeSeparatedAndDeterministic(t *testing.T) {
+	master := testBox(t)
+	omemo, err := master.Derive("omemo-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := master.Derive("other-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := master.Derive("omemo-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := omemo.Seal([]byte("private key"), []byte("account-aad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Open(sealed, []byte("account-aad")); !errors.Is(err, ErrCannotDecrypt) {
+		t.Fatalf("wrong derived purpose opened ciphertext: %v", err)
+	}
+	if _, err := master.Open(sealed, []byte("account-aad")); !errors.Is(err, ErrCannotDecrypt) {
+		t.Fatalf("master box opened derived ciphertext: %v", err)
+	}
+	plain, err := again.Open(sealed, []byte("account-aad"))
+	if err != nil || string(plain) != "private key" {
+		t.Fatalf("derived box could not open its ciphertext: %v %q", err, plain)
+	}
+	if _, err := omemo.Open(sealed, []byte("account-b")); !errors.Is(err, ErrCannotDecrypt) {
+		t.Fatalf("derived ciphertext accepted under wrong AAD: %v", err)
+	}
+	if _, err := master.Derive(""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty purpose accepted: %v", err)
+	}
+}

@@ -12,6 +12,9 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"crypto/sha256"
+	"golang.org/x/crypto/hkdf"
 )
 
 const (
@@ -28,6 +31,7 @@ var (
 // Box encrypts secrets with AES-256-GCM. It is safe for concurrent use.
 type Box struct {
 	aead cipher.AEAD
+	key  []byte
 }
 
 // InviteAAD binds an encrypted room password to its account and room so it
@@ -54,7 +58,29 @@ func ParseKey(encoded string) (*Box, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidKey, err)
 	}
-	return &Box{aead: aead}, nil
+	return &Box{aead: aead, key: append([]byte(nil), data...)}, nil
+}
+
+// Derive returns a purpose-specific Box using HKDF-SHA256 from the master key.
+// The original key file format and existing ciphertexts are unchanged.
+func (b *Box) Derive(purpose string) (*Box, error) {
+	if b == nil || len(b.key) != KeySize || purpose == "" {
+		return nil, ErrInvalidKey
+	}
+	reader := hkdf.New(sha256.New, b.key, nil, []byte("mautrix-xmpp key derivation v1\x00"+purpose))
+	key := make([]byte, KeySize)
+	if _, err := io.ReadFull(reader, key); err != nil {
+		return nil, fmt.Errorf("derive key: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &Box{aead: aead, key: key}, nil
 }
 
 // LoadKey reads a base64 key file. It refuses group/world-readable files.

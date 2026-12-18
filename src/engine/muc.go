@@ -20,6 +20,7 @@ type mucRoom struct {
 	selfID      string
 	selfNick    string
 	subject     string
+	name        string
 	avatarHash  string
 	joined      bool
 	everJoined  bool
@@ -378,6 +379,17 @@ func (e *Engine) handleMUCSubject(ctx context.Context, room identity.JID, subjec
 			e.log.Warn().Err(err).Msg("Failed to forward MUC subject")
 		}
 	}
+}
+
+// RoomName returns the configured room name advertised by the service. It
+// is independent of the subject and never participates in portal identity.
+func (e *Engine) RoomName(room identity.JID) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if state := e.rooms[room.Bare().String()]; state != nil {
+		return state.name
+	}
+	return ""
 }
 
 // Subject returns the last known room subject.

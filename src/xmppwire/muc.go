@@ -185,3 +185,28 @@ func BuildMUCDecline(room, inviter, reason string) *Element {
 	msg.Add(x)
 	return msg
 }
+
+// DecodeRoomInfoName extracts the configured room name from a disco#info
+// extended result. It is separate from the room subject (Matrix topic).
+func DecodeRoomInfoName(iq *Element) (string, bool) {
+	if iq == nil {
+		return "", false
+	}
+	query := iq.Child(NSDiscoInfo, "query")
+	if query == nil {
+		return "", false
+	}
+	form := ParseDataForm(query.Child(NSDataForm, "x"))
+	if form == nil {
+		return "", false
+	}
+	field := form.Field("muc#roominfo_roomname")
+	if field == nil || len(field.Values) == 0 {
+		return "", false
+	}
+	name := strings.TrimSpace(field.Values[0])
+	if name == "" || len(name) > 1024 {
+		return "", false
+	}
+	return name, true
+}

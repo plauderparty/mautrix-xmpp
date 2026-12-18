@@ -273,7 +273,10 @@ func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.Matrix
 	return c.dispatchOutbound(ctx, msg, chat, ev)
 }
 
-var _ bridgev2.RoomTopicHandlingNetworkAPI = (*XMPPClient)(nil)
+var (
+	_ bridgev2.RoomTopicHandlingNetworkAPI = (*XMPPClient)(nil)
+	_ bridgev2.RoomNameHandlingNetworkAPI  = (*XMPPClient)(nil)
+)
 
 // HandleMatrixRoomTopic maps a Matrix topic change to a MUC subject change.
 func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.MatrixRoomTopic) (bool, error) {
@@ -293,6 +296,24 @@ func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.Ma
 	}
 	if err := c.enqueueControl(ctx, chat, ev); err != nil {
 		return false, err
+	}
+	return true, nil
+}
+
+// HandleMatrixRoomName updates the MUC's configured name. The portal remains
+// keyed by the immutable room JID, so renaming never changes the mapping.
+func (c *XMPPClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return false, err
+	}
+	if chat.Kind != messaging.ChatGroup || msg.Content == nil {
+		return false, nil
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if err := c.Engine.SetMUCName(runCtx, chat.Peer, msg.Content.Name); err != nil {
+		return false, bridgev2.WrapErrorInStatus(err).WithMessage("Could not change the XMPP room name")
 	}
 	return true, nil
 }

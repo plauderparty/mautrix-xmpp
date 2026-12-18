@@ -40,6 +40,12 @@ type SubjectSink interface {
 	HandleMUCSubject(ctx context.Context, room identity.JID, subject string) error
 }
 
+// NameSink receives the room's configured name, which is distinct from its
+// subject. Matrix room identity never depends on either value.
+type NameSink interface {
+	HandleMUCRoomName(ctx context.Context, room identity.JID, name string) error
+}
+
 // AvatarSink receives a verified room avatar change. An empty data slice with
 // remove=true means the room no longer advertises an avatar.
 type AvatarSink interface {

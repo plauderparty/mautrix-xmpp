@@ -44,7 +44,7 @@ Occupant presence becomes Matrix membership and power levels. Owner maps to 100,
 - Self-presence is not forwarded as another member; the Matrix user owns the room. A group message from the account's own nick in another XMPP client appears as the Matrix user's own message.
 - A self nick change (status 303) preserves the other cached occupants instead of treating the room as freshly joined.
 
-The room subject updates the Matrix name and topic. An empty subject clears the topic. A Matrix topic change is sent back as a MUC subject change. Deleting the bridged Matrix chat leaves the MUC and removes its persisted subscription; direct chats are only unbridged locally.
+The room subject updates the Matrix topic and is used as the Matrix name only when the room has no separate configured name. An empty subject clears the topic. A Matrix topic change is sent back as a MUC subject change. A Matrix room-name change updates the MUC configuration name, requires owner or admin rights, and is verified by reading the configuration back. Room mapping always uses the immutable room JID (`muc:<room@service>`), never the name, subject or description, so renaming a room cannot detach it from its XMPP room. Deleting the bridged Matrix chat leaves the MUC and removes its persisted subscription; direct chats are only unbridged locally.
 
 ## Limits
 

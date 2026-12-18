@@ -141,3 +141,11 @@ func TestRoomAvatarHashAndVCardValidation(t *testing.T) {
 		t.Fatal("active SVG avatar accepted")
 	}
 }
+
+func TestDecodeRoomInfoName(t *testing.T) {
+	iq := parseXML(t, `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><x xmlns="jabber:x:data" type="result">
+		<field var="muc#roominfo_roomname"><value>Gardening</value></field></x></query></iq>`)
+	if name, ok := DecodeRoomInfoName(iq); !ok || name != "Gardening" {
+		t.Fatalf("room name = %q, ok=%v", name, ok)
+	}
+}

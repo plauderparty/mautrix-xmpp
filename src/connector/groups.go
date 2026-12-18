@@ -21,15 +21,24 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-var _ engine.GroupSink = (*XMPPClient)(nil)
+var (
+	_ engine.GroupSink   = (*XMPPClient)(nil)
+	_ engine.SubjectSink = (*XMPPClient)(nil)
+	_ engine.NameSink    = (*XMPPClient)(nil)
+)
 
 func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 	name := room.Local
 	var topic *string
 	if c.Engine != nil {
-		if subject := c.Engine.Subject(room); subject != "" {
-			name = subject
+		subject := c.Engine.Subject(room)
+		if subject != "" {
 			topic = &subject
+		}
+		if configured := c.Engine.RoomName(room); configured != "" {
+			name = configured
+		} else if subject != "" {
+			name = subject
 		}
 	}
 	info := &bridgev2.ChatInfo{
@@ -187,4 +196,46 @@ func (c *XMPPClient) resolveNewMUC(ctx context.Context, identifier string, creat
 		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: portalKey(c.UserLogin.ID, chat), PortalInfo: c.groupChatInfo(room)}
 	}
 	return resp, nil
+}
+
+// HandleMUCSubject mirrors the room topic and uses it as the Matrix name only
+// when no separate configured room name exists.
+func (c *XMPPClient) HandleMUCSubject(ctx context.Context, room identity.JID, subject string) error {
+	name := ""
+	if c.Engine != nil {
+		name = c.Engine.RoomName(room)
+	}
+	if name == "" {
+		name = subject
+		if name == "" {
+			name = room.Local
+		}
+	}
+	return c.queueGroupInfo(ctx, room, &name, &subject)
+}
+
+// HandleMUCRoomName updates the Matrix name while leaving the room JID and
+// portal identity untouched.
+func (c *XMPPClient) HandleMUCRoomName(ctx context.Context, room identity.JID, name string) error {
+	return c.queueGroupInfo(ctx, room, &name, nil)
+}
+
+func (c *XMPPClient) queueGroupInfo(ctx context.Context, room identity.JID, name, topic *string) error {
+	chat := messaging.GroupChat(room)
+	key := portalKey(c.UserLogin.ID, chat)
+	info := &bridgev2.ChatInfo{Name: name, Topic: topic}
+	selfID := c.GetUserID()
+	evt := &simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key,
+			Timestamp: time.Now().UTC(),
+			Sender:    bridgev2.EventSender{Sender: selfID, SenderLogin: c.UserLogin.ID},
+			LogContext: func(lc zerolog.Context) zerolog.Context {
+				return lc.Str("xmpp_group_meta", "update")
+			},
+		},
+		ChatInfoChange: &bridgev2.ChatInfoChange{ChatInfo: info},
+	}
+	c.Main.br.QueueRemoteEvent(c.UserLogin, evt)
+	return nil
 }

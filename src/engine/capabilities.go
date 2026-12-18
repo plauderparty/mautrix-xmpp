@@ -46,6 +46,10 @@ func (e *Engine) discoverRoomCapabilities(ctx context.Context, room identity.JID
 	}
 	features := xmppwire.DecodeDiscoFeatures(resp)
 	hash, hasAvatar := xmppwire.DecodeRoomAvatarHash(resp)
+	roomName, hasName := xmppwire.DecodeRoomInfoName(resp)
+	if hasName {
+		e.updateRoomName(ctx, room, roomName)
+	}
 	now := e.cfg.Now().UTC()
 	set := capabilities.Set{
 		Entity: room.String(), Features: features, Source: "disco#info", Observed: now,
@@ -59,6 +63,23 @@ func (e *Engine) discoverRoomCapabilities(ctx context.Context, room identity.JID
 	}
 	if set.Has(capabilities.MUCAvatar) {
 		e.updateMUCAvatar(ctx, room, hash, hasAvatar)
+	}
+}
+
+func (e *Engine) updateRoomName(ctx context.Context, room identity.JID, name string) {
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	changed := state != nil && state.name != name
+	if changed {
+		state.name = name
+	}
+	e.mu.Unlock()
+	if changed {
+		if sink, ok := e.sink.(NameSink); ok {
+			if err := sink.HandleMUCRoomName(ctx, room, name); err != nil {
+				e.log.Warn().Err(err).Str("room", room.String()).Msg("Failed to forward room name")
+			}
+		}
 	}
 }
 

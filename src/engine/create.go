@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
@@ -85,6 +86,58 @@ func (e *Engine) configureNewRoom(ctx context.Context, room identity.JID, cfg Ro
 	if !roomConfigMatches(committed, cfg) {
 		return errors.New("room configuration did not match the requested privacy settings")
 	}
+	if cfg.Name != "" {
+		e.mu.Lock()
+		if state := e.rooms[room.String()]; state != nil {
+			state.name = cfg.Name
+		}
+		e.mu.Unlock()
+	}
+	return nil
+}
+
+// SetMUCName changes the configured room name without altering the room JID
+// or portal key. Room configuration is an owner/admin operation.
+func (e *Engine) SetMUCName(ctx context.Context, room identity.JID, name string) error {
+	room = room.Bare()
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 1024 {
+		return errors.New("room name must be between 1 and 1024 bytes")
+	}
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	allowed := false
+	if state != nil && state.joined {
+		if self, ok := state.occupants[state.selfID]; ok {
+			allowed = self.Affiliation == groups.AffiliationOwner || self.Affiliation == groups.AffiliationAdmin
+		}
+	}
+	e.mu.Unlock()
+	if !allowed {
+		return errors.New("only an XMPP room owner or admin can change its name")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	form, err := e.getRoomConfigForm(ctx, room)
+	if err != nil {
+		return err
+	}
+	if form.Type != "form" || form.Value("FORM_TYPE") != formRoomConfig || form.Field(fieldRoomName) == nil {
+		return errors.New("the room service does not expose a room name setting")
+	}
+	form.Set(fieldRoomName, name)
+	if _, err := e.RequestIQ(ctx, xmppwire.BuildMUCOwnerSubmit(room.String(), randomID("muc-name"), form)); err != nil {
+		return fmt.Errorf("update room name: %w", err)
+	}
+	committed, err := e.getRoomConfigForm(ctx, room)
+	if err != nil || committed.Value(fieldRoomName) != name {
+		return errors.New("room name change was not confirmed")
+	}
+	e.mu.Lock()
+	if state := e.rooms[room.String()]; state != nil {
+		state.name = name
+	}
+	e.mu.Unlock()
 	return nil
 }
 

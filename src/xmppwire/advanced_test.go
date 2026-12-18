@@ -53,7 +53,7 @@ func TestPrivateMessageDecodeIgnoresHiddenRealJID(t *testing.T) {
 	room := identity.MustParseJID("room@conference.example.org")
 	opts := DecodeOptions{
 		Account: identity.MustParseJID("me@example.com"), Chat: messaging.PrivateChat(room, "occ-1"),
-		AllowRealJID: true, Now: time.Now(),
+		Now: time.Now(),
 	}
 	el := parseXML(t, `<message from="room@conference.example.org/Alice" to="me@example.com" type="chat">
 		<body>private</body><x xmlns="http://jabber.org/protocol/muc#user"><item id="occ-1" jid="alice@example.org/phone"/></x>

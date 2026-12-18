@@ -55,11 +55,10 @@ func InspectMessage(root *Element) (*MessageInfo, error) {
 // which account received the stanza, which conversation it belongs to, and
 // which privacy policy applies to disclosed MUC JIDs.
 type DecodeOptions struct {
-	Account      identity.JID
-	Chat         messaging.Chat
-	AllowRealJID bool
-	AllowHTTP    bool
-	Now          time.Time
+	Account   identity.JID
+	Chat      messaging.Chat
+	AllowHTTP bool
+	Now       time.Time
 }
 
 type unwrapped struct {
@@ -190,30 +189,17 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 		event.Timestamp = time.Now().UTC()
 	}
 	if opts.Chat.Kind == messaging.ChatGroup || opts.Chat.Kind == messaging.ChatPM {
-		if !from.Bare().EqualBare(opts.Chat.Peer) {
+		if !from.Bare().EqualBare(opts.Chat.Peer) || from.Resource == "" {
 			return nil, fmt.Errorf("group message from %s does not belong to room %s", from, opts.Chat.Peer)
 		}
+		// The authenticated room/nick address identifies the occupant. Extension
+		// elements in a message are authored by the sender and must not be able to
+		// select another occupant ID, nick or real JID. Roster data from MUC
+		// presence is applied by the runtime after decoding.
 		event.OccupantID = from.Resource
 		event.OccupantNick = from.Resource
 		if opts.Chat.Kind == messaging.ChatPM {
 			event.OccupantID = opts.Chat.OccupantID
-		}
-		if x := inner.Child(NSMUCUser, "x"); x != nil {
-			if item := x.Child(NSMUCUser, "item"); item != nil {
-				if id := item.Attr("id"); id != "" {
-					event.OccupantID = id
-				}
-				if nick := item.Attr("nick"); nick != "" {
-					event.OccupantNick = nick
-				}
-				if opts.Chat.Kind == messaging.ChatGroup && opts.AllowRealJID && item.Attr("jid") != "" {
-					if real, err := identity.ParseJID(item.Attr("jid")); err == nil {
-						bare := real.Bare()
-						event.DisclosedRealJID = &bare
-						event.Sender = bare
-					}
-				}
-			}
 		}
 	} else {
 		event.Sender = from.Bare()

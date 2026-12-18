@@ -6,12 +6,18 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
 
 func TestAllowedIP(t *testing.T) {
-	blocked := []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1", "::1", "fc00::1", "fe80::1", "0.0.0.0"}
+	blocked := []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.1.1",
+		"192.0.2.1", "198.18.0.1", "224.0.0.1", "255.255.255.255",
+		"::1", "fc00::1", "fe80::1", "0.0.0.0", "::ffff:127.0.0.1",
+		"64:ff9b::7f00:1", "2001:db8::1", "2002:7f00:1::1", "2001::1",
+	}
 	for _, raw := range blocked {
 		if allowedIP(net.ParseIP(raw)) {
 			t.Errorf("%s should be blocked", raw)
@@ -72,3 +78,17 @@ func TestFetchStrictPolicyBlocksLoopbackBeforeDial(t *testing.T) {
 }
 
 func bytesRepeat(ch byte, n int) []byte { return []byte(strings.Repeat(string(ch), n)) }
+
+func TestRedactErrorRemovesURLSecrets(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "https://user:pass@example.org/file?token=secret#frag", Err: errors.New("boom")}
+	redacted := RedactError(err)
+	if strings.Contains(redacted.Error(), "secret") || strings.Contains(redacted.Error(), "pass") || strings.Contains(redacted.Error(), "frag") {
+		t.Fatalf("secret remained in error: %v", redacted)
+	}
+	if !strings.Contains(redacted.Error(), "https://example.org/...") || strings.Contains(redacted.Error(), "/file") {
+		t.Fatalf("host-only URL was not retained: %v", redacted)
+	}
+	if !errors.Is(redacted, err) {
+		t.Fatal("redaction broke the error chain")
+	}
+}

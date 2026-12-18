@@ -32,6 +32,7 @@ const (
 	defaultPingTimeout  = 15 * time.Second
 	defaultAckTimeout   = 30 * time.Second
 	featureTimeout      = 5 * time.Second
+	maxQueuedEventBytes = 8 << 20
 )
 
 // Credentials configures one XMPP account. Password is held in memory only for
@@ -165,6 +166,7 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		resumeStore:  d.Store,
 		account:      d.Creds.Account.Bare(),
 		eventNotify:  make(chan struct{}, 1),
+		eventSpace:   make(chan struct{}, 1),
 		fatal:        make(chan error, 1),
 		serveEnded:   make(chan struct{}),
 		done:         make(chan struct{}),
@@ -231,14 +233,16 @@ type connection struct {
 	resumed     bool
 	ackMu       sync.Mutex
 
-	eventMu     sync.Mutex
-	eventQueue  []*xmppwire.Element
-	eventNotify chan struct{}
-	fatal       chan error
-	serveEnded  chan struct{}
-	done        chan struct{}
-	closed      atomic.Bool
-	closeOne    sync.Once
+	eventMu         sync.Mutex
+	eventQueue      []queuedEvent
+	eventQueueBytes int
+	eventNotify     chan struct{}
+	eventSpace      chan struct{}
+	fatal           chan error
+	serveEnded      chan struct{}
+	done            chan struct{}
+	closed          atomic.Bool
+	closeOne        sync.Once
 
 	ackTimeout   time.Duration
 	pingInterval time.Duration
@@ -334,15 +338,29 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	}
 }
 
+type queuedEvent struct {
+	element *xmppwire.Element
+	size    int
+}
+
 func (c *connection) Next(ctx context.Context) (*xmppwire.Element, error) {
 	for {
 		c.eventMu.Lock()
 		if len(c.eventQueue) > 0 {
-			stanza := c.eventQueue[0]
-			c.eventQueue[0] = nil
+			queued := c.eventQueue[0]
+			c.eventQueue[0] = queuedEvent{}
 			c.eventQueue = c.eventQueue[1:]
+			c.eventQueueBytes -= queued.size
+			if len(c.eventQueue) == 0 {
+				c.eventQueue = nil
+				c.eventQueueBytes = 0
+			}
 			c.eventMu.Unlock()
-			return stanza, nil
+			select {
+			case c.eventSpace <- struct{}{}:
+			default:
+			}
+			return queued.element, nil
 		}
 		c.eventMu.Unlock()
 		select {
@@ -371,13 +389,32 @@ func (c *connection) Next(ctx context.Context) (*xmppwire.Element, error) {
 	}
 }
 
-func (c *connection) enqueueEvent(stanza *xmppwire.Element) {
-	c.eventMu.Lock()
-	c.eventQueue = append(c.eventQueue, stanza)
-	c.eventMu.Unlock()
-	select {
-	case c.eventNotify <- struct{}{}:
-	default:
+func (c *connection) enqueueEvent(stanza *xmppwire.Element) error {
+	size := stanza.EstimatedSize()
+	for {
+		c.eventMu.Lock()
+		if c.closed.Load() {
+			c.eventMu.Unlock()
+			return io.EOF
+		}
+		// Always allow at least one stanza through so an item can never wait on
+		// space that only consuming that same item can create.
+		if len(c.eventQueue) == 0 || c.eventQueueBytes+size <= maxQueuedEventBytes {
+			c.eventQueue = append(c.eventQueue, queuedEvent{element: stanza, size: size})
+			c.eventQueueBytes += size
+			c.eventMu.Unlock()
+			select {
+			case c.eventNotify <- struct{}{}:
+			default:
+			}
+			return nil
+		}
+		c.eventMu.Unlock()
+		select {
+		case <-c.eventSpace:
+		case <-c.done:
+			return io.EOF
+		}
 	}
 }
 
@@ -674,7 +711,9 @@ func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartE
 		if c.closed.Load() {
 			return io.EOF
 		}
-		c.enqueueEvent(el)
+		if err := c.enqueueEvent(el); err != nil {
+			return err
+		}
 		if el.Name.Local != "message" {
 			c.markInboundHandled(seq)
 		}
@@ -683,8 +722,7 @@ func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartE
 	if c.closed.Load() {
 		return io.EOF
 	}
-	c.enqueueEvent(el)
-	return nil
+	return c.enqueueEvent(el)
 }
 
 func isStanza(local string) bool {
@@ -750,15 +788,20 @@ func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, s
 		c.smEnabledOne.Do(func() { c.smEnabledCh <- err })
 		return c.skipElement(reader, start)
 	case "a":
-		var h uint64
-		if raw := start.Attr; len(raw) > 0 {
-			for _, attr := range raw {
-				if attr.Name.Local == "h" {
-					_, _ = fmt.Sscan(attr.Value, &h)
-				}
+		var raw string
+		for _, attr := range start.Attr {
+			if attr.Name.Local == "h" && attr.Name.Space == "" {
+				raw = attr.Value
+				break
 			}
 		}
-		c.applyOutboundAck(h)
+		h, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid stream acknowledgement counter")
+		}
+		if !c.applyOutboundAck(h) {
+			return fmt.Errorf("stream acknowledgement exceeds sent stanza count")
+		}
 		return c.skipElement(reader, start)
 	case "r":
 		c.inboundMu.Lock()
@@ -814,9 +857,12 @@ func (c *connection) takeControl(id string) chan *xmppwire.Element {
 // applyOutboundAck records a server acknowledgement. Sequence numbers are
 // cumulative: acknowledging 5 also accepts every lower stanza, and a delayed
 // lower acknowledgement must never move the high-water mark backwards.
-func (c *connection) applyOutboundAck(h uint64) {
+func (c *connection) applyOutboundAck(h uint64) bool {
 	c.smMu.Lock()
 	defer c.smMu.Unlock()
+	if h > c.smSent {
+		return false
+	}
 	if h > c.smAcked {
 		c.smAcked = h
 	}
@@ -826,6 +872,7 @@ func (c *connection) applyOutboundAck(h uint64) {
 			delete(c.smWaiters, seq)
 		}
 	}
+	return true
 }
 
 func (c *connection) skipElement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {

@@ -3,6 +3,7 @@ package xmppwire
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -180,17 +181,10 @@ func TestGroupOccupantRealJIDPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hidden.Sender.IsZero() == false || hidden.DisclosedRealJID != nil || hidden.OccupantID != "occ-1" {
-		t.Fatalf("hidden real JID leaked: %#v", hidden)
+	if !hidden.Sender.IsZero() || hidden.DisclosedRealJID != nil || hidden.OccupantID != "alice" {
+		t.Fatalf("message-supplied identity was trusted: %#v", hidden)
 	}
-	opts.AllowRealJID = true
-	visible, err := DecodeMessage(parseXML(t, input), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if visible.Sender.String() != "alice@example.org" {
-		t.Fatalf("disclosed real JID not used: %#v", visible.Sender)
-	}
+
 }
 
 func TestBuildMessageRoundTrip(t *testing.T) {
@@ -263,6 +257,35 @@ func TestParseElementLimits(t *testing.T) {
 				t.Fatalf("deep input error = %v, want ErrTooLarge", err)
 			}
 			return
+		}
+	}
+}
+
+func TestParseElementNodeAndAttributeLimits(t *testing.T) {
+	for name, input := range map[string]string{
+		"nodes": `<message xmlns="jabber:client">` + strings.Repeat("<a/>", MaxNodes) + `</message>`,
+		"attrs": func() string {
+			var b strings.Builder
+			b.WriteString(`<message xmlns="jabber:client"`)
+			for i := 0; i < MaxAttributes; i++ {
+				b.WriteString(fmt.Sprintf(` a%d="x"`, i))
+			}
+			b.WriteString(`/>`)
+			return b.String()
+		}(),
+	} {
+		dec := xml.NewDecoder(strings.NewReader(input))
+		for {
+			token, err := dec.Token()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if start, ok := token.(xml.StartElement); ok {
+				if _, err := ParseElement(dec, start); !errors.Is(err, ErrTooLarge) {
+					t.Fatalf("%s input error = %v, want ErrTooLarge", name, err)
+				}
+				break
+			}
 		}
 	}
 }

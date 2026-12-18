@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"mellium.im/sasl"
 
@@ -44,10 +45,12 @@ func TestPermanentAuthClassification(t *testing.T) {
 }
 
 func TestOutboundAcknowledgementIsCumulativeAndMonotonic(t *testing.T) {
-	c := &connection{smWaiters: make(map[uint64]chan struct{})}
+	c := &connection{smWaiters: make(map[uint64]chan struct{}), smSent: 3}
 	w1, w2, w3 := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	c.smWaiters[1], c.smWaiters[2], c.smWaiters[3] = w1, w2, w3
-	c.applyOutboundAck(2)
+	if !c.applyOutboundAck(2) {
+		t.Fatal("valid acknowledgement was rejected")
+	}
 	for seq, ch := range map[uint64]chan struct{}{1: w1, 2: w2} {
 		select {
 		case <-ch:
@@ -60,9 +63,14 @@ func TestOutboundAcknowledgementIsCumulativeAndMonotonic(t *testing.T) {
 		t.Fatal("sequence 3 was acknowledged too early")
 	default:
 	}
-	c.applyOutboundAck(1)
+	if !c.applyOutboundAck(1) {
+		t.Fatal("lower acknowledgement was rejected")
+	}
 	if len(c.smWaiters) != 1 {
 		t.Fatalf("a delayed acknowledgement removed the wrong waiters: %v", c.smWaiters)
+	}
+	if c.applyOutboundAck(4) {
+		t.Fatal("acknowledgement beyond the sent count was accepted")
 	}
 	c.applyOutboundAck(3)
 	select {
@@ -109,5 +117,43 @@ func TestAcknowledgementPersistsHandledCount(t *testing.T) {
 	}
 	if c.inboundAcked != 1 {
 		t.Fatalf("in-memory handled count = %d", c.inboundAcked)
+	}
+}
+
+func TestInboundQueueAppliesBackpressure(t *testing.T) {
+	c := &connection{
+		eventNotify: make(chan struct{}, 1),
+		eventSpace:  make(chan struct{}, 1),
+		done:        make(chan struct{}),
+	}
+	first := xmppwire.New(xmppwire.NSClient, "message")
+	first.Text = strings.Repeat("a", maxQueuedEventBytes/2+1024)
+	second := xmppwire.New(xmppwire.NSClient, "message")
+	second.Text = strings.Repeat("b", maxQueuedEventBytes/2+1024)
+	if err := c.enqueueEvent(first); err != nil {
+		t.Fatal(err)
+	}
+	enqueued := make(chan error, 1)
+	go func() { enqueued <- c.enqueueEvent(second) }()
+	select {
+	case err := <-enqueued:
+		t.Fatalf("queue did not apply backpressure: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	got, err := c.Next(context.Background())
+	if err != nil || got != first {
+		t.Fatalf("first event = %p, %v", got, err)
+	}
+	select {
+	case err := <-enqueued:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("producer did not resume after queue space was freed")
+	}
+	got, err = c.Next(context.Background())
+	if err != nil || got != second {
+		t.Fatalf("second event = %p, %v", got, err)
 	}
 }

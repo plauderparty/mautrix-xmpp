@@ -85,7 +85,7 @@ func (e *Engine) UploadFile(ctx context.Context, filename, contentType string, d
 	}
 	httpResp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("upload file to XMPP server: %w", err)
+		return "", fmt.Errorf("upload file to XMPP server: %w", media.RedactError(err))
 	}
 	defer httpResp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(httpResp.Body, 4096))

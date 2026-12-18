@@ -13,6 +13,8 @@ import (
 
 const (
 	MaxDepth       = 64
+	MaxNodes       = 4096
+	MaxAttributes  = 4096
 	MaxElementSize = 1 << 20
 )
 
@@ -69,20 +71,34 @@ func (e *Element) ChildrenNamed(space, local string) []*Element {
 // depth and total text/attribute bytes so a malicious peer cannot exhaust
 // memory with a tiny stanza.
 func ParseElement(dec *xml.Decoder, start xml.StartElement) (*Element, error) {
-	budget := MaxElementSize
-	return parseElement(dec, start, 1, &budget)
+	state := parseState{remaining: MaxElementSize}
+	return parseElement(dec, start, 1, &state)
 }
 
-func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, budget *int) (*Element, error) {
+type parseState struct {
+	remaining int
+	nodes     int
+	attrs     int
+}
+
+func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, state *parseState) (*Element, error) {
 	if depth > MaxDepth {
 		return nil, fmt.Errorf("%w: depth exceeds %d", ErrTooLarge, MaxDepth)
 	}
-	if err := spend(budget, len(start.Name.Local)+len(start.Name.Space)); err != nil {
+	state.nodes++
+	if state.nodes > MaxNodes {
+		return nil, fmt.Errorf("%w: node count exceeds %d", ErrTooLarge, MaxNodes)
+	}
+	state.attrs += len(start.Attr)
+	if state.attrs > MaxAttributes {
+		return nil, fmt.Errorf("%w: attribute count exceeds %d", ErrTooLarge, MaxAttributes)
+	}
+	if err := spend(&state.remaining, len(start.Name.Local)+len(start.Name.Space)); err != nil {
 		return nil, err
 	}
 	el := &Element{Name: start.Name, Attrs: append([]xml.Attr(nil), start.Attr...)}
 	for _, attr := range start.Attr {
-		if err := spend(budget, len(attr.Name.Local)+len(attr.Name.Space)+len(attr.Value)); err != nil {
+		if err := spend(&state.remaining, len(attr.Name.Local)+len(attr.Name.Space)+len(attr.Value)); err != nil {
 			return nil, err
 		}
 	}
@@ -97,14 +113,14 @@ func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, budget *i
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
-			child, err := parseElement(dec, t, depth+1, budget)
+			child, err := parseElement(dec, t, depth+1, state)
 			if err != nil {
 				return nil, err
 			}
 			el.Children = append(el.Children, child)
 			el.Parts = append(el.Parts, Part{Element: child})
 		case xml.CharData:
-			if err := spend(budget, len(t)); err != nil {
+			if err := spend(&state.remaining, len(t)); err != nil {
 				return nil, err
 			}
 			text.Write(t)
@@ -114,6 +130,25 @@ func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, budget *i
 			return el, nil
 		}
 	}
+}
+
+// EstimatedSize returns a conservative accounting of the memory retained by an
+// element tree. It is used to bound queues of parsed stanzas.
+func (e *Element) EstimatedSize() int {
+	if e == nil {
+		return 0
+	}
+	size := 128 + len(e.Name.Local) + len(e.Name.Space) + len(e.Text)
+	for _, attr := range e.Attrs {
+		size += 32 + len(attr.Name.Local) + len(attr.Name.Space) + len(attr.Value)
+	}
+	for _, part := range e.Parts {
+		size += len(part.Text)
+	}
+	for _, child := range e.Children {
+		size += child.EstimatedSize()
+	}
+	return size
 }
 
 func spend(budget *int, n int) error {

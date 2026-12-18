@@ -82,11 +82,10 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		return err
 	}
 	event, err := xmppwire.DecodeMessage(stanza, xmppwire.DecodeOptions{
-		Account:      e.cfg.Account,
-		Chat:         chat,
-		AllowRealJID: e.cfg.AllowRealJID,
-		AllowHTTP:    e.cfg.AllowHTTP,
-		Now:          e.cfg.Now(),
+		Account:   e.cfg.Account,
+		Chat:      chat,
+		AllowHTTP: e.cfg.AllowHTTP,
+		Now:       e.cfg.Now(),
 	})
 	if errors.Is(err, xmppwire.ErrNotMessage) {
 		acknowledge(conn, stanza)
@@ -100,13 +99,19 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
 		}
 	}
-	if chat.Kind == messaging.ChatGroup && e.isSelfOccupant(chat.Peer, event.OccupantID, event.OccupantNick) {
-		event.FromSelf = true
-		event.Sender = e.cfg.Account.Bare()
-	}
-	if chat.Kind == messaging.ChatGroup && e.cfg.AllowRealJID && event.DisclosedRealJID == nil {
-		if real := e.disclosedRealJID(chat.Peer, event.OccupantID, event.OccupantNick); real != nil {
-			event.DisclosedRealJID, event.Sender = real, real.Bare()
+	if chat.Kind == messaging.ChatGroup {
+		// Resolve the room-scoped resource against presence learned from the room
+		// service. A message's own extension elements are never authoritative.
+		if occ, ok := e.occupantByNick(chat.Peer, event.OccupantNick); ok {
+			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
+			if e.cfg.AllowRealJID && occ.RealJID != nil {
+				real := occ.RealJID.Bare()
+				event.DisclosedRealJID, event.Sender = &real, real
+			}
+			if e.isSelfOccupant(chat.Peer, occ.ID) {
+				event.FromSelf = true
+				event.Sender = e.cfg.Account.Bare()
+			}
 		}
 	}
 	if e.captureArchiveEvent(ctx, info, event) {

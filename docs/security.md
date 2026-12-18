@@ -21,14 +21,18 @@ XEP-0198 resumption identifiers can continue an authenticated stream without SAS
 ## Sender identity
 
 - Sender identity for a direct message comes from the authenticated `from` bare JID, never from message text or a requested nickname.
-- In a MUC the occupant JID identifies the sender. A disclosed real JID is used only when the room's anonymity policy allows disclosure and configuration permits using it.
+- In a MUC the authenticated `from` room/nick address identifies the sender. Occupant IDs, nicks and real JIDs carried in a message's own extension elements are never trusted; the runtime resolves them against presence learned from the room service. A disclosed real JID is used only when the room's anonymity policy allows disclosure and configuration permits using it.
+- A sender cannot mark a message as coming from the bridge account by copying its nick or supplying another occupant ID. Self-detection uses the account's confirmed occupant ID.
 - An occupant cannot choose a ghost ID that collides with another ghost's real-JID identity.
 - Matrix users cannot send as an arbitrary XMPP account. The connector looks up which login owns the portal and the message is sent through that login only.
 
 ## Input handling
 
-All XML is parsed with namespace-aware tokenization and explicit size limits enforced by the session layer. File URLs are validated and restricted to configured schemes; the bridge does not fetch arbitrary local or loopback URLs on behalf of a room member. Formatted text is converted through a restricted formatter, not injected as raw HTML.
+All XML is parsed with namespace-aware tokenization and explicit depth, node, attribute and byte limits enforced by the session layer. Parsed stanzas enter a bounded queue; when it fills, reading pauses so the stream and TCP connection provide backpressure instead of allowing memory to grow without limit. Stream-management acknowledgements are validated and cannot advance past the number of stanzas sent.
+
+File URLs are validated and restricted to configured schemes; the bridge does not fetch arbitrary local, loopback or special-purpose addresses, including IPv4-mapped and NAT64 forms, on behalf of a room member. Redirects are revalidated and proxies are disabled. Formatted text is converted through a restricted formatter, not injected as raw HTML.
 
 ## Logging
 
-Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. Debug logging can enable identifiers and error text. Operational metrics contain counts and latencies, not content.
+Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. URL paths, credentials, query strings and fragments are removed from transport errors before they are logged or returned. Debug logging can enable identifiers and error text. Operational metrics contain counts and latencies, not content.
+

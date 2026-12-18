@@ -771,6 +771,9 @@ func TestGroupMessageUsesDisclosedOccupantIdentity(t *testing.T) {
 	msg := directMessage("group-real")
 	msg.Attrs = nil
 	msg.SetAttr("from", "room@conference.example.org/bob").SetAttr("type", "groupchat")
+	spoof := xmppwire.New(xmppwire.NSMUCUser, "x")
+	spoof.Add(xmppwire.New(xmppwire.NSMUCUser, "item").SetAttr("id", "me").SetAttr("nick", "me").SetAttr("jid", "victim@example.net"))
+	msg.Add(spoof)
 	conn.in <- msg
 	eventually(t, "message", func() bool { return sink.count() == 1 })
 	sink.mu.Lock()
@@ -827,7 +830,7 @@ func TestSelfNickChangeKeepsOtherOccupants(t *testing.T) {
 	conn.in <- unavailable
 	available := mucPresence(room.String(), "newme", "", "member", "participant", "", "110")
 	conn.in <- available
-	eventually(t, "new self nick", func() bool { return e.isSelfOccupant(room, "newme", "newme") })
+	eventually(t, "new self nick", func() bool { return e.isSelfOccupant(room, "newme") })
 	if len(e.Occupants(room)) != 2 {
 		t.Fatalf("other occupants were lost on self nick change: %#v", e.Occupants(room))
 	}

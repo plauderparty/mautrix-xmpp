@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -111,22 +112,59 @@ func validateFetchURL(u *url.URL, allowHTTP bool) error {
 	return nil
 }
 
+var blockedAddressPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// IPv4-compatible, NAT64, discard-only, Teredo, documentation and 6to4
+	// prefixes can either target private IPv4 space or are not public services.
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
 func allowedIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-		// Carrier-grade NAT (100.64.0.0/10).
-		if ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127 {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	for _, prefix := range blockedAddressPrefixes {
+		if prefix.Contains(addr) {
 			return false
 		}
 	}
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-		return false
-	}
-	return true
+	return addr.IsGlobalUnicast()
 }
 
 // Fetch downloads a URL after validating scheme, credentials and destination
@@ -162,7 +200,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
 		if errors.Is(err, ErrFetchForbidden) {
 			return Fetched{}, err
 		}
-		return Fetched{}, fmt.Errorf("%w: %v", ErrFetchFailed, err)
+		return Fetched{}, fmt.Errorf("%w: %v", ErrFetchFailed, RedactError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -190,4 +228,40 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
 		mimeType = parsed
 	}
 	return Fetched{Data: data, MIMEType: strings.ToLower(mimeType)}, nil
+}
+
+// RedactError removes URL paths, query strings, fragments and credentials from
+// transport errors while preserving their error chain for errors.Is/As.
+func RedactError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	inner := RedactError(urlErr.Err)
+	return &redactedError{
+		message: fmt.Sprintf("%s %s: %s", urlErr.Op, redactURL(urlErr.URL), inner),
+		cause:   err,
+	}
+}
+
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e *redactedError) Error() string { return e.message }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return "<redacted URL>"
+	}
+	if u.Path != "" || u.RawPath != "" {
+		return u.Scheme + "://" + u.Host + "/..."
+	}
+	return u.Scheme + "://" + u.Host
 }

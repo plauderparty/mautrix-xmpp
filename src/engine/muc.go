@@ -284,7 +284,7 @@ func (e *Engine) occupantByNick(room identity.JID, nick string) (groups.Occupant
 		return groups.Occupant{}, false
 	}
 	for _, occ := range state.occupants {
-		if occ.Nick == nick || occ.ID == nick {
+		if occ.Nick == nick {
 			return occ, true
 		}
 	}
@@ -402,34 +402,8 @@ func (e *Engine) Subject(room identity.JID) string {
 	return ""
 }
 
-// disclosedRealJID resolves a group message sender from the occupant list
-// learned through MUC presence. Groupchat message stanzas usually contain only
-// the room nick; without this lookup the message ghost would differ from the
-// membership ghost in a non-anonymous room.
-func (e *Engine) disclosedRealJID(room identity.JID, occupantID, nick string) *identity.JID {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	state := e.rooms[room.Bare().String()]
-	if state == nil {
-		return nil
-	}
-	if occ, ok := state.occupants[occupantID]; ok && occ.RealJID != nil {
-		real := occ.RealJID.Bare()
-		return &real
-	}
-	if nick != "" {
-		for _, occ := range state.occupants {
-			if occ.Nick == nick && occ.RealJID != nil {
-				real := occ.RealJID.Bare()
-				return &real
-			}
-		}
-	}
-	return nil
-}
-
 // isSelfOccupant reports whether a group message came from the account's own
-// MUC nick, for example from the user's other XMPP client.
+// confirmed room occupant ID, for example from the user's other XMPP client.
 func hasMUCStatusCode(codes []int, want int) bool {
 	for _, code := range codes {
 		if code == want {
@@ -439,13 +413,12 @@ func hasMUCStatusCode(codes []int, want int) bool {
 	return false
 }
 
-func (e *Engine) isSelfOccupant(room identity.JID, occupantID, nick string) bool {
+func (e *Engine) isSelfOccupant(room identity.JID, occupantID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state := e.rooms[room.Bare().String()]
 	if state == nil {
 		return false
 	}
-	return (state.selfID != "" && occupantID == state.selfID) ||
-		(state.selfNick != "" && nick == state.selfNick)
+	return state.selfID != "" && occupantID == state.selfID
 }

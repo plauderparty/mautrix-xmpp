@@ -179,6 +179,171 @@ func TestNetworkIconUploadsOnceAndReturnsFromGetName(t *testing.T) {
 	}
 }
 
+func TestNetworkIconSetsManagedBotAvatarOnce(t *testing.T) {
+	store := &fakeNetworkIconStore{}
+	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon1"}
+	var setCalls int
+	var setURI id.ContentURIString
+	syncer := newTestNetworkIconSyncer(store, uploader, nil, nil)
+	syncer.setBotAvatar = func(_ context.Context, icon id.ContentURIString) error {
+		setCalls++
+		setURI = icon
+		return nil
+	}
+
+	icon := syncer.syncNetworkIcon(context.Background(), networkIconPNG)
+	if icon != uploader.result {
+		t.Fatalf("icon = %q, want %q", icon, uploader.result)
+	}
+	if setCalls != 1 || setURI != icon {
+		t.Fatalf("bot avatar updates = %d (%q), want 1 with %q", setCalls, setURI, icon)
+	}
+	record := decodeNetworkIconRecord(t, store)
+	if record.BotAvatarMXC != icon {
+		t.Fatalf("cached bot avatar = %q, want %q", record.BotAvatarMXC, icon)
+	}
+
+	setsBefore := store.sets
+	if again := syncer.syncNetworkIcon(context.Background(), networkIconPNG); again != icon {
+		t.Fatalf("cached icon = %q, want %q", again, icon)
+	}
+	if uploader.calls != 1 || setCalls != 1 {
+		t.Fatalf("cache hit performed %d uploads and %d bot updates", uploader.calls, setCalls)
+	}
+	if store.sets != setsBefore {
+		t.Fatalf("cache writes after cache hit = %d, want 0", store.sets-setsBefore)
+	}
+}
+
+func TestNetworkIconRepairsExistingInstallationBotAvatar(t *testing.T) {
+	data := []byte("unchanged icon")
+	store := &fakeNetworkIconStore{}
+	store.putRecord(t, networkIconRecord{
+		SourceHash:   hashNetworkIcon(data),
+		MXC:          "mxc://example.org/cached",
+		SpacesSynced: true,
+	})
+	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/new"}
+	var setCalls int
+	var setURI id.ContentURIString
+	syncer := newTestNetworkIconSyncer(store, uploader, nil, nil)
+	syncer.setBotAvatar = func(_ context.Context, icon id.ContentURIString) error {
+		setCalls++
+		setURI = icon
+		return nil
+	}
+
+	if icon := syncer.syncNetworkIcon(context.Background(), data); icon != "mxc://example.org/cached" {
+		t.Fatalf("icon = %q, want cached URI", icon)
+	}
+	if uploader.calls != 0 {
+		t.Fatalf("cache hit re-uploaded icon %d times", uploader.calls)
+	}
+	if setCalls != 1 || setURI != "mxc://example.org/cached" {
+		t.Fatalf("bot avatar updates = %d (%q), want cached icon", setCalls, setURI)
+	}
+	record := decodeNetworkIconRecord(t, store)
+	if record.BotAvatarMXC != "mxc://example.org/cached" {
+		t.Fatalf("cached bot avatar = %q, want cached icon", record.BotAvatarMXC)
+	}
+}
+
+func TestNetworkIconUpdatesManagedBotAvatarWhenContentChanges(t *testing.T) {
+	store := &fakeNetworkIconStore{}
+	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon1"}
+	var setURIs []id.ContentURIString
+	syncer := newTestNetworkIconSyncer(store, uploader, nil, nil)
+	syncer.setBotAvatar = func(_ context.Context, icon id.ContentURIString) error {
+		setURIs = append(setURIs, icon)
+		return nil
+	}
+
+	syncer.syncNetworkIcon(context.Background(), []byte("version one"))
+	uploader.result = "mxc://example.org/icon2"
+	if icon := syncer.syncNetworkIcon(context.Background(), []byte("version two")); icon != uploader.result {
+		t.Fatalf("updated icon = %q, want %q", icon, uploader.result)
+	}
+	if len(setURIs) != 2 || setURIs[0] != "mxc://example.org/icon1" || setURIs[1] != "mxc://example.org/icon2" {
+		t.Fatalf("bot avatar updates = %v, want both icon versions", setURIs)
+	}
+	if record := decodeNetworkIconRecord(t, store); record.BotAvatarMXC != "mxc://example.org/icon2" {
+		t.Fatalf("cached bot avatar = %q, want second icon", record.BotAvatarMXC)
+	}
+}
+
+func TestNetworkIconBotAvatarFailureRetriesWithoutReuploading(t *testing.T) {
+	store := &fakeNetworkIconStore{}
+	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon"}
+	setErr := errors.New("profile service unavailable")
+	var setCalls int
+	var spaceCalls int
+	syncer := newTestNetworkIconSyncer(
+		store,
+		uploader,
+		func(context.Context) ([]id.RoomID, error) { return []id.RoomID{"!space:example.org"}, nil },
+		func(context.Context, id.RoomID, id.ContentURIString) error {
+			spaceCalls++
+			return nil
+		},
+	)
+	syncer.setBotAvatar = func(context.Context, id.ContentURIString) error {
+		setCalls++
+		return setErr
+	}
+
+	syncer.syncNetworkIcon(context.Background(), []byte("icon"))
+	if setCalls != 1 || spaceCalls != 1 {
+		t.Fatalf("first sync bot updates=%d space updates=%d, want 1 and 1", setCalls, spaceCalls)
+	}
+	if record := decodeNetworkIconRecord(t, store); record.BotAvatarMXC != "" {
+		t.Fatalf("failed bot update was marked synced: %#v", record)
+	}
+
+	setErr = nil
+	syncer.syncNetworkIcon(context.Background(), []byte("icon"))
+	if setCalls != 2 || uploader.calls != 1 || spaceCalls != 1 {
+		t.Fatalf("retry bot updates=%d uploads=%d space updates=%d, want 2, 1 and 1", setCalls, uploader.calls, spaceCalls)
+	}
+	if record := decodeNetworkIconRecord(t, store); record.BotAvatarMXC != "mxc://example.org/icon" {
+		t.Fatalf("successful retry did not record bot avatar: %#v", record)
+	}
+}
+
+func TestNetworkIconDoesNotOverwriteExplicitBotAvatar(t *testing.T) {
+	data := []byte("unchanged icon")
+	store := &fakeNetworkIconStore{}
+	store.putRecord(t, networkIconRecord{
+		SourceHash:   hashNetworkIcon(data),
+		MXC:          "mxc://example.org/icon",
+		SpacesSynced: true,
+		BotAvatarMXC: "mxc://example.org/icon",
+	})
+	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/new"}
+	syncer := newTestNetworkIconSyncer(store, uploader, nil, nil)
+
+	syncer.syncNetworkIcon(context.Background(), data)
+	record := decodeNetworkIconRecord(t, store)
+	if record.BotAvatarMXC != "" {
+		t.Fatalf("explicit avatar configuration retained connector ownership: %#v", record)
+	}
+	if uploader.calls != 0 {
+		t.Fatalf("explicit avatar configuration re-uploaded icon %d times", uploader.calls)
+	}
+
+	var setURI id.ContentURIString
+	syncer.setBotAvatar = func(_ context.Context, icon id.ContentURIString) error {
+		setURI = icon
+		return nil
+	}
+	syncer.syncNetworkIcon(context.Background(), data)
+	if setURI != "mxc://example.org/icon" {
+		t.Fatalf("returning to automatic avatar set %q, want %q", setURI, "mxc://example.org/icon")
+	}
+	if record := decodeNetworkIconRecord(t, store); record.BotAvatarMXC != "mxc://example.org/icon" {
+		t.Fatalf("return to automatic avatar did not record ownership: %#v", record)
+	}
+}
+
 func TestNetworkIconReusesPrepopulatedCache(t *testing.T) {
 	data := []byte("unchanged icon")
 	store := &fakeNetworkIconStore{}

@@ -19,13 +19,14 @@ import (
 )
 
 type Connector struct {
-	br          *bridgev2.Bridge
-	Config      Config
-	Store       *store.SQLStore
-	box         *security.Box
-	omemoBox    *security.Box
-	fetcher     *media.Fetcher
-	networkIcon networkIconCache
+	br              *bridgev2.Bridge
+	Config          Config
+	Store           *store.SQLStore
+	box             *security.Box
+	omemoBox        *security.Box
+	fetcher         *media.Fetcher
+	networkIcon     networkIconCache
+	manageBotAvatar bool
 
 	// Unused in production; tests replace these narrow seams to avoid network
 	// access while exercising login state transitions.
@@ -37,6 +38,14 @@ var (
 	_ bridgev2.NetworkConnector        = (*Connector)(nil)
 	_ bridgev2.ConfigValidatingNetwork = (*Connector)(nil)
 )
+
+// SetManageBotAvatar enables connector management of the appservice bot avatar.
+// The bridge's main package enables it when appservice.bot.avatar is empty, in
+// which case the connector applies the uploaded network icon. Explicit custom
+// avatars and "remove" must leave management disabled.
+func (c *Connector) SetManageBotAvatar(manage bool) {
+	c.manageBotAvatar = manage
+}
 
 func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge

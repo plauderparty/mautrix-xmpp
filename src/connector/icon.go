@@ -49,6 +49,10 @@ type networkIconRecord struct {
 	SourceHash   string              `json:"source_hash"`
 	MXC          id.ContentURIString `json:"mxc"`
 	SpacesSynced bool                `json:"spaces_synced"`
+	// BotAvatarMXC records the icon last applied to the appservice bot. An
+	// empty value means the bot avatar is externally managed or has not been
+	// synced yet.
+	BotAvatarMXC id.ContentURIString `json:"bot_avatar_mxc,omitempty"`
 }
 
 type networkIconUploader interface {
@@ -61,9 +65,12 @@ type networkIconKV interface {
 }
 
 type networkIconSyncer struct {
-	kv             networkIconKV
-	uploader       networkIconUploader
-	listSpaces     func(context.Context) ([]id.RoomID, error)
+	kv         networkIconKV
+	uploader   networkIconUploader
+	listSpaces func(context.Context) ([]id.RoomID, error)
+	// setBotAvatar is non-nil only when the bridge configuration delegates the
+	// bot avatar to the network icon (an empty appservice.bot.avatar value).
+	setBotAvatar   func(context.Context, id.ContentURIString) error
 	setSpaceAvatar func(context.Context, id.RoomID, id.ContentURIString) error
 	log            zerolog.Logger
 }
@@ -88,6 +95,13 @@ func validNetworkIcon(uri id.ContentURIString) bool {
 func (s *networkIconSyncer) syncNetworkIcon(ctx context.Context, data []byte) id.ContentURIString {
 	sourceHash := hashNetworkIcon(data)
 	record := s.loadRecord(ctx)
+	// Stop claiming ownership when a custom bot avatar or "remove" is
+	// configured. If the setting later becomes empty again, the marker is
+	// absent and the icon is reapplied.
+	if s.setBotAvatar == nil && record.BotAvatarMXC != "" {
+		record.BotAvatarMXC = ""
+		s.saveRecord(ctx, record)
+	}
 	if record.SourceHash != sourceHash || !validNetworkIcon(record.MXC) {
 		uploaded, err := s.upload(ctx, data)
 		if err != nil {
@@ -101,6 +115,15 @@ func (s *networkIconSyncer) syncNetworkIcon(ctx context.Context, data []byte) id
 		record = networkIconRecord{SourceHash: sourceHash, MXC: uploaded}
 		s.log.Info().Str("mxc", string(uploaded)).Msg("Uploaded network icon")
 		s.saveRecord(ctx, record)
+	}
+	if s.setBotAvatar != nil && record.BotAvatarMXC != record.MXC {
+		if err := s.setBotAvatar(ctx, record.MXC); err != nil {
+			s.log.Warn().Err(err).Str("mxc", string(record.MXC)).Msg("Failed to update bridge bot avatar from network icon")
+		} else {
+			record.BotAvatarMXC = record.MXC
+			s.log.Info().Str("mxc", string(record.MXC)).Msg("Updated bridge bot avatar from network icon")
+			s.saveRecord(ctx, record)
+		}
 	}
 	if !record.SpacesSynced && s.syncSpaces(ctx, record.MXC) {
 		record.SpacesSynced = true
@@ -183,6 +206,9 @@ func (c *Connector) ensureNetworkIcon(ctx context.Context) {
 		listSpaces:     c.listNetworkIconSpaces,
 		setSpaceAvatar: c.setNetworkIconOnSpace,
 		log:            c.br.Log.With().Str("component", "network_icon").Logger(),
+	}
+	if c.manageBotAvatar {
+		syncer.setBotAvatar = c.br.Bot.SetAvatarURL
 	}
 	c.networkIcon.set(syncer.syncNetworkIcon(ctx, networkIconPNG))
 }

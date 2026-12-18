@@ -31,5 +31,12 @@ func main() {
 		m.Version = strings.TrimPrefix(Tag, "v")
 	}
 	m.InitVersion(Tag, Commit, BuildTime)
+	m.PostInit = func() {
+		// bridgev2 resolves the default bot avatar before the connector has
+		// uploaded the network icon, leaving appservice.bot.avatar empty on
+		// both new and existing installations. Let the connector manage the
+		// bot profile only in that case; custom avatars and "remove" win.
+		c.SetManageBotAvatar(m.Config.AppService.Bot.Avatar == "")
+	}
 	m.Run()
 }

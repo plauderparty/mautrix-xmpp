@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
@@ -67,4 +68,31 @@ func IsPermanent(err error) bool {
 // before it is handed to bridgev2.
 type AckConnection interface {
 	Acknowledge(stanza *xmppwire.Element) error
+}
+
+// ResumableConnection is implemented by transports that resumed an existing
+// XEP-0198 session rather than binding a fresh resource. On a resumed stream
+// the server retains presence and room state, so callers must not replay them
+// as if reconnect were a fresh login.
+type ResumableConnection interface {
+	Resumed() bool
+}
+
+// ResumableSession is the minimum state needed to ask a server to resume a
+// stream. StreamID is sensitive session state and must be encrypted at rest.
+type ResumableSession struct {
+	StreamID  string        `json:"stream_id"`
+	Account   string        `json:"account"`
+	Resource  string        `json:"resource"`
+	Server    string        `json:"server"`
+	Inbound   uint64        `json:"inbound"`
+	ExpiresAt time.Time     `json:"expires_at"`
+	Lifetime  time.Duration `json:"lifetime,omitempty"`
+}
+
+// ResumptionStore persists at most one resumable stream per account.
+type ResumptionStore interface {
+	LoadResumableSession(ctx context.Context, account identity.JID) (*ResumableSession, error)
+	SaveResumableSession(ctx context.Context, account identity.JID, session ResumableSession) error
+	DeleteResumableSession(ctx context.Context, account identity.JID) error
 }

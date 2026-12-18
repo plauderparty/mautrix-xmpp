@@ -67,6 +67,9 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `mucs`: desired room memberships across restarts
 - `refs`: raw XMPP stanza ID to bridge message ID mappings
 - `cursors`: archive positions per account and conversation
+- `caps`: expiring disco#info evidence for rooms and other entities
+- `invites`: pending MUC invitations and their encrypted room passwords
+- `stream_sessions`: encrypted XEP-0198 resumption identifiers and handled counts
 
 Outbox payloads are the source of truth for retries and must remain backwards-compatible across releases. Schema changes are numbered migrations in `src/store/schema.sql`, not edits to released tables. See [operations/upgrades.md](operations/upgrades.md). History backfill is paginated through MAM; a stored MAM cursor is caught up after reconnect for chats that have been backfilled.
 

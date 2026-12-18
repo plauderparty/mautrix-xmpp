@@ -63,6 +63,12 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			return nil
 		}
 	}
+	if invite, ok, err := xmppwire.DecodeMUCInvite(stanza, e.cfg.Account); ok {
+		if err != nil {
+			return err
+		}
+		return e.handleMUCInvite(ctx, conn, invite, stanza)
+	}
 	info, err := xmppwire.InspectMessage(stanza)
 	if errors.Is(err, xmppwire.ErrNotMessage) {
 		acknowledge(conn, stanza)
@@ -88,6 +94,11 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	}
 	if err != nil {
 		return err
+	}
+	if chat.Kind == messaging.ChatPM {
+		if occ, ok := e.occupantByID(chat.Peer, chat.OccupantID); ok {
+			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
+		}
 	}
 	if chat.Kind == messaging.ChatGroup && e.isSelfOccupant(chat.Peer, event.OccupantID, event.OccupantNick) {
 		event.FromSelf = true
@@ -150,11 +161,30 @@ func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error)
 		return messaging.GroupChat(room), nil
 	}
 	if joined && !info.From.IsBare() {
+		// A chat-type message from room/nick is a private message, not a
+		// group message reflected by the room. If the sender is not in the
+		// live roster it must not fall through and become a public message.
+		if info.Type == "chat" || info.Type == "normal" || info.Type == "" {
+			occ, ok := e.occupantByNick(room, info.From.Resource)
+			if ok && occ.ID != "" {
+				return messaging.PrivateChat(room, occ.ID), nil
+			}
+			return messaging.Chat{}, fmt.Errorf("private message from unknown occupant %s", info.From)
+		}
 		return messaging.GroupChat(room), nil
 	}
 	// A sent carbon or an own archive entry has the account as From, so the
-	// peer is the recipient. This also covers a note-to-self conversation.
+	// peer is the recipient. A carbon addressed to room/nick is a private
+	// message from this account; treating its bare room as a direct peer would
+	// create a bogus direct portal for the whole room.
 	if info.From.Bare().EqualBare(e.cfg.Account) && !info.To.IsZero() {
+		e.mu.Lock()
+		roomState := e.rooms[info.To.Bare().String()]
+		toRoom := roomState != nil && roomState.joined
+		e.mu.Unlock()
+		if toRoom && !info.To.IsBare() {
+			return messaging.Chat{}, errors.New("sent private-message carbons are not yet represented")
+		}
 		return messaging.DirectChat(info.To.Bare()), nil
 	}
 	return messaging.DirectChat(info.From.Bare()), nil

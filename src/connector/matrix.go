@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
@@ -53,6 +54,11 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		Sender: c.Account, Body: body,
 		Timestamp: time.Now().UTC(),
 		Markable:  true, ReceiptRequested: true,
+	}
+	if msg.Content.Format == event.FormatHTML && msg.Content.FormattedBody != "" {
+		if doc, err := formatting.Parse(msg.Content.FormattedBody); err == nil && len(doc.Blocks) > 0 {
+			ev.Formatting = doc
+		}
 	}
 	if msg.ReplyTo != nil {
 		if target := remoteIDOf(msg.ReplyTo); target != "" {

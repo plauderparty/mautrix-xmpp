@@ -357,3 +357,41 @@ func TestSQLInboxIsDurableAndIdempotent(t *testing.T) {
 		t.Fatalf("deleted item returned: %#v, %v", items, err)
 	}
 }
+
+func TestPendingInviteAndStreamSessionStorage(t *testing.T) {
+	s, _ := newSQLStore(t)
+	ctx := context.Background()
+	room := identity.MustParseJID("room@conference.example.org")
+	inviter := identity.MustParseJID("alice@example.org")
+	if err := s.SaveInvite(ctx, PendingInvite{Login: acct.String(), Room: room, Inviter: inviter, Password: "v1:sealed"}); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.GetInvite(ctx, acct.String(), room)
+	if err != nil || inv == nil || inv.Password != "v1:sealed" || inv.Inviter.String() != inviter.String() {
+		t.Fatalf("invite = %#v, %v", inv, err)
+	}
+	if err := s.DeleteInvite(ctx, acct.String(), room); err != nil {
+		t.Fatal(err)
+	}
+	if inv, err := s.GetInvite(ctx, acct.String(), room); err != nil || inv != nil {
+		t.Fatalf("deleted invite still present: %#v, %v", inv, err)
+	}
+
+	expiry := time.Now().UTC().Add(time.Minute)
+	if err := s.SaveStreamSession(ctx, acct.String(), "sealed-session", expiry); err != nil {
+		t.Fatal(err)
+	}
+	sealed, gotExpiry, err := s.LoadStreamSession(ctx, acct.String(), time.Now().UTC())
+	if err != nil || sealed != "sealed-session" || !gotExpiry.Equal(expiry) {
+		t.Fatalf("session = %q %v %v", sealed, gotExpiry, err)
+	}
+	if sealed, _, err := s.LoadStreamSession(ctx, acct.String(), expiry.Add(time.Second)); err != nil || sealed != "" {
+		t.Fatalf("expired session returned: %q %v", sealed, err)
+	}
+	if err := s.DeleteStreamSession(ctx, acct.String()); err != nil {
+		t.Fatal(err)
+	}
+	if sealed, _, _ := s.LoadStreamSession(ctx, acct.String(), time.Now().UTC()); sealed != "" {
+		t.Fatal("deleted session returned")
+	}
+}

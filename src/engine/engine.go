@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
@@ -38,6 +39,8 @@ type Engine struct {
 	queries  map[string]*mamQuery
 	requests map[string]chan iqResponse
 	runCtx   context.Context
+
+	caps *capabilities.Table
 
 	uploadMu      sync.Mutex
 	uploadService string
@@ -80,6 +83,7 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	}
 	return &Engine{
 		cfg: cfg, dialer: dialer, store: store, sink: sink, log: log,
+		caps:     capabilities.NewTable(cfg.Now),
 		wake:     make(chan struct{}, 1),
 		rooms:    make(map[string]*mucRoom),
 		joins:    make(map[string]chan error),
@@ -107,6 +111,7 @@ func (e *Engine) Run(ctx context.Context) {
 	if firstRun {
 		e.abandonPreviousProcess(ctx)
 	}
+	e.loadCapabilities(ctx)
 	e.loadMUCSubscriptions(ctx)
 	runCtx, stopBackground := context.WithCancel(ctx)
 	var background sync.WaitGroup
@@ -162,9 +167,13 @@ func (e *Engine) Run(ctx context.Context) {
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
 		// Re-send room joins before starting the outbox so queued group messages
-		// cannot overtake the presence that joins their room. The per-room gate
-		// still prevents sends until status 110 confirms each join.
-		e.rejoinRooms(runCtx, conn)
+		// cannot overtake the presence that joins their room. A resumed stream
+		// already has the server-side presence and room state, so replaying joins
+		// would create a second presence transition.
+		resumed, _ := conn.(xmppconn.ResumableConnection)
+		if resumed == nil || !resumed.Resumed() {
+			e.rejoinRooms(runCtx, conn)
+		}
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		e.startAllArchiveSyncs(runCtx)
 		firstErr := <-results
@@ -187,6 +196,7 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		attempt++
 		e.log.Warn().Err(firstErr).Int("attempt", attempt).Dur("session_duration", e.cfg.Now().Sub(connectedAt)).Msg("XMPP connection lost")
+		e.caps.InvalidateAll()
 		e.setState(ctx, StateDisconnected, firstErr)
 	}
 	e.log.Info().Msg("Stopped XMPP account")

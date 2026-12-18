@@ -1051,13 +1051,20 @@ func TestGroupSendWaitsForConfirmedJoin(t *testing.T) {
 	}
 joined:
 	conn.in <- mucPresence(room.String(), "me", "", "owner", "moderator", "", "110")
-	select {
-	case stanza := <-conn.sent:
-		if stanza.Attr("id") != "before-join" {
-			t.Fatalf("unexpected stanza after join: %q", stanza.Attr("id"))
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case stanza := <-conn.sent:
+			if stanza.Name.Local == "iq" {
+				continue // room capability discovery is independent of the outbox
+			}
+			if stanza.Attr("id") != "before-join" {
+				t.Fatalf("unexpected stanza after join: %q", stanza.Attr("id"))
+			}
+			return
+		case <-deadline:
+			t.Fatal("group message was not released after join confirmation")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("group message was not released after join confirmation")
 	}
 }
 

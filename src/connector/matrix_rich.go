@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
@@ -66,6 +67,11 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 	ev := &messaging.Event{
 		Kind: messaging.EventEdit, OriginID: c.controlOriginID(chat, "edit", eventID),
 		Replaces: target, Body: msg.Content.Body,
+	}
+	if msg.Content.Format == event.FormatHTML && msg.Content.FormattedBody != "" {
+		if doc, err := formatting.Parse(msg.Content.FormattedBody); err == nil && len(doc.Blocks) > 0 {
+			ev.Formatting = doc
+		}
 	}
 	return c.enqueueControl(ctx, chat, ev)
 }

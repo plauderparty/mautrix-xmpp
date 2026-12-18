@@ -3,6 +3,8 @@ package connector
 import (
 	"context"
 	"errors"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,4 +125,66 @@ func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.P
 	}
 	c.Main.br.QueueRemoteEvent(c.UserLogin, evt)
 	return nil
+}
+
+// resolveNewMUC creates a room rather than joining an arbitrary address.
+// Syntax: muc-new:room@service[?public=true&members=true&nick=Alice].
+// The default is a persistent, members-only room with moderator-only JIDs.
+func (c *XMPPClient) resolveNewMUC(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	raw := strings.TrimSpace(identifier)
+	const prefix = "muc-new:"
+	if len(raw) <= len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Use muc-new:room@service to create a room"))
+	}
+	addr, query, _ := strings.Cut(raw[len(prefix):], "?")
+	room, err := identity.ParseJID(strings.TrimSpace(addr))
+	if err != nil || room.Local == "" || !room.IsBare() {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Enter a room address such as muc-new:room@conference.example.org"))
+	}
+	values, _ := url.ParseQuery(query)
+	nick := c.MUCNick
+	if requested := strings.TrimSpace(values.Get("nick")); requested != "" {
+		nick, err = normalizeMUCNick(requested, c.Account)
+		if err != nil {
+			return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("The requested nickname is not valid"))
+		}
+	}
+	cfg := engine.RoomConfig{
+		Name: room.Local, Public: false, MembersOnly: true, Moderated: false,
+		AllowInvite: true, WhoIs: "moderators",
+	}
+	if value := strings.TrimSpace(values.Get("public")); value != "" {
+		public, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("public must be true or false"))
+		}
+		cfg.Public = public
+		if public {
+			cfg.MembersOnly = false
+		}
+	}
+	if value := strings.TrimSpace(values.Get("members")); value != "" {
+		members, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("members must be true or false"))
+		}
+		if !cfg.Public {
+			cfg.MembersOnly = members
+		}
+	}
+	if c.Engine == nil || !c.loggedIn.Load() {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	createCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := c.Engine.CreateMUC(createCtx, room, nick, cfg); err != nil {
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Could not create the XMPP room")
+	}
+	chat := messaging.GroupChat(room)
+	roomName := room.String()
+	resp := &bridgev2.ResolveIdentifierResponse{UserInfo: &bridgev2.UserInfo{Name: &roomName}}
+	if createChat {
+		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: portalKey(c.UserLogin.ID, chat), PortalInfo: c.groupChatInfo(room)}
+	}
+	return resp, nil
 }

@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -9,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
@@ -160,5 +162,46 @@ func TestMessageContentFallback(t *testing.T) {
 	content := messageContent(ev)
 	if content.Body == "" || content.MsgType != event.MsgText {
 		t.Fatalf("unsupported content = %#v", content)
+	}
+}
+
+func TestPrivateMessagePortalAndGhostStayRoomScoped(t *testing.T) {
+	chat, err := parsePortalID("pm:room@conference.example.org/occupant%2Fone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chat.Kind != messaging.ChatPM || chat.OccupantID != "occupant/one" || chat.PortalID() != "pm:room@conference.example.org/occupant%2Fone" {
+		t.Fatalf("private chat = %#v", chat)
+	}
+	client := &XMPPClient{
+		Account: identity.MustParseJID("me@example.com"),
+		Main:    &Connector{Config: Config{AllowRealJID: true}},
+	}
+	room := identity.MustParseJID("room@conference.example.org")
+	real := identity.MustParseJID("alice@example.org")
+	ev := &messaging.Event{
+		Account: client.Account, Chat: messaging.PrivateChat(room, "occ-1"),
+		OccupantID: "occ-1", OccupantNick: "Alice", DisclosedRealJID: &real,
+	}
+	sender, id := client.senderFor(ev)
+	if sender.IsFromMe || string(sender.Sender) != mucPMGhostID(ev.Chat) || string(id) != mucPMGhostID(ev.Chat) {
+		t.Fatalf("private sender leaked real identity: %#v %q", sender, id)
+	}
+	if strings.Contains(string(sender.Sender), "alice@example.org") {
+		t.Fatal("private message ghost used the disclosed real JID")
+	}
+}
+
+func TestFormattingSurvivesConnectorContentConversion(t *testing.T) {
+	doc, err := formatting.Parse(`<strong>hi</strong> <a href="https://example.org">link</a>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := messageContent(&messaging.Event{Body: "hi link", Formatting: doc})
+	if content.Format != event.FormatHTML || !strings.Contains(content.FormattedBody, "<strong>hi</strong>") {
+		t.Fatalf("formatted content = %#v", content)
+	}
+	if content.Body != "hi link" {
+		t.Fatalf("fallback changed: %q", content.Body)
 	}
 }

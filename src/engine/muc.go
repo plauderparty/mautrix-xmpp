@@ -20,8 +20,10 @@ type mucRoom struct {
 	selfID      string
 	selfNick    string
 	subject     string
+	avatarHash  string
 	joined      bool
 	everJoined  bool
+	created     bool
 	joinAttempt time.Time
 	occupants   map[string]groups.Occupant
 }
@@ -30,6 +32,16 @@ type mucRoom struct {
 // bridge's own occupant with status code 110. The initial history is disabled
 // so archive catch-up remains deterministic.
 func (e *Engine) JoinMUC(ctx context.Context, room identity.JID, nick string) error {
+	return e.joinMUC(ctx, room, nick, "")
+}
+
+// JoinMUCWithPassword performs an explicit user-requested join of a protected
+// room. The password is not persisted with the desired membership.
+func (e *Engine) JoinMUCWithPassword(ctx context.Context, room identity.JID, nick, password string) error {
+	return e.joinMUC(ctx, room, nick, password)
+}
+
+func (e *Engine) joinMUC(ctx context.Context, room identity.JID, nick, password string) error {
 	room = room.Bare()
 	if room.IsZero() || room.Local == "" || nick == "" {
 		return errors.New("MUC room and nick are required")
@@ -48,7 +60,7 @@ func (e *Engine) JoinMUC(ctx context.Context, room identity.JID, nick string) er
 		e.mu.Unlock()
 		return nil
 	}
-	state.nick, state.joined = nick, false
+	state.nick, state.joined, state.created = nick, false, false
 	waiter := make(chan error, 1)
 	e.joins[room.String()] = waiter
 	e.mu.Unlock()
@@ -59,7 +71,7 @@ func (e *Engine) JoinMUC(ctx context.Context, room identity.JID, nick string) er
 		e.removeJoinWaiter(room)
 		return fmt.Errorf("persist MUC subscription: %w", err)
 	}
-	if err := conn.Send(ctx, xmppwire.BuildMUCJoin(room.String(), nick, 0)); err != nil {
+	if err := conn.Send(ctx, xmppwire.BuildMUCJoinWithPassword(room.String(), nick, 0, password)); err != nil {
 		e.abortJoin(context.Background(), room)
 		return fmt.Errorf("send MUC join: %w", err)
 	}
@@ -161,6 +173,9 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		e.log.Debug().Err(err).Msg("Ignoring invalid MUC presence")
 		return
 	}
+	if hasMUCStatusCode(decoded.Codes, 104) {
+		go e.discoverRoomCapabilities(ctx, decoded.Room)
+	}
 	key := decoded.Room.String()
 	e.mu.Lock()
 	state := e.rooms[key]
@@ -204,6 +219,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		self := decoded.Occupant
 		self.RealJID = &account
 		wasJoined := state.joined
+		state.created = hasMUCStatusCode(decoded.Codes, 201)
 		old := state.occupants
 		if !wasJoined {
 			state.occupants = make(map[string]groups.Occupant)
@@ -223,6 +239,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		if waiter != nil {
 			waiter <- nil
 		}
+		go e.discoverRoomCapabilities(ctx, state.room)
 		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
 		return
 	}
@@ -251,6 +268,48 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 	}
 }
 
+func (e *Engine) roomWasCreated(room identity.JID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	return state != nil && state.created
+}
+
+func (e *Engine) occupantByNick(room identity.JID, nick string) (groups.Occupant, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	if state == nil {
+		return groups.Occupant{}, false
+	}
+	for _, occ := range state.occupants {
+		if occ.Nick == nick || occ.ID == nick {
+			return occ, true
+		}
+	}
+	return groups.Occupant{}, false
+}
+
+func (e *Engine) occupantByID(room identity.JID, id string) (groups.Occupant, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	if state == nil {
+		return groups.Occupant{}, false
+	}
+	occ, ok := state.occupants[id]
+	return occ, ok
+}
+
+func (e *Engine) privateTarget(room identity.JID, occupantID string) (identity.JID, bool) {
+	occ, ok := e.occupantByID(room, occupantID)
+	if !ok || occ.Nick == "" {
+		return identity.JID{}, false
+	}
+	target, err := identity.ParseJID(room.Bare().String() + "/" + occ.Nick)
+	return target, err == nil
+}
+
 // Occupants returns a copy of the current occupant list for a joined room.
 func (e *Engine) Occupants(room identity.JID) []groups.Occupant {
 	e.mu.Lock()
@@ -273,6 +332,16 @@ func (e *Engine) Joined(room identity.JID) bool {
 	defer e.mu.Unlock()
 	state := e.rooms[room.Bare().String()]
 	return state != nil && state.joined
+}
+
+// DeclineMUC sends an explicit invitation decline without changing desired
+// room memberships. It is valid only for a pending invitation.
+func (e *Engine) DeclineMUC(ctx context.Context, room, inviter identity.JID, reason string) error {
+	conn := e.connection()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	return conn.Send(ctx, xmppwire.BuildMUCDecline(room.Bare().String(), inviter.Bare().String(), reason))
 }
 
 // LeaveMUC removes a room from the desired set and sends unavailable presence.

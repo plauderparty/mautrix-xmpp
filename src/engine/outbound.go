@@ -81,6 +81,18 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")
 		return
 	}
+	if event.Chat.Kind == messaging.ChatPM {
+		if !e.isRoomJoined(event.Chat.Peer) {
+			e.finishJob(job, &event, reliability.JobDead, errors.New("the room containing this conversation is no longer joined"))
+			return
+		}
+		target, ok := e.privateTarget(event.Chat.Peer, event.Chat.OccupantID)
+		if !ok {
+			e.finishJob(job, &event, reliability.JobDead, errors.New("the room occupant is no longer present"))
+			return
+		}
+		event.DeliveryTarget = target
+	}
 	stanza, err := xmppwire.BuildMessage(&event)
 	if err != nil {
 		e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbound event: %w", err))

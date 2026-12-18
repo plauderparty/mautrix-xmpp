@@ -2,6 +2,7 @@ package connector
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -19,6 +20,21 @@ func parsePortalID(id networkid.PortalID) (messaging.Chat, error) {
 	kind, peer, ok := strings.Cut(raw, ":")
 	if !ok || peer == "" {
 		return messaging.Chat{}, errors.New("invalid XMPP portal ID")
+	}
+	if kind == "pm" {
+		roomRaw, occRaw, ok := strings.Cut(peer, "/")
+		if !ok || roomRaw == "" || occRaw == "" {
+			return messaging.Chat{}, errors.New("invalid private-message portal ID")
+		}
+		jid, err := identity.ParseJID(roomRaw)
+		if err != nil || jid.Local == "" || !jid.IsBare() {
+			return messaging.Chat{}, errors.New("invalid room JID in private-message portal ID")
+		}
+		occ, err := url.PathUnescape(occRaw)
+		if err != nil || occ == "" || len(occ) > 512 {
+			return messaging.Chat{}, errors.New("invalid occupant in private-message portal ID")
+		}
+		return messaging.PrivateChat(jid, occ), nil
 	}
 	jid, err := identity.ParseJID(peer)
 	if err != nil {

@@ -7,10 +7,12 @@ import (
 	"context"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 )
 
@@ -38,6 +40,12 @@ type SubjectSink interface {
 	HandleMUCSubject(ctx context.Context, room identity.JID, subject string) error
 }
 
+// AvatarSink receives a verified room avatar change. An empty data slice with
+// remove=true means the room no longer advertises an avatar.
+type AvatarSink interface {
+	HandleMUCAvatar(ctx context.Context, room identity.JID, data []byte, mimeType string, remove bool) error
+}
+
 // StateSink is optionally implemented by a Sink to receive connection status.
 type StateSink interface {
 	HandleConnectionState(ctx context.Context, state State, err error)
@@ -60,6 +68,13 @@ type Store interface {
 	reliability.InboxStore
 }
 
+// CapabilityStore optionally persists discovered entity capabilities. It is
+// optional so minimal test stores and older implementations remain valid.
+type CapabilityStore interface {
+	SaveCapabilities(ctx context.Context, account identity.JID, set capabilities.Set) error
+	LoadCapabilities(ctx context.Context, account identity.JID) ([]capabilities.Set, error)
+}
+
 type State string
 
 const (
@@ -76,6 +91,9 @@ type Config struct {
 	AllowRealJID bool
 	AllowHTTP    bool
 	AutoReceipts bool
+	// InviteBox encrypts room passwords before an invitation enters the
+	// durable inbound spool. A nil box drops passwords rather than storing them.
+	InviteBox *security.Box
 	// UploadService optionally pins the XEP-0363 component JID. Empty performs
 	// disco#items/disco#info discovery on the account's server domain.
 	UploadService string

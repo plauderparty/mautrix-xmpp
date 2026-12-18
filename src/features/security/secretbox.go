@@ -30,6 +30,12 @@ type Box struct {
 	aead cipher.AEAD
 }
 
+// InviteAAD binds an encrypted room password to its account and room so it
+// cannot be transplanted to another invitation.
+func InviteAAD(account, room string) []byte {
+	return []byte("xmpp-muc-invite\x00" + account + "\x00" + room)
+}
+
 // ParseKey decodes a 32-byte key encoded as standard or unpadded base64.
 func ParseKey(encoded string) (*Box, error) {
 	encoded = strings.TrimSpace(encoded)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"go.mau.fi/util/dbutil"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
@@ -598,6 +600,149 @@ func (s *SQLStore) DeleteInbox(ctx context.Context, id string) error {
 	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_inbox WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("delete inbox item: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) SaveCapabilities(ctx context.Context, account identity.JID, set capabilities.Set) error {
+	if account.IsZero() || set.Entity == "" {
+		return errors.New("capability snapshot requires account and entity")
+	}
+	snapshot, err := json.Marshal(set)
+	if err != nil {
+		return fmt.Errorf("encode capability snapshot: %w", err)
+	}
+	_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_caps (account, entity, snapshot, expires_at)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (account, entity) DO UPDATE SET snapshot = excluded.snapshot, expires_at = excluded.expires_at`,
+		account.Bare().String(), set.Entity, string(snapshot), timeToDB(set.ExpiresAt))
+	if err != nil {
+		return fmt.Errorf("save capability snapshot: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) LoadCapabilities(ctx context.Context, account identity.JID) ([]capabilities.Set, error) {
+	rows, err := s.Query(ctx, `SELECT snapshot FROM mautrix_xmpp_caps WHERE account = $1 AND expires_at > $2`,
+		account.Bare().String(), timeToDB(time.Now()))
+	if err != nil {
+		return nil, fmt.Errorf("load capability snapshots: %w", err)
+	}
+	defer rows.Close()
+	var out []capabilities.Set
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var set capabilities.Set
+		if err := json.Unmarshal([]byte(raw), &set); err != nil || set.Entity == "" {
+			continue
+		}
+		out = append(out, set)
+	}
+	return out, rows.Err()
+}
+
+// PendingInvite is a room invitation that has been shown to a Matrix user but
+// has not caused an XMPP join.
+type PendingInvite struct {
+	Login     string
+	Room      identity.JID
+	Inviter   identity.JID
+	Password  string
+	RemoteID  string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (s *SQLStore) SaveInvite(ctx context.Context, invite PendingInvite) error {
+	if invite.Login == "" || invite.Room.IsZero() || invite.Inviter.IsZero() {
+		return errors.New("invitation requires login, room and inviter")
+	}
+	now := time.Now().UTC()
+	if invite.CreatedAt.IsZero() {
+		invite.CreatedAt = now
+	}
+	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_invites
+		(login, room, inviter, password, remote_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (login, room) DO UPDATE SET inviter = excluded.inviter, password = excluded.password,
+			remote_id = excluded.remote_id, updated_at = excluded.updated_at`,
+		invite.Login, invite.Room.Bare().String(), invite.Inviter.Bare().String(), invite.Password,
+		invite.RemoteID, timeToDB(invite.CreatedAt), timeToDB(now))
+	if err != nil {
+		return fmt.Errorf("save pending invitation: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) GetInvite(ctx context.Context, login string, room identity.JID) (*PendingInvite, error) {
+	var inv PendingInvite
+	var roomRaw, inviterRaw string
+	var created, updated int64
+	err := s.QueryRow(ctx, `SELECT login, room, inviter, password, remote_id, created_at, updated_at
+		FROM mautrix_xmpp_invites WHERE login = $1 AND room = $2`, login, room.Bare().String()).
+		Scan(&inv.Login, &roomRaw, &inviterRaw, &inv.Password, &inv.RemoteID, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load pending invitation: %w", err)
+	}
+	inv.Room, err = identity.ParseJID(roomRaw)
+	if err != nil {
+		return nil, err
+	}
+	inv.Inviter, err = identity.ParseJID(inviterRaw)
+	if err != nil {
+		return nil, err
+	}
+	inv.CreatedAt, inv.UpdatedAt = timeFromDB(created), timeFromDB(updated)
+	return &inv, nil
+}
+
+func (s *SQLStore) DeleteInvite(ctx context.Context, login string, room identity.JID) error {
+	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_invites WHERE login = $1 AND room = $2`, login, room.Bare().String())
+	if err != nil {
+		return fmt.Errorf("delete pending invitation: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) SaveStreamSession(ctx context.Context, login, sealed string, expiresAt time.Time) error {
+	if login == "" || sealed == "" || expiresAt.IsZero() {
+		return errors.New("stream session requires login, sealed state and expiry")
+	}
+	now := time.Now().UTC()
+	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_stream_sessions (login, sealed, expires_at, updated_at)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (login) DO UPDATE SET sealed = excluded.sealed, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+		login, sealed, timeToDB(expiresAt), timeToDB(now))
+	if err != nil {
+		return fmt.Errorf("save resumable stream session: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) LoadStreamSession(ctx context.Context, login string, now time.Time) (string, time.Time, error) {
+	var sealed string
+	var expiresAt int64
+	err := s.QueryRow(ctx, `SELECT sealed, expires_at FROM mautrix_xmpp_stream_sessions WHERE login = $1 AND expires_at > $2`,
+		login, timeToDB(now)).Scan(&sealed, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("load resumable stream session: %w", err)
+	}
+	return sealed, timeFromDB(expiresAt), nil
+}
+
+func (s *SQLStore) DeleteStreamSession(ctx context.Context, login string) error {
+	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_stream_sessions WHERE login = $1`, login)
+	if err != nil {
+		return fmt.Errorf("delete resumable stream session: %w", err)
 	}
 	return nil
 }

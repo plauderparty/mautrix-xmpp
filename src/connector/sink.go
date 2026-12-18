@@ -15,6 +15,9 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
+	"net/url"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
@@ -26,6 +29,9 @@ import (
 func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error {
 	if ev == nil {
 		return nil
+	}
+	if ev.Kind == messaging.EventInvite {
+		return c.handleMUCInvite(ctx, ev)
 	}
 	key := portalKey(c.UserLogin.ID, ev.Chat)
 	sender, senderID := c.senderFor(ev)
@@ -48,6 +54,12 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		portal.OtherUserID = networkid.UserID(identity.UserID(ev.Chat.Peer))
 		if err := portal.Save(ctx); err != nil {
 			return fmt.Errorf("save direct portal peer: %w", err)
+		}
+	}
+	if ev.Chat.Kind == messaging.ChatPM && portal.OtherUserID == "" {
+		portal.OtherUserID = networkid.UserID(mucPMGhostID(ev.Chat))
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save private-message portal peer: %w", err)
 		}
 	}
 
@@ -143,6 +155,10 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 	return nil
 }
 
+func mucPMGhostID(chat messaging.Chat) string {
+	return "mucpm:" + chat.Peer.Bare().String() + "/" + url.PathEscape(chat.OccupantID)
+}
+
 func (c *XMPPClient) senderFor(ev *messaging.Event) (bridgev2.EventSender, networkid.UserID) {
 	if ev.Chat.Kind == messaging.ChatDirect {
 		if ev.Sender.EqualBare(c.Account) {
@@ -155,6 +171,10 @@ func (c *XMPPClient) senderFor(ev *messaging.Event) (bridgev2.EventSender, netwo
 	if ev.FromSelf {
 		id := c.GetUserID()
 		return bridgev2.EventSender{IsFromMe: true, Sender: id, SenderLogin: c.UserLogin.ID}, id
+	}
+	if ev.Chat.Kind == messaging.ChatPM {
+		id := networkid.UserID(mucPMGhostID(ev.Chat))
+		return bridgev2.EventSender{Sender: id}, id
 	}
 	occ := groups.Occupant{
 		ID: ev.OccupantID, Nick: ev.OccupantNick, RealJID: ev.DisclosedRealJID,
@@ -183,7 +203,14 @@ func messageContent(ev *messaging.Event) *event.MessageEventContent {
 	if strings.TrimSpace(body) == "" && len(ev.Unsupported) > 0 {
 		body = "[Unsupported XMPP content: " + strings.Join(ev.Unsupported, ", ") + "]"
 	}
-	return &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+	content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+	if ev.Formatting != nil {
+		if rendered := formatting.RenderHTML(ev.Formatting); rendered != "" {
+			content.Format = event.FormatHTML
+			content.FormattedBody = rendered
+		}
+	}
+	return content
 }
 
 func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event) (*bridgev2.ConvertedMessage, error) {

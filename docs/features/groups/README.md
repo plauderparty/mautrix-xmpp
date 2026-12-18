@@ -10,7 +10,27 @@ Use the bridge bot's standard start-chat command with a `muc:` identifier:
 !xmpp start-chat muc:room@conference.example.org
 ```
 
-When the Matrix user has several XMPP logins, pass the bare JID of the login as the first argument. The bridge joins the MUC with the login's configured nickname, waits for the server's self-presence (status 110), then creates or opens the Matrix room. Joining an existing room is supported; creating a new MUC from a Matrix room is not implemented yet.
+When the Matrix user has several XMPP logins, pass the bare JID of the login as the first argument. The bridge joins the MUC with the login's configured nickname, waits for the server's self-presence (status 110), then creates or opens the Matrix room.
+
+To create a new room explicitly, use a `muc-new:` identifier:
+
+```text
+!xmpp start-chat muc-new:room@conference.example.org
+```
+
+A newly created room defaults to persistent, members-only, moderator-only JIDs and allows invitations. Add `?public=true` for a public room or `?nick=Alice` to choose an occupant nick. The bridge verifies that the server reported room creation (status 201), submits the configuration form, re-reads it, and refuses to adopt a pre-existing room. A failed configuration leaves the room instead of deleting it.
+
+## Invitations
+
+A mediated MUC invitation creates a Matrix invitation from the inviter ghost. The bridge does not join until the Matrix user accepts. Acceptance joins with the account's configured nick and the invitation password, which is stored encrypted only while the invitation is pending. Declining sends an XMPP decline without joining. Incoming invitations are never auto-accepted.
+
+## Private messages
+
+A private message from a room occupant (`type='chat'` from the room nick) maps to a separate direct Matrix portal. That portal is scoped to the room and the occupant ID, never to the real JID, so it cannot merge with a normal direct chat or reveal a hidden JID. A nick change keeps the same portal because addressing is resolved from the current roster. When the occupant leaves, pending sends fail rather than going to whoever later receives the nick. XMPP addresses private messages by room nick, so a race between the final roster check and delivery cannot be eliminated; the bridge never falls back to a real JID to avoid it.
+
+## Room avatars
+
+Where a room advertises `vcard-temp` support and XEP-0486 room info, its SHA-1 avatar hash is verified before the image is uploaded to Matrix media. Only passive PNG, JPEG, GIF and WebP images up to 1 MiB are accepted; SVG and remote fetches are refused. Matrix room-avatar changes are mirrored only when the bridge account is an XMPP room owner. Removal publishes an empty vCard. Support is experimental and is not inferred for rooms that do not advertise it.
 
 The desired room membership is persisted in `mautrix_xmpp_mucs`. A reconnect or bridge restart rejoins the room without user action. The join deliberately requests no MUC history; history is handled through MAM rather than replaying old groupchat messages during join.
 
@@ -28,6 +48,9 @@ The room subject updates the Matrix name and topic. An empty subject clears the 
 
 ## Limits
 
-- MUC private messages (type `chat` addressed to an occupant), invitations, room avatars and room configuration forms are not bridged yet. Invitations are not auto-accepted.
+- Room configuration forms are read only during creation; later Matrix name, topic and access changes are not comprehensive MUC configuration synchronization.
+- MUC private-message history is not imported from archives, and a new occupancy that happens to reuse an occupant ID is not merged across rooms.
+- Private messages sent from another XMPP client are not yet imported from their sent carbons; they are ignored rather than misaddressed to the room. Replies and new messages from Matrix work through the participant-scoped portal.
+- Avatars are unavailable unless the joined room advertises the feature. A service may update its room-info hash only after a configuration change.
 - MIX is not implemented. See [advanced](../advanced/README.md).
 - Two XMPP accounts joining one MUC produce two independent Matrix rooms by design.

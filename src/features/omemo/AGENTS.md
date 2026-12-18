@@ -29,9 +29,9 @@ Invariants:
 - Never hold `omemoMu` across network I/O. `omemoSetupMu` serializes setup and
   unpublish operations. Inbound runs on the receive loop, so it must not issue
   IQ requests synchronously.
-- Private keys and session state are sealed with AES-256-GCM using a key derived
-  from the separate key file and bound to the account via AAD. Missing/wrong key
-  material disables OMEMO; it never regenerates an identity.
+- Private keys and session state are sealed with authenticated encryption using
+  a key derived from the separate key file and bound to the account via AAD.
+  Missing/wrong key material disables OMEMO; it never regenerates an identity.
 - Capability and protocol limits (device counts, prekeys, skipped keys, message
   sizes, base64/XML/SCE bounds) are enforced before crypto work.
 - Every protocol, parser, trust transition, notice lifecycle and multiple-device

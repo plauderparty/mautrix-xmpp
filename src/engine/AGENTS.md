@@ -11,7 +11,7 @@ Invariants:
 - The sink must durably enqueue. A sink error releases the claim so a later MAM copy or live duplicate can retry.
 - Bridge-origin echo markers are written at enqueue time, before sending, because MUC servers reflect groupchat messages.
 - A stanza that fails to decode is logged and skipped without dropping the connection.
-- MUC self-presence with status 110 confirms a join; only a transition from unjoined clears the old roster. Status 303 is a nick change and must preserve other occupants. Messages from the account's own nick must be marked as from self so Matrix does not create a ghost duplicate.
+- MUC self-presence confirms a join only when it carries the join-confirmation status; only a transition from unjoined clears the old roster. A self nick change must preserve other occupants. Messages from the account's own nick must be marked as from self so Matrix does not create a ghost duplicate.
 - Group message ghosts are enriched from the occupant roster when a real JID was disclosed. Keep presence and message identity consistent in non-anonymous rooms.
 - Ping IQ gets are answered by the transport from inside Mellium's handler, not by this engine.
 - Never mark an outbox job sent merely because it was written to the socket. `JobSent` means the transport accepted the write; delivery receipts are separate.

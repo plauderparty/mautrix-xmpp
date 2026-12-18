@@ -82,15 +82,15 @@ a pin and session so a reinstalled device can be pinned again.
   restore/desync recovery uses `omemo reset` for the affected device.
 - One active bridge process per account remains required. OMEMO state uses
   optimistic revisions so a second writer cannot silently fork a ratchet.
-- Maximum 1000 skipped message keys per OMEMO 2 session, 512 devices per list,
-  200 prekeys per bundle, and strict XML/base64/protobuf size bounds.
+- Skipped keys, device lists, prekeys, and XML/base64/protobuf message sizes
+  are bounded by the limits in `src/features/omemo`.
 
 ## Storage
 
 State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared` and
 `mautrix_xmpp_omemo_chats`. Identity keys, legacy keys, ratchet sessions and
-skipped keys are sealed as one account blob with AES-256-GCM under a key derived
-from `encryption_key_file`; AAD binds the ciphertext to the account JID. Prepared
+skipped keys are sealed as one account blob under a key derived from
+`encryption_key_file`; AAD binds the ciphertext to the account JID. Prepared
 ciphertext lets retries send identical bytes. Backups need the database and
 matching key file; a mismatched key disables OMEMO instead of generating a new
 identity.

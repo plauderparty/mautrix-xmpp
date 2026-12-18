@@ -5,7 +5,7 @@ Scope: attachment metadata validation, safe server-side download and filename ha
 Invariants:
 
 - Never disable TLS verification. HTTP is allowed only through the explicit config flag.
-- Server-side GET must reject URL credentials, non-HTTP redirects and private/loopback/link-local/CGNAT addresses by default. Validation must happen again in the dialer to stop DNS rebinding.
+- Server-side GET must reject URL credentials, non-HTTP redirects and private/loopback/link-local/CGNAT addresses unless the fetch policy explicitly permits them. Validation must happen again in the dialer to stop DNS rebinding.
 - Never trust `Content-Length`. Read at most `MaxBytes+1` and fail before retaining the extra byte.
 - Buffers are capped by policy. Do not read an entire file just to learn its size.
 - Filenames are untrusted: strip paths and control characters before display or upload.

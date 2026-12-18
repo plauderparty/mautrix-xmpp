@@ -4,7 +4,7 @@ Scope: encryption at rest for secrets the bridge must recover, such as XMPP pass
 
 Invariants:
 
-- AES-256-GCM with a fresh random 96-bit nonce for every Seal call. Never reuse a nonce.
+- Use authenticated encryption with a fresh random nonce for every Seal call; the cipher and nonce size are defined by the security package. Never reuse a nonce.
 - Bind ciphertext to a login/account JID through AAD so rows cannot be swapped between accounts.
 - Do not log plaintext, keys or decryption errors that contain ciphertext.
 - Key material is supplied separately from the database and must not be stored in the `bridgev2` database.

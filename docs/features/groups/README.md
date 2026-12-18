@@ -10,7 +10,7 @@ Use the bridge bot's standard start-chat command with a `muc:` identifier:
 !xmpp start-chat muc:room@conference.example.org
 ```
 
-When the Matrix user has several XMPP logins, pass the bare JID of the login as the first argument. The bridge joins the MUC with the login's configured nickname, waits for the server's self-presence (status 110), then creates or opens the Matrix room.
+When the Matrix user has several XMPP logins, pass the bare JID of the login as the first argument. The bridge joins the MUC with the login's configured nickname, waits for the server's self-presence confirmation, then creates or opens the Matrix room.
 
 To create a new room explicitly, use a `muc-new:` identifier:
 
@@ -18,7 +18,7 @@ To create a new room explicitly, use a `muc-new:` identifier:
 !xmpp start-chat muc-new:room@conference.example.org
 ```
 
-A newly created room defaults to persistent, members-only, moderator-only JIDs and allows invitations. Add `?public=true` for a public room or `?nick=Alice` to choose an occupant nick. The bridge verifies that the server reported room creation (status 201), submits the configuration form, re-reads it, and refuses to adopt a pre-existing room. A failed configuration leaves the room instead of deleting it.
+A newly created room defaults to persistent, members-only, moderator-only JIDs and allows invitations. Add `?public=true` for a public room or `?nick=<nick>` to choose an occupant nick. The bridge verifies that the server reported successful room creation, submits the configuration form, re-reads it, and refuses to adopt a pre-existing room. A failed configuration leaves the room instead of deleting it.
 
 ## Invitations
 
@@ -30,19 +30,19 @@ A private message from a room occupant (`type='chat'` from the room nick) maps t
 
 ## Room avatars
 
-Where a room advertises `vcard-temp` support and XEP-0486 room info, its SHA-1 avatar hash is verified before the image is uploaded to Matrix media. Only passive PNG, JPEG, GIF and WebP images up to 1 MiB are accepted; SVG and remote fetches are refused. Matrix room-avatar changes are mirrored only when the bridge account is an XMPP room owner. Removal publishes an empty vCard. Support is experimental and is not inferred for rooms that do not advertise it.
+Where a room advertises `vcard-temp` support and XEP-0486 room info, the advertised avatar hash is verified before the image is uploaded to Matrix media. Only passive raster images in the formats and within the size limit defined in `src/xmppwire` are accepted; SVG and remote fetches are refused. Matrix room-avatar changes are mirrored only when the bridge account is an XMPP room owner. Removal publishes an empty vCard. Support is experimental and is not inferred for rooms that do not advertise it.
 
 The desired room membership is persisted in `mautrix_xmpp_mucs`. A reconnect or bridge restart rejoins the room without user action. The join deliberately requests no MUC history; history is handled through MAM rather than replaying old groupchat messages during join.
 
 ## Membership and identity
 
-Occupant presence becomes Matrix membership and power levels. Owner maps to 100, admin and moderator to at least 50, members to 0, outcasts (bans) to -1. Unknown roles grant nothing.
+Occupant presence becomes Matrix membership and power levels through `PowerLevel` in `src/features/groups`: owner, admin, moderator and member roles map to their corresponding Matrix levels, outcasts (bans) map to banned, and unknown roles grant nothing.
 
 - If a room discloses a real JID and `allow_real_jid` is enabled, that JID identifies the ghost across rooms.
 - In anonymous rooms the ghost is scoped to the room and occupant ID, so hidden JIDs never leak.
 - A nick change appears as the old occupant leaving and the new nick joining. In an anonymous room this is a different ghost because the server gives no stable identity.
 - Self-presence is not forwarded as another member; the Matrix user owns the room. A group message from the account's own nick in another XMPP client appears as the Matrix user's own message.
-- A self nick change (status 303) preserves the other cached occupants instead of treating the room as freshly joined.
+- A self nick change preserves the other cached occupants instead of treating the room as freshly joined.
 
 The room subject updates the Matrix topic and is used as the Matrix name only when the room has no separate configured name. An empty subject clears the topic. A Matrix topic change is sent back as a MUC subject change. A Matrix room-name change updates the MUC configuration name, requires owner or admin rights, and is verified by reading the configuration back. Room mapping always uses the immutable room JID (`muc:<room@service>`), never the name, subject or description, so renaming a room cannot detach it from its XMPP room. Deleting the bridged Matrix chat leaves the MUC and removes its persisted subscription; direct chats are only unbridged locally.
 

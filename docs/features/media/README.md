@@ -1,6 +1,6 @@
 # Media
 
-Attachments are validated before any transfer. URLs must be HTTP(S), HTTPS by default, without embedded credentials. Sizes, dimensions and filenames are validated on both sides.
+Attachments are validated before any transfer. URLs must use HTTP(S) and carry no embedded credentials; plain HTTP is allowed only when `allow_http_attachments` enables it. Sizes, dimensions and filenames are validated on both sides.
 
 ## Matrix to XMPP
 
@@ -13,7 +13,7 @@ If the XMPP server has no upload component, the Matrix send fails visibly. It is
 Incoming OOB URLs are fetched server-side and re-uploaded to Matrix. The fetcher:
 
 - validates the scheme, rejects URL credentials and rejects non-HTTP redirects,
-- checks every resolved destination address and refuses private, loopback, link-local and carrier-grade NAT addresses by default,
+- checks every resolved destination address and refuses private, loopback, link-local and carrier-grade NAT addresses unless the fetch policy explicitly permits them,
 - resolves names again in the dialer to prevent DNS rebinding,
 - limits the body by both `Content-Length` and a streaming read bound.
 

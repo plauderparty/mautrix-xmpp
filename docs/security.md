@@ -12,7 +12,7 @@ Treat the bridge host, its configuration and its database encryption key as one 
 
 ## Credentials
 
-XMPP passwords are stored encrypted at rest with AES-256-GCM using a key supplied separately from the database. The versioned ciphertext format is defined in `src/features/security`. A backup without the key cannot restore logins; a backup of both the database and the key has the same sensitivity as the passwords.
+XMPP passwords are stored encrypted at rest using a key supplied separately from the database. The versioned ciphertext format and key requirements are defined in `src/features/security`. A backup without the key cannot restore logins; a backup of both the database and the key has the same sensitivity as the passwords.
 
 The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS.
 

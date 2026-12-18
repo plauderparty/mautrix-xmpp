@@ -93,10 +93,28 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		}
 		event.DeliveryTarget = target
 	}
-	stanza, err := xmppwire.BuildMessage(&event)
-	if err != nil {
-		e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbound event: %w", err))
+	stanza, handled, prepErr := e.prepareOMEMOSend(ctx, conn, job, &event)
+	if prepErr != nil {
+		if ctx.Err() != nil {
+			e.retryJob(job, 0, "session ended before OMEMO send")
+			return
+		}
+		if omemoTransientError(prepErr) {
+			delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
+			e.log.Debug().Err(prepErr).Str("job_id", job.ID).Dur("retry_in", delay).Msg("OMEMO send preparation failed; retrying")
+			e.retryJob(job, delay, prepErr.Error())
+			return
+		}
+		e.finishJob(job, &event, reliability.JobDead, prepErr)
 		return
+	}
+	if !handled {
+		var err error
+		stanza, err = xmppwire.BuildMessage(&event)
+		if err != nil {
+			e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbound event: %w", err))
+			return
+		}
 	}
 	if err := conn.Send(ctx, stanza); err != nil {
 		// A write without an acknowledgement is ambiguous. Retrying it can
@@ -135,6 +153,11 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 	if err != nil {
 		e.log.Error().Err(err).Str("job_id", job.ID).Str("outcome", string(state)).Msg("Failed to record XMPP send outcome")
 		return
+	}
+	if os, ok := e.store.(OMEMOStore); ok {
+		if delErr := os.DeleteOMEMOPrepared(ctx, job.ID); delErr != nil {
+			e.log.Warn().Err(delErr).Str("job_id", job.ID).Msg("Failed to clear prepared OMEMO send")
+		}
 	}
 	if state == reliability.JobSent {
 		e.log.Debug().Str("job_id", job.ID).Str("origin_id", event.OriginID).Msg("XMPP send accepted by the server")

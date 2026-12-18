@@ -11,6 +11,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
@@ -74,6 +75,29 @@ type Store interface {
 	reliability.InboxStore
 }
 
+// OMEMOStore persists encrypted OMEMO account state, prepared outbound
+// stanzas, per-chat encryption policy and disable notices. It is optional so
+// minimal test stores remain usable without OMEMO.
+type OMEMOStore interface {
+	LoadOMEMOAccount(ctx context.Context, account identity.JID) (*omemo.StoredAccount, error)
+	CreateOMEMOAccount(ctx context.Context, rec omemo.StoredAccount) (uint64, error)
+	SaveOMEMOAccount(ctx context.Context, rec omemo.StoredAccount, expected uint64) (uint64, error)
+	SaveOMEMOAccountWithPrepared(ctx context.Context, rec omemo.StoredAccount, expected uint64, jobID string, payload []byte) (uint64, error)
+	SaveOMEMOAccountWithInbox(ctx context.Context, rec omemo.StoredAccount, expected uint64, item reliability.InboxItem) (uint64, bool, error)
+	LoadOMEMOPrepared(ctx context.Context, jobID string) ([]byte, error)
+	DeleteOMEMOPrepared(ctx context.Context, jobID string) error
+	DeleteOMEMOAccount(ctx context.Context, account identity.JID) error
+	SetOMEMONoticeState(ctx context.Context, account identity.JID, generation uint64, state string) error
+	SetOMEMOChatMode(ctx context.Context, account identity.JID, chat, mode string) error
+	GetOMEMOChatMode(ctx context.Context, account identity.JID, chat string) (string, error)
+}
+
+// OMEMOSink receives automatic-disable notifications for delivery to the
+// Matrix user who owns the account. A sink error leaves the notice pending.
+type OMEMOSink interface {
+	HandleOMEMODisabled(ctx context.Context, account identity.JID, record *omemo.StoredAccount) error
+}
+
 // CapabilityStore optionally persists discovered entity capabilities. It is
 // optional so minimal test stores and older implementations remain valid.
 type CapabilityStore interface {
@@ -100,6 +124,9 @@ type Config struct {
 	// InviteBox encrypts room passwords before an invitation enters the
 	// durable inbound spool. A nil box drops passwords rather than storing them.
 	InviteBox *security.Box
+	// OMEMOBox seals OMEMO private state at rest. A nil box disables OMEMO
+	// because private keys must never be stored unsealed.
+	OMEMOBox *security.Box
 	// UploadService optionally pins the XEP-0363 component JID. Empty performs
 	// disco#items/disco#info discovery on the account's server domain.
 	UploadService string

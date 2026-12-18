@@ -153,8 +153,20 @@ func (e *Engine) failQueries(err error) {
 	}
 }
 
+// archiveCaptureActive reports whether this MAM result belongs to a backfill
+// query that captures events instead of delivering them live.
+func (e *Engine) archiveCaptureActive(info *xmppwire.MessageInfo) bool {
+	if info == nil || !info.MAM || info.MAMQueryID == "" {
+		return false
+	}
+	e.mu.Lock()
+	query := e.queries[info.MAMQueryID]
+	e.mu.Unlock()
+	return query != nil && query.capture != nil
+}
+
 func (e *Engine) captureArchiveEvent(ctx context.Context, info *xmppwire.MessageInfo, event *messaging.Event) bool {
-	if !info.MAM || info.MAMQueryID == "" {
+	if !e.archiveCaptureActive(info) {
 		return false
 	}
 	e.mu.Lock()
@@ -163,7 +175,9 @@ func (e *Engine) captureArchiveEvent(ctx context.Context, info *xmppwire.Message
 	if query == nil || query.capture == nil {
 		return false
 	}
-	event.RemoteID = assignRemoteID(event)
+	if event.RemoteID == "" {
+		event.RemoteID = assignRemoteID(event)
+	}
 	select {
 	case query.capture <- event:
 		return true

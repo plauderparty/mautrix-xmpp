@@ -16,3 +16,4 @@ Invariants:
 - Ping IQ gets are answered by the transport from inside Mellium's handler, not by this engine.
 - Never mark an outbox job sent merely because it was written to the socket. `JobSent` means the transport accepted the write; delivery receipts are separate.
 - Add tests with fake connections and a shared store for restart, retry, duplicate, echo and MAM ordering scenarios.
+- OMEMO is default-enabled and fail-closed: account setup failures disable OMEMO and emit one notice per failure generation; reconnects and restarts must not retry or re-notify a disabled account. Never hold `omemoMu` across IQ/network calls. Prepared encrypted stanza bytes and advanced ratchet state are saved atomically; retries resend identical bytes. A chat that has used OMEMO never falls back to plaintext.

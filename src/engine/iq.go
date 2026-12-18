@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
@@ -13,10 +14,30 @@ type iqResponse struct {
 	err     error
 }
 
+// IQError is an IQ error stanza returned by the peer. Condition is the XMPP
+// defined-condition name (for example "precondition-not-met").
+type IQError struct {
+	Condition string
+}
+
+func (e *IQError) Error() string {
+	if e == nil || e.Condition == "" {
+		return "IQ request failed: unknown error"
+	}
+	return "IQ request failed: " + e.Condition
+}
+
 // RequestIQ sends an IQ get/set and waits for the matching result or error.
 // Every request must carry an ID. On disconnect all pending callers receive an
 // error instead of blocking forever.
 func (e *Engine) RequestIQ(ctx context.Context, iq *xmppwire.Element) (*xmppwire.Element, error) {
+	return e.RequestIQFrom(ctx, iq, "")
+}
+
+// RequestIQFrom additionally requires a non-empty response from attribute to
+// match expectedBare. It prevents a spoofed IQ result with a guessed id from
+// another entity being accepted for security-sensitive queries.
+func (e *Engine) RequestIQFrom(ctx context.Context, iq *xmppwire.Element, expectedBare string) (*xmppwire.Element, error) {
 	if iq == nil || iq.Attr("id") == "" {
 		return nil, errors.New("IQ request requires an ID")
 	}
@@ -48,6 +69,17 @@ func (e *Engine) RequestIQ(ctx context.Context, iq *xmppwire.Element) (*xmppwire
 		}
 		if res.element == nil {
 			return nil, errors.New("empty IQ response")
+		}
+		if expectedBare != "" {
+			from := res.element.Attr("from")
+			if from == "" {
+				return nil, errors.New("IQ response is missing sender")
+			}
+			fromJID, parseErr := identity.ParseJID(from)
+			expected, expErr := identity.ParseJID(expectedBare)
+			if parseErr != nil || expErr != nil || !fromJID.Bare().EqualBare(expected.Bare()) {
+				return nil, errors.New("IQ response sender does not match the request target")
+			}
 		}
 		return res.element, nil
 	}

@@ -1,0 +1,274 @@
+package engine
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type legacyRecipient struct {
+	JID    identity.JID
+	Device uint32
+	Bundle *omemo.LegacyBundle
+}
+
+func (r legacyRecipient) key() string {
+	return r.JID.Bare().String() + "\x00" + xmppwire.DeviceIDString(r.Device)
+}
+
+func omemoLegacyUntrustedError(devices []legacyRecipient) error {
+	parts := make([]string, 0, len(devices))
+	for _, d := range devices {
+		parts = append(parts, fmt.Sprintf("%s/%d", d.JID.Bare().String(), d.Device))
+	}
+	return fmt.Errorf("%w: approve legacy OMEMO device(s) first: %s", omemo.ErrUntrusted, strings.Join(parts, ", "))
+}
+
+// prepareLegacyOMEMOSend handles OMEMO 0.3 conversations. The legacy protocol
+// authenticates only the payload, so only plain text message bodies are
+// supported; richer events fail closed instead of leaking metadata.
+func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, rec *omemo.StoredAccount, encryptedChat bool, peerDevices []uint32) (*xmppwire.Element, bool, error) {
+	store, ok := e.omemoInfra()
+	if !ok {
+		return nil, false, nil
+	}
+	if event.Kind != messaging.EventMessage || len(event.Attachments) > 0 || event.Body == "" {
+		return nil, true, errors.New("legacy OMEMO only supports plain text messages; this content cannot be protected")
+	}
+	peerJID := event.Chat.Peer.Bare()
+	if !encryptedChat {
+		if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
+			return nil, true, err
+		}
+	}
+
+	ownLegacyDevices, err := e.omemoFetchLegacyDevices(ctx, e.cfg.Account.Bare())
+	if err != nil {
+		return nil, true, err
+	}
+
+	var acct *omemo.Account
+	e.omemoMu.Lock()
+	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("OMEMO is not active for this account")
+	}
+	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
+	e.omemoMu.Unlock()
+	if err != nil {
+		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
+		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+	}
+	if acct.Legacy == nil {
+		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "legacy OMEMO state is missing", true)
+		return nil, true, errors.New("legacy OMEMO state is missing")
+	}
+
+	recipients := make([]legacyRecipient, 0, len(peerDevices)+len(ownLegacyDevices))
+	seen := make(map[string]struct{})
+	for _, dev := range peerDevices {
+		r := legacyRecipient{JID: peerJID, Device: dev}
+		if _, ok := seen[r.key()]; ok {
+			continue
+		}
+		seen[r.key()] = struct{}{}
+		recipients = append(recipients, r)
+	}
+	for _, dev := range ownLegacyDevices {
+		if dev == acct.DeviceID {
+			continue
+		}
+		r := legacyRecipient{JID: e.cfg.Account.Bare(), Device: dev}
+		if _, ok := seen[r.key()]; ok {
+			continue
+		}
+		seen[r.key()] = struct{}{}
+		recipients = append(recipients, r)
+	}
+	if len(recipients) == 0 || len(recipients) > omemo.MaxDevices*2 {
+		return nil, true, errors.New("OMEMO has no usable recipient devices")
+	}
+	sort.Slice(recipients, func(i, j int) bool { return recipients[i].key() < recipients[j].key() })
+
+	var blocked, needBundle []legacyRecipient
+	for _, r := range recipients {
+		peer := acct.Peer(omemo.ProtocolLegacy, r.JID.Bare().String(), r.Device)
+		if peer != nil {
+			switch peer.State {
+			case omemo.TrustRejected:
+				continue
+			case omemo.TrustUnknown, "":
+				blocked = append(blocked, r)
+				continue
+			}
+		}
+		if !acct.LegacyHasSession(r.JID.Bare().String(), r.Device) {
+			needBundle = append(needBundle, r)
+		}
+	}
+	if len(blocked) > 0 {
+		return nil, true, omemoLegacyUntrustedError(blocked)
+	}
+	bundles := make(map[string]*omemo.LegacyBundle, len(needBundle))
+	for _, r := range needBundle {
+		bundle, fetchErr := e.omemoFetchLegacyBundle(ctx, r.JID.Bare(), r.Device)
+		if fetchErr != nil {
+			if errors.Is(fetchErr, errOMEMOBundleMissing) {
+				e.log.Debug().Str("jid", r.JID.Bare().String()).Uint32("device_id", r.Device).Msg("Skipping legacy OMEMO device with missing bundle")
+				continue
+			}
+			return nil, true, fetchErr
+		}
+		bundles[r.key()] = bundle
+	}
+
+	e.omemoMu.Lock()
+	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("OMEMO was disabled while preparing the message")
+	}
+	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
+	if err != nil {
+		e.omemoMu.Unlock()
+		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
+		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+	}
+	if acct.Legacy == nil {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("legacy OMEMO state is missing")
+	}
+	now := e.cfg.Now()
+	var usable []legacyRecipient
+	var newUnknown []legacyRecipient
+	for _, r := range recipients {
+		peer := acct.Peer(omemo.ProtocolLegacy, r.JID.Bare().String(), r.Device)
+		bundle := bundles[r.key()]
+		if bundle != nil && len(bundle.IdentityKey) == 33 {
+			if peer != nil && !bytesEqual(peer.IdentityKey, bundle.IdentityKey[1:]) {
+				e.omemoMu.Unlock()
+				return nil, true, fmt.Errorf("%w: %s legacy device %d", omemo.ErrIdentityChanged, r.JID.Bare().String(), r.Device)
+			}
+			if peer == nil {
+				recorded, _, recErr := acct.RecordPeer(omemo.ProtocolLegacy, r.JID.Bare().String(), r.Device, bundle.IdentityKey[1:], "", now)
+				if recErr != nil {
+					e.omemoMu.Unlock()
+					return nil, true, recErr
+				}
+				peer = recorded
+				newUnknown = append(newUnknown, r)
+			}
+		}
+		if peer == nil {
+			continue
+		}
+		switch peer.State {
+		case omemo.TrustRejected:
+			continue
+		case omemo.TrustTrusted, omemo.TrustVerified:
+		default:
+			if acct.LegacyHasSession(r.JID.Bare().String(), r.Device) || bundle == nil {
+				newUnknown = append(newUnknown, r)
+			}
+			continue
+		}
+		if !acct.LegacyHasSession(r.JID.Bare().String(), r.Device) {
+			if bundle == nil {
+				continue
+			}
+			if err := acct.LegacyBuildActiveSession(r.JID.Bare().String(), r.Device, bundle, now.Unix(), rand.Reader); err != nil {
+				e.omemoMu.Unlock()
+				return nil, true, err
+			}
+		}
+		usable = append(usable, r)
+	}
+	if len(newUnknown) > 0 {
+		sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
+		if sealErr != nil {
+			e.omemoMu.Unlock()
+			return nil, true, sealErr
+		}
+		rec.Sealed = sealed
+		rec.UpdatedAt = now
+		_, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+		e.omemoMu.Unlock()
+		if saveErr != nil {
+			return nil, true, saveErr
+		}
+		return nil, true, omemoLegacyUntrustedError(newUnknown)
+	}
+	if len(usable) == 0 {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("no usable legacy OMEMO recipient devices")
+	}
+
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	iv := make([]byte, 12)
+	if _, err := rand.Read(iv); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	ciphertext := gcm.Seal(nil, iv, []byte(event.Body), nil)
+	if len(ciphertext) < 16 {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("legacy payload encryption failed")
+	}
+	tag := ciphertext[len(ciphertext)-16:]
+	payload := append([]byte(nil), ciphertext[:len(ciphertext)-16]...)
+	keyMaterial := append(append([]byte(nil), key...), tag...)
+	keys := make([]xmppwire.LegacyKey, 0, len(usable))
+	for _, r := range usable {
+		wireKey, preKey, encErr := acct.LegacyEncryptKeyMaterial(r.JID.Bare().String(), r.Device, keyMaterial, now.Unix())
+		if encErr != nil {
+			e.omemoMu.Unlock()
+			return nil, true, encErr
+		}
+		keys = append(keys, xmppwire.LegacyKey{Device: r.Device, Data: wireKey, PreKey: preKey})
+	}
+	stanza, err := xmppwire.BuildLegacyMessage(event, acct.DeviceID, iv, keys, payload, true)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if err := e.savePreparedOMEMO(ctx, store, rec, acct, omemo.Protocol2+","+omemo.ProtocolLegacy, job.ID, stanza); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	e.omemoMu.Unlock()
+	return stanza, true, nil
+}

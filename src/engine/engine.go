@@ -55,6 +55,13 @@ type Engine struct {
 	// MAM queries are serialized so a <fin> without queryid can be attributed
 	// to the sole active archive query. Some servers omit queryid on fin.
 	mamMu sync.Mutex
+
+	// omemoMu serializes local OMEMO state reads, ratchet changes and atomic
+	// saves for this account. It is never held across network I/O.
+	omemoMu sync.Mutex
+	// omemoSetupMu serializes PEP setup, re-enable and unpublish operations,
+	// which do perform network requests.
+	omemoSetupMu sync.Mutex
 }
 
 func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) *Engine {
@@ -166,6 +173,19 @@ func (e *Engine) Run(ctx context.Context) {
 		runCtx, cancel := context.WithCancel(ctx)
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
+		// OMEMO is enabled by default for every account. Setup runs after the
+		// receive loop (IQ responses need it) and before the outbox starts so a
+		// message cannot race initial bundle publication. A terminal failure
+		// disables OMEMO and queues exactly one user notice.
+		if _, ok := e.omemoInfra(); ok {
+			if err := e.bootstrapOMEMO(ctx, true); err != nil {
+				e.log.Warn().Err(err).Msg("OMEMO setup deferred or failed")
+				if omemoTransientError(err) {
+					go e.retryOMEMOSetup(runCtx)
+				}
+			}
+			go e.FlushOMEMONotice(ctx)
+		}
 		// Re-send room joins before starting the outbox so queued group messages
 		// cannot overtake the presence that joins their room. A resumed stream
 		// already has the server-side presence and room state, so replaying joins
@@ -218,6 +238,11 @@ func (e *Engine) abandonPreviousProcess(ctx context.Context) {
 	}
 	sink, _ := e.sink.(ResultSink)
 	for i := range jobs {
+		if os, ok := e.store.(OMEMOStore); ok {
+			if delErr := os.DeleteOMEMOPrepared(ctx, jobs[i].ID); delErr != nil {
+				e.log.Debug().Err(delErr).Str("job_id", jobs[i].ID).Msg("Failed to clear abandoned prepared OMEMO send")
+			}
+		}
 		var event messaging.Event
 		if err := json.Unmarshal(jobs[i].Payload, &event); err != nil {
 			e.log.Warn().Str("job_id", jobs[i].ID).Msg("Abandoned send has an unreadable payload")

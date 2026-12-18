@@ -1,0 +1,446 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+func omemoContentEvent(event *messaging.Event) bool {
+	if event == nil {
+		return false
+	}
+	switch event.Kind {
+	case messaging.EventMessage, messaging.EventEdit, messaging.EventReactions, messaging.EventRetraction:
+		return true
+	default:
+		return false
+	}
+}
+
+func decodePreparedStanza(raw []byte) (*xmppwire.Element, error) {
+	if len(raw) == 0 || len(raw) > 4*xmppwire.MaxElementSize {
+		return nil, errors.New("prepared OMEMO stanza has invalid size")
+	}
+	var el xmppwire.Element
+	if err := json.Unmarshal(raw, &el); err != nil {
+		return nil, fmt.Errorf("decode prepared OMEMO stanza: %w", err)
+	}
+	if el.EstimatedSize() > 2*xmppwire.MaxElementSize {
+		return nil, errors.New("prepared OMEMO stanza exceeds limits")
+	}
+	return &el, nil
+}
+
+func encodePreparedStanza(el *xmppwire.Element) ([]byte, error) {
+	raw, err := json.Marshal(el)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 4*xmppwire.MaxElementSize {
+		return nil, errors.New("prepared OMEMO stanza is too large")
+	}
+	return raw, nil
+}
+
+type omemoRecipient struct {
+	JID      identity.JID
+	Device   uint32
+	Label    string
+	LabelSig []byte
+	Bundle   *omemo.Bundle
+}
+
+func (r omemoRecipient) key() string {
+	return r.JID.Bare().String() + "\x00" + xmppwire.DeviceIDString(r.Device)
+}
+
+func omemoUntrustedError(devices []omemoRecipient) error {
+	parts := make([]string, 0, len(devices))
+	for _, d := range devices {
+		parts = append(parts, fmt.Sprintf("%s/%d", d.JID.Bare().String(), d.Device))
+	}
+	return fmt.Errorf("%w: approve OMEMO device(s) first: %s", omemo.ErrUntrusted, strings.Join(parts, ", "))
+}
+
+// prepareOMEMOSend either returns a stored/prepared encrypted stanza (handled
+// true) or reports that the event should use the normal plaintext builder.
+// A nil stanza with handled true and a nil error must not occur.
+func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reliability.Job, event *messaging.Event) (*xmppwire.Element, bool, error) {
+	store, ok := e.omemoInfra()
+	if !ok {
+		return nil, false, nil
+	}
+	if raw, err := store.LoadOMEMOPrepared(ctx, job.ID); err != nil {
+		return nil, true, err
+	} else if raw != nil {
+		el, err := decodePreparedStanza(raw)
+		if err != nil {
+			return nil, true, err
+		}
+		return el, true, nil
+	}
+	if !omemoContentEvent(event) {
+		return nil, false, nil
+	}
+
+	chatMode, err := store.GetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID())
+	if err != nil {
+		return nil, true, err
+	}
+	if event.Chat.Kind != messaging.ChatDirect {
+		if chatMode == omemo.ChatEncrypted {
+			return nil, true, fmt.Errorf("%w: encrypted group chats are not supported", omemo.ErrUntrusted)
+		}
+		return nil, false, nil
+	}
+
+	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		return nil, true, err
+	}
+	if rec == nil {
+		rec = &omemo.StoredAccount{Desired: omemo.DesiredEnabled, Status: omemo.StatusPending}
+	}
+	rec.Normalize()
+	if rec.Status != omemo.StatusActive {
+		if chatMode == omemo.ChatEncrypted {
+			return nil, true, fmt.Errorf("OMEMO is not active for this account (%s)", statusReason(rec))
+		}
+		if rec.Status == omemo.StatusPending && rec.Desired == omemo.DesiredEnabled {
+			// Setup has not completed yet. Hold the message instead of
+			// falling back to plaintext for a contact whose support is unknown.
+			return nil, true, errOMEMOSetupPending
+		}
+		return nil, false, nil
+	}
+	peerJID := event.Chat.Peer.Bare()
+	peerDevices, err := e.omemoFetchDevices(ctx, peerJID)
+	if err != nil {
+		return nil, true, err
+	}
+	encryptedChat := chatMode == omemo.ChatEncrypted
+	if len(peerDevices) == 0 {
+		// No OMEMO 2 devices: try the legacy OMEMO 0.3 device list.
+		legacyDevices, legacyErr := e.omemoFetchLegacyDevices(ctx, peerJID)
+		if legacyErr != nil {
+			return nil, true, legacyErr
+		}
+		if len(legacyDevices) > omemo.MaxDevices {
+			return nil, true, omemo.ErrMalformed
+		}
+		if len(legacyDevices) > 0 {
+			if len(event.Attachments) > 0 {
+				return nil, true, errors.New("attachments are not supported in OMEMO-encrypted chats")
+			}
+			return e.prepareLegacyOMEMOSend(ctx, job, event, rec, encryptedChat, legacyDevices)
+		}
+		if !encryptedChat {
+			// Peer advertises neither OMEMO version: normal plaintext messaging.
+			return nil, false, nil
+		}
+		return nil, true, errors.New("OMEMO chat has no recipient devices")
+	}
+	if len(peerDevices) > omemo.MaxDevices {
+		return nil, true, omemo.ErrMalformed
+	}
+	if len(event.Attachments) > 0 {
+		return nil, true, errors.New("attachments are not supported in OMEMO-encrypted chats")
+	}
+	if !encryptedChat {
+		if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
+			return nil, true, err
+		}
+	}
+
+	ownDevices, err := e.omemoFetchDevices(ctx, e.cfg.Account.Bare())
+	if err != nil {
+		return nil, true, err
+	}
+	if len(ownDevices) > omemo.MaxDevices {
+		return nil, true, omemo.ErrMalformed
+	}
+
+	// Snapshot the account to learn which devices already have sessions and
+	// which trusted identities are pinned. Network bundle fetches happen
+	// outside omemoMu.
+	var acct *omemo.Account
+	e.omemoMu.Lock()
+	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		e.omemoMu.Unlock()
+		if encryptedChat {
+			return nil, true, errors.New("OMEMO is not active for this account")
+		}
+		return nil, false, nil
+	}
+	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
+	e.omemoMu.Unlock()
+	if err != nil {
+		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
+		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+	}
+
+	recipients := make([]omemoRecipient, 0, len(peerDevices)+len(ownDevices))
+	seenRecipients := make(map[string]struct{})
+	for _, dev := range peerDevices {
+		r := omemoRecipient{JID: peerJID, Device: dev.ID, Label: dev.Label, LabelSig: dev.LabelSig}
+		if _, ok := seenRecipients[r.key()]; ok {
+			continue
+		}
+		seenRecipients[r.key()] = struct{}{}
+		recipients = append(recipients, r)
+	}
+	for _, dev := range ownDevices {
+		if dev.ID == acct.DeviceID {
+			continue
+		}
+		r := omemoRecipient{JID: e.cfg.Account.Bare(), Device: dev.ID, Label: dev.Label, LabelSig: dev.LabelSig}
+		if _, ok := seenRecipients[r.key()]; ok {
+			continue
+		}
+		seenRecipients[r.key()] = struct{}{}
+		recipients = append(recipients, r)
+	}
+	if len(recipients) > omemo.MaxDevices*2 {
+		return nil, true, omemo.ErrMalformed
+	}
+	sort.Slice(recipients, func(i, j int) bool { return recipients[i].key() < recipients[j].key() })
+
+	var needBundle []omemoRecipient
+	var blocked []omemoRecipient
+	for i := range recipients {
+		r := &recipients[i]
+		key := omemo.Protocol2 + "\x00" + r.key()
+		session := acct.Sessions[key]
+		peer := acct.Peer(omemo.Protocol2, r.JID.Bare().String(), r.Device)
+		if peer != nil {
+			switch peer.State {
+			case omemo.TrustRejected:
+				r.Bundle = nil // marked skipped below by empty bundle and rejected check
+				continue
+			case omemo.TrustUnknown, "":
+				blocked = append(blocked, *r)
+				continue
+			}
+		}
+		if session == nil {
+			needBundle = append(needBundle, *r)
+		}
+	}
+	if len(blocked) > 0 {
+		return nil, true, omemoUntrustedError(blocked)
+	}
+	// Fetch bundles for devices without an established session.
+	for i := range needBundle {
+		r := &needBundle[i]
+		bundle, err := e.omemoFetchBundle(ctx, r.JID.Bare(), r.Device)
+		if err != nil {
+			if errors.Is(err, errOMEMOBundleMissing) || errors.Is(err, xmppwire.ErrPubSubItemNotFound) {
+				e.log.Debug().Str("jid", r.JID.Bare().String()).Uint32("device_id", r.Device).Msg("Skipping OMEMO device with missing bundle")
+				continue
+			}
+			if omemoTransientError(err) {
+				return nil, true, err
+			}
+			return nil, true, err
+		}
+		if r.Label != "" && !omemo.VerifyLabel(bundle.IdentityKey, r.Label, r.LabelSig) {
+			r.Label = ""
+		}
+		r.Bundle = bundle
+	}
+	bundles := make(map[string]*omemo.Bundle, len(needBundle))
+	labels := make(map[string]string, len(needBundle))
+	for i := range needBundle {
+		r := needBundle[i]
+		if r.Bundle != nil {
+			bundles[r.key()] = r.Bundle
+			labels[r.key()] = r.Label
+		}
+	}
+
+	// Now mutate ratchet state and persist the exact stanza atomically.
+	e.omemoMu.Lock()
+	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("OMEMO was disabled while preparing the message")
+	}
+	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
+	if err != nil {
+		e.omemoMu.Unlock()
+		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
+		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+	}
+	now := e.cfg.Now()
+	usable := make([]omemoRecipient, 0, len(recipients))
+	newUnknown := make([]omemoRecipient, 0)
+	for _, r := range recipients {
+		key := omemo.Protocol2 + "\x00" + r.key()
+		peer := acct.Peer(omemo.Protocol2, r.JID.Bare().String(), r.Device)
+		bundle := bundles[r.key()]
+		if peer != nil && bundle != nil && !bytesEqual(peer.IdentityKey, bundle.IdentityKey) {
+			e.omemoMu.Unlock()
+			return nil, true, fmt.Errorf("%w: %s device %d", omemo.ErrIdentityChanged, r.JID.Bare().String(), r.Device)
+		}
+		if peer == nil {
+			if bundle == nil {
+				continue // bundle was missing
+			}
+			recorded, _, recErr := acct.RecordPeer(omemo.Protocol2, r.JID.Bare().String(), r.Device, bundle.IdentityKey, labels[r.key()], now)
+			if recErr != nil {
+				e.omemoMu.Unlock()
+				return nil, true, recErr
+			}
+			if recorded.State == omemo.TrustUnknown {
+				newUnknown = append(newUnknown, r)
+			}
+			peer = recorded
+		}
+		switch peer.State {
+		case omemo.TrustRejected:
+			continue
+		case omemo.TrustTrusted, omemo.TrustVerified:
+		default:
+			if acct.Sessions[key] != nil || bundle == nil {
+				newUnknown = append(newUnknown, r)
+			}
+			continue
+		}
+		if acct.Sessions[key] == nil {
+			if bundle == nil {
+				continue
+			}
+			if _, err := acct.BuildActiveSession(r.JID.Bare().String(), r.Device, bundle, labels[r.key()], now, rand.Reader); err != nil {
+				e.omemoMu.Unlock()
+				return nil, true, err
+			}
+		}
+		usable = append(usable, r)
+	}
+	if len(newUnknown) > 0 {
+		// Persist newly pinned identities so the user's trust command can
+		// address them, then fail closed without sending content.
+		sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
+		if sealErr != nil {
+			e.omemoMu.Unlock()
+			return nil, true, sealErr
+		}
+		rec.Sealed = sealed
+		rec.UpdatedAt = now
+		rev, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+		e.omemoMu.Unlock()
+		if saveErr != nil {
+			return nil, true, saveErr
+		}
+		_ = rev
+		return nil, true, omemoUntrustedError(newUnknown)
+	}
+	if len(usable) == 0 {
+		e.omemoMu.Unlock()
+		return nil, true, errors.New("no usable OMEMO recipient devices")
+	}
+
+	contentEl, err := xmppwire.BuildMessageContent(event)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	var pad [24]byte
+	if _, err := rand.Read(pad[:]); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	padLen := 16 + int(pad[0]%48)
+	padding := make([]byte, padLen)
+	if _, err := rand.Read(padding); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	envelope, err := xmppwire.BuildSCEEnvelope(contentEl, e.cfg.Account.Bare().String(), "", padding)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	plaintext, err := xmppwire.EncodeXML(envelope)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	ciphertext, keyMaterial, err := omemo.EncryptContent(plaintext, rand.Reader)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	keys := make([]xmppwire.OMEMO2Key, 0, len(usable))
+	for _, r := range usable {
+		wireKey, isKex, encErr := acct.EncryptKeyMaterial(r.JID.Bare().String(), r.Device, keyMaterial, now, rand.Reader)
+		if encErr != nil {
+			e.omemoMu.Unlock()
+			return nil, true, encErr
+		}
+		keys = append(keys, xmppwire.OMEMO2Key{
+			JID: r.JID.Bare().String(), Device: r.Device, Data: wireKey, Kex: isKex,
+		})
+	}
+	stanza, err := xmppwire.BuildOMEMO2Message(event, acct.DeviceID, keys, ciphertext, true)
+	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if err := e.savePreparedOMEMO(ctx, store, rec, acct, omemo.Protocol2, job.ID, stanza); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	e.omemoMu.Unlock()
+	return stanza, true, nil
+}
+
+// savePreparedOMEMO seals the advanced account state and stores the exact
+// outbound stanza for retries in one optimistic transaction. The caller holds
+// omemoMu.
+func (e *Engine) savePreparedOMEMO(ctx context.Context, store OMEMOStore, rec *omemo.StoredAccount, acct *omemo.Account, protocols, jobID string, stanza *xmppwire.Element) error {
+	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
+	if err != nil {
+		return err
+	}
+	rawStanza, err := encodePreparedStanza(stanza)
+	if err != nil {
+		return err
+	}
+	rec.Sealed = sealed
+	rec.DeviceID = acct.DeviceID
+	rec.Protocols = protocols
+	rec.UpdatedAt = e.cfg.Now()
+	_, err = store.SaveOMEMOAccountWithPrepared(ctx, *rec, rec.Revision, jobID, rawStanza)
+	return err
+}
+
+func statusReason(rec *omemo.StoredAccount) string {
+	if rec == nil {
+		return "pending"
+	}
+	if rec.Reason != "" {
+		return rec.Reason
+	}
+	return rec.Status
+}

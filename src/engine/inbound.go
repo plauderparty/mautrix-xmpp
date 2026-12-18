@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
@@ -81,18 +83,61 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if err != nil {
 		return err
 	}
-	event, err := xmppwire.DecodeMessage(stanza, xmppwire.DecodeOptions{
+	opts := xmppwire.DecodeOptions{
 		Account:   e.cfg.Account,
 		Chat:      chat,
 		AllowHTTP: e.cfg.AllowHTTP,
 		Now:       e.cfg.Now(),
-	})
+	}
+	if store, ok := e.omemoInfra(); ok && chat.Kind == messaging.ChatDirect {
+		rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+		if loadErr != nil {
+			return fmt.Errorf("%w: load OMEMO account state: %v", ErrStorage, loadErr)
+		}
+		if rec == nil {
+			rec = &omemo.StoredAccount{Status: omemo.StatusPending, Desired: omemo.DesiredEnabled}
+		}
+		rec.Normalize()
+		if rec.Status == omemo.StatusActive && rec.Sealed != "" && rec.DeviceID != 0 {
+			enc, found, parseErr := xmppwire.DecodeEncryptedInbound(stanza, opts, e.cfg.Account, rec.DeviceID)
+			if found && parseErr == nil && enc.Protocol == omemo.Protocol2 {
+				handled, handleErr := e.handleOMEMOInbound(ctx, conn, stanza, info, enc, opts)
+				if handleErr != nil {
+					return handleErr
+				}
+				if handled {
+					return nil
+				}
+			} else if found && parseErr == nil && enc.Protocol == omemo.ProtocolLegacy {
+				handled, handleErr := e.handleLegacyOMEMOInbound(ctx, conn, stanza, info, enc, opts)
+				if handleErr != nil {
+					return handleErr
+				}
+				if handled {
+					return nil
+				}
+			} else if found && parseErr != nil {
+				e.log.Debug().Msg("Encrypted OMEMO stanza was not decryptable; showing placeholder")
+			}
+		}
+	}
+	event, err := xmppwire.DecodeMessage(stanza, opts)
 	if errors.Is(err, xmppwire.ErrNotMessage) {
 		acknowledge(conn, stanza)
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if _, ok := e.omemoInfra(); ok {
+		for _, unsupported := range event.Unsupported {
+			if strings.HasPrefix(unsupported, "encrypted:") {
+				if modeErr := e.store.(OMEMOStore).SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); modeErr != nil {
+					e.log.Warn().Err(modeErr).Msg("Failed to persist encrypted OMEMO chat policy")
+				}
+				break
+			}
+		}
 	}
 	if chat.Kind == messaging.ChatPM {
 		if occ, ok := e.occupantByID(chat.Peer, chat.OccupantID); ok {
@@ -224,7 +269,7 @@ func (e *Engine) handleIQ(stanza *xmppwire.Element) {
 	e.mu.Unlock()
 	if requestCh != nil {
 		if isError {
-			requestCh <- iqResponse{err: fmt.Errorf("IQ request failed: %s", iqErrorCondition(stanza))}
+			requestCh <- iqResponse{err: &IQError{Condition: iqErrorCondition(stanza)}}
 		} else {
 			requestCh <- iqResponse{element: stanza}
 		}

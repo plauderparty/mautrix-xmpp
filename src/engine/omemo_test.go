@@ -1,0 +1,1062 @@
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type testOMEMOStore struct {
+	*reliability.MemoryStore
+	mu       sync.Mutex
+	recs     map[string]omemo.StoredAccount
+	prepared map[string][]byte
+	chats    map[string]string
+}
+
+func newTestOMEMOStore() *testOMEMOStore {
+	return &testOMEMOStore{
+		MemoryStore: reliability.NewMemoryStore(),
+		recs:        make(map[string]omemo.StoredAccount),
+		prepared:    make(map[string][]byte),
+		chats:       make(map[string]string),
+	}
+}
+
+func copyOMEMORec(r omemo.StoredAccount) omemo.StoredAccount { return r }
+
+func (s *testOMEMOStore) LoadOMEMOAccount(_ context.Context, account identity.JID) (*omemo.StoredAccount, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.recs[account.Bare().String()]
+	if !ok {
+		return nil, nil
+	}
+	cp := copyOMEMORec(rec)
+	return &cp, nil
+}
+
+func (s *testOMEMOStore) CreateOMEMOAccount(_ context.Context, rec omemo.StoredAccount) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.recs[rec.Account]; exists {
+		return 0, omemo.ErrStoreConflict
+	}
+	rec.Revision = 1
+	s.recs[rec.Account] = copyOMEMORec(rec)
+	return 1, nil
+}
+
+func (s *testOMEMOStore) saveLocked(rec omemo.StoredAccount, expected uint64) (uint64, error) {
+	old, ok := s.recs[rec.Account]
+	if !ok || old.Revision != expected {
+		return 0, omemo.ErrStoreConflict
+	}
+	if rec.Generation == old.Generation {
+		rec.Notice = old.Notice
+	}
+	rec.Revision = expected + 1
+	s.recs[rec.Account] = copyOMEMORec(rec)
+	return rec.Revision, nil
+}
+
+func (s *testOMEMOStore) SaveOMEMOAccount(_ context.Context, rec omemo.StoredAccount, expected uint64) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(rec, expected)
+}
+
+func (s *testOMEMOStore) SaveOMEMOAccountWithPrepared(_ context.Context, rec omemo.StoredAccount, expected uint64, jobID string, payload []byte) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rev, err := s.saveLocked(rec, expected)
+	if err != nil {
+		return 0, err
+	}
+	s.prepared[jobID] = append([]byte(nil), payload...)
+	return rev, nil
+}
+
+func (s *testOMEMOStore) SaveOMEMOAccountWithInbox(ctx context.Context, rec omemo.StoredAccount, expected uint64, item reliability.InboxItem) (uint64, bool, error) {
+	s.mu.Lock()
+	rev, err := s.saveLocked(rec, expected)
+	s.mu.Unlock()
+	if err != nil {
+		return 0, false, err
+	}
+	inserted, err := s.PutInbox(ctx, item)
+	if err != nil {
+		return 0, false, err
+	}
+	return rev, inserted, nil
+}
+
+func (s *testOMEMOStore) LoadOMEMOPrepared(_ context.Context, jobID string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw := s.prepared[jobID]
+	if raw == nil {
+		return nil, nil
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+func (s *testOMEMOStore) DeleteOMEMOPrepared(_ context.Context, jobID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.prepared, jobID)
+	return nil
+}
+
+func (s *testOMEMOStore) DeleteOMEMOAccount(_ context.Context, account identity.JID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := account.Bare().String()
+	delete(s.recs, id)
+	for key := range s.chats {
+		if strings.HasPrefix(key, id+"\x00") {
+			delete(s.chats, key)
+		}
+	}
+	for key := range s.prepared {
+		delete(s.prepared, key)
+	}
+	return nil
+}
+
+func (s *testOMEMOStore) SetOMEMONoticeState(_ context.Context, account identity.JID, generation uint64, state string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.recs[account.Bare().String()]
+	if !ok || rec.Generation != generation || rec.Notice != omemo.NoticePending {
+		return omemo.ErrStoreConflict
+	}
+	rec.Notice = state
+	s.recs[account.Bare().String()] = rec
+	return nil
+}
+
+func (s *testOMEMOStore) SetOMEMOChatMode(_ context.Context, account identity.JID, chat, mode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := account.Bare().String() + "\x00" + chat
+	if mode == omemo.ChatPlain {
+		delete(s.chats, key)
+	} else {
+		s.chats[key] = mode
+	}
+	return nil
+}
+
+func (s *testOMEMOStore) GetOMEMOChatMode(_ context.Context, account identity.JID, chat string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.chats[account.Bare().String()+"\x00"+chat], nil
+}
+
+type omemoTestSink struct {
+	*collectingSink
+	mu          sync.Mutex
+	notices     []omemo.StoredAccount
+	failNotices int
+	attempts    int
+}
+
+func (s *omemoTestSink) noticeAttempts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attempts
+}
+
+func (s *omemoTestSink) setNoticeFailures(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failNotices = n
+}
+
+func (s *omemoTestSink) HandleOMEMODisabled(_ context.Context, _ identity.JID, rec *omemo.StoredAccount) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attempts++
+	if s.failNotices > 0 {
+		s.failNotices--
+		return errors.New("matrix unavailable")
+	}
+	s.notices = append(s.notices, *rec)
+	return nil
+}
+
+func (s *omemoTestSink) noticeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.notices)
+}
+
+// omemoTestServer is an in-memory XMPP server with per-account PEP storage.
+type omemoTestServer struct {
+	mu       sync.Mutex
+	conns    map[string]*omemoTestConn
+	nodes    map[string]map[string]map[string]*xmppwire.Element
+	features map[string]map[string]bool
+	messages []*xmppwire.Element
+	closed   map[string]bool
+}
+
+func newOMEMOTestServer() *omemoTestServer {
+	s := &omemoTestServer{
+		conns:    make(map[string]*omemoTestConn),
+		nodes:    make(map[string]map[string]map[string]*xmppwire.Element),
+		features: make(map[string]map[string]bool),
+		closed:   make(map[string]bool),
+	}
+	for _, f := range omemoRequiredPEPFeatures {
+		_ = f
+	}
+	return s
+}
+
+func (s *omemoTestServer) setSupported(account string, supported bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	features := make(map[string]bool)
+	if supported {
+		for _, f := range omemoRequiredPEPFeatures {
+			features[f] = true
+		}
+	}
+	s.features[account] = features
+}
+
+func (s *omemoTestServer) register(conn *omemoTestConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conns[conn.account] = conn
+	if _, ok := s.features[conn.account]; !ok {
+		s.setSupportedLocked(conn.account, true)
+	}
+}
+
+func (s *omemoTestServer) setSupportedLocked(account string, supported bool) {
+	features := make(map[string]bool)
+	if supported {
+		for _, f := range omemoRequiredPEPFeatures {
+			features[f] = true
+		}
+	}
+	s.features[account] = features
+}
+
+func (s *omemoTestServer) unregister(conn *omemoTestConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns[conn.account] == conn {
+		delete(s.conns, conn.account)
+	}
+	s.closed[conn.account] = true
+}
+
+func iqErrorResponse(id, condition string) *xmppwire.Element {
+	iq := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "error").SetAttr("id", id)
+	errEl := xmppwire.New(xmppwire.NSClient, "error").SetAttr("type", "cancel")
+	errEl.Add(xmppwire.New("urn:ietf:params:xml:ns:xmpp-stanzas", condition))
+	iq.Add(errEl)
+	return iq
+}
+
+func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
+	id := iq.Attr("id")
+	requestAccount := conn.account
+	if to := iq.Attr("to"); to != "" {
+		if parsed, err := identity.ParseJID(to); err == nil {
+			requestAccount = parsed.Bare().String()
+		}
+	}
+	var response *xmppwire.Element
+	s.mu.Lock()
+	account := requestAccount
+	if query := iq.Child(xmppwire.NSDiscoInfo, "query"); query != nil {
+		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+		q := xmppwire.New(xmppwire.NSDiscoInfo, "query")
+		for feat, enabled := range s.features[account] {
+			if enabled {
+				q.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", feat))
+			}
+		}
+		response.Add(q)
+	} else if pubsub := iq.Child(xmppwire.NSPubSub, "pubsub"); pubsub != nil {
+		response = s.handlePubSubLocked(account, id, pubsub)
+	} else if owner := iq.Child(xmppwire.NSPubSubOwner, "pubsub"); owner != nil {
+		if owner.Child(xmppwire.NSPubSubOwner, "configure") != nil {
+			response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+		} else {
+			response = iqErrorResponse(id, "feature-not-implemented")
+		}
+	} else {
+		response = iqErrorResponse(id, "service-unavailable")
+	}
+	s.mu.Unlock()
+	if response != nil {
+		response.SetAttr("from", account)
+		select {
+		case conn.in <- response:
+		default:
+		}
+	}
+}
+
+func (s *omemoTestServer) handlePubSubLocked(account, id string, pubsub *xmppwire.Element) *xmppwire.Element {
+	okResult := func() *xmppwire.Element {
+		return xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+	}
+	if publish := pubsub.Child(xmppwire.NSPubSub, "publish"); publish != nil {
+		node := publish.Attr("node")
+		if node == "" {
+			return iqErrorResponse(id, "bad-request")
+		}
+		item := publish.Child(xmppwire.NSPubSub, "item")
+		if item == nil || item.Attr("id") == "" || len(item.Children) != 1 {
+			return iqErrorResponse(id, "bad-request")
+		}
+		if s.nodes[account] == nil {
+			s.nodes[account] = make(map[string]map[string]*xmppwire.Element)
+		}
+		if s.nodes[account][node] == nil {
+			s.nodes[account][node] = make(map[string]*xmppwire.Element)
+		}
+		s.nodes[account][node][item.Attr("id")] = item.Children[0]
+		return okResult()
+	}
+	if retract := pubsub.Child(xmppwire.NSPubSub, "retract"); retract != nil {
+		node, itemID := retract.Attr("node"), ""
+		if item := retract.Child(xmppwire.NSPubSub, "item"); item != nil {
+			itemID = item.Attr("id")
+		}
+		delete(s.nodes[account][node], itemID)
+		return okResult()
+	}
+	if items := pubsub.Child(xmppwire.NSPubSub, "items"); items != nil {
+		node := items.Attr("node")
+		stored := s.nodes[account][node]
+		if len(stored) == 0 {
+			return iqErrorResponse(id, "item-not-found")
+		}
+		wanted := make(map[string]struct{})
+		for _, req := range items.ChildrenNamed(xmppwire.NSPubSub, "item") {
+			if itemID := req.Attr("id"); itemID != "" {
+				wanted[itemID] = struct{}{}
+			}
+		}
+		response := okResult()
+		ps := xmppwire.New(xmppwire.NSPubSub, "pubsub")
+		itemsEl := xmppwire.New(xmppwire.NSPubSub, "items").SetAttr("node", node)
+		found := false
+		for itemID, payload := range stored {
+			if len(wanted) > 0 {
+				if _, ok := wanted[itemID]; !ok {
+					continue
+				}
+			}
+			found = true
+			itemEl := xmppwire.New(xmppwire.NSPubSub, "item").SetAttr("id", itemID)
+			itemEl.Add(payload)
+			itemsEl.Add(itemEl)
+		}
+		if !found {
+			return iqErrorResponse(id, "item-not-found")
+		}
+		ps.Add(itemsEl)
+		response.Add(ps)
+		return response
+	}
+	return iqErrorResponse(id, "feature-not-implemented")
+}
+
+func (s *omemoTestServer) handleMessage(conn *omemoTestConn, stanza *xmppwire.Element) {
+	// Route by bare JID to the connected account. The server adds a full from.
+	to, err := identity.ParseJID(stanza.Attr("to"))
+	if err != nil {
+		return
+	}
+	copyStanza := cloneElementWithFrom(stanza, conn.account+"/bridge")
+	s.mu.Lock()
+	target := s.conns[to.Bare().String()]
+	s.messages = append(s.messages, copyStanza)
+	s.mu.Unlock()
+	if target != nil {
+		select {
+		case target.in <- copyStanza:
+		default:
+		}
+	}
+}
+
+func cloneElementWithFrom(el *xmppwire.Element, from string) *xmppwire.Element {
+	// The message tree is only read by the receiving engine. Shallow copying
+	// the root with adjusted attrs is sufficient; children are immutable.
+	out := *el
+	out.Attrs = make([]xml.Attr, 0, len(el.Attrs)+1)
+	replaced := false
+	for _, a := range el.Attrs {
+		if a.Name.Local == "from" && a.Name.Space == "" {
+			a.Value = from
+			replaced = true
+		}
+		out.Attrs = append(out.Attrs, a)
+	}
+	if !replaced {
+		out.Attrs = append(out.Attrs, xml.Attr{Name: xml.Name{Local: "from"}, Value: from})
+	}
+	return &out
+}
+
+type omemoTestConn struct {
+	account string
+	server  *omemoTestServer
+	in      chan *xmppwire.Element
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newOMEMOTestConn(server *omemoTestServer, account string) *omemoTestConn {
+	c := &omemoTestConn{account: account, server: server, in: make(chan *xmppwire.Element, 128), closed: make(chan struct{})}
+	server.register(c)
+	return c
+}
+
+func (c *omemoTestConn) Send(_ context.Context, stanza *xmppwire.Element) error {
+	select {
+	case <-c.closed:
+		return errors.New("closed")
+	default:
+	}
+	if stanza == nil {
+		return errors.New("nil stanza")
+	}
+	switch stanza.Name.Local {
+	case "iq":
+		c.server.handleIQ(c, stanza)
+	case "message":
+		c.server.handleMessage(c, stanza)
+	}
+	return nil
+}
+
+func (c *omemoTestConn) Next(ctx context.Context) (*xmppwire.Element, error) {
+	select {
+	case el := <-c.in:
+		return el, nil
+	case <-c.closed:
+		return nil, errors.New("closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *omemoTestConn) Close() error {
+	c.once.Do(func() {
+		close(c.closed)
+		c.server.unregister(c)
+	})
+	return nil
+}
+
+func testOMEMOBox(t *testing.T) *security.Box {
+	t.Helper()
+	raw := make([]byte, 32)
+	for i := range raw {
+		raw[i] = 0x5a
+	}
+	box, err := security.ParseKey(base64.StdEncoding.EncodeToString(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return box
+}
+
+func newOMEMOTestEngine(t *testing.T, account identity.JID, conns ...Connection) (*Engine, *testOMEMOStore, *omemoTestSink, *fakeDialer) {
+	t.Helper()
+	store := newTestOMEMOStore()
+	sink := &omemoTestSink{collectingSink: newSink()}
+	dialer := &fakeDialer{conns: conns}
+	cfg := Config{
+		Account: account, AutoReceipts: false, OMEMOBox: testOMEMOBox(t),
+		Reconnect:     reliability.BackoffConfig{Base: 5 * time.Millisecond, Max: 20 * time.Millisecond},
+		ClaimInterval: 2 * time.Millisecond,
+		MAMPageSize:   10,
+		Now:           time.Now,
+		RandomFloat:   func() float64 { return 0.5 },
+	}
+	eng := New(cfg, dialer, store, sink, zerolog.Nop())
+	return eng, store, sink, dialer
+}
+
+func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), true)
+	server.setSupported(peer.String(), false)
+	connA := newOMEMOTestConn(server, account.String())
+	connB1 := newOMEMOTestConn(server, peer.String())
+
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	// Status before setup is default-enabled pending.
+	stBefore, err := engA.OMEMOStatus(context.Background())
+	if err != nil || stBefore.Desired != omemo.DesiredEnabled || stBefore.Status != omemo.StatusPending {
+		t.Fatalf("pre-setup status = %+v err=%v", stBefore, err)
+	}
+	startEngine(t, engA)
+	var stA OMEMOStatus
+	waitFor(t, 2*time.Second, "alice active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive
+	})
+	if stA.DeviceID == 0 || stA.Fingerprint == "" {
+		t.Fatalf("active status missing device info: %+v", stA)
+	}
+	if sinkA.noticeCount() != 0 {
+		t.Fatalf("unexpected notice for supported account: %d", sinkA.noticeCount())
+	}
+	// Verify our bundle and device list are actually stored in PEP.
+	server.mu.Lock()
+	bundles := server.nodes[account.String()][xmppwire.OMEMONodeBundles]
+	devices := server.nodes[account.String()][xmppwire.OMEMONodeDevices]["current"]
+	server.mu.Unlock()
+	if len(bundles) != 1 || devices == nil {
+		t.Fatalf("PEP not published: bundles=%d devices=%v", len(bundles), devices)
+	}
+	_ = storeA
+
+	// Bob's server lacks PEP features: setup auto-disables and sends one notice.
+	engB, storeB, sinkB, _ := newOMEMOTestEngine(t, peer, connB1)
+	startEngine(t, engB)
+	waitFor(t, 2*time.Second, "bob auto-disabled", func() bool {
+		st, _ := engB.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported
+	})
+	if sinkB.noticeCount() != 1 {
+		t.Fatalf("bob notices = %d, want 1", sinkB.noticeCount())
+	}
+	rec, _ := storeB.LoadOMEMOAccount(context.Background(), peer)
+	if rec == nil || rec.Notice != omemo.NoticeSent || rec.Generation != 1 {
+		t.Fatalf("bob record after notice = %+v", rec)
+	}
+	// Re-running setup leaves it disabled and does not notify again.
+	if err := engB.bootstrapOMEMO(context.Background(), true); err != nil {
+		t.Logf("bootstrap while disabled: %v", err)
+	}
+	if sinkB.noticeCount() != 1 {
+		t.Fatalf("notice repeated while disabled: %d", sinkB.noticeCount())
+	}
+	// A command-initiated enable against the still-unsupported server fails
+	// and reports through the return value, not as a second notice.
+	if err := engB.EnableOMEMO(context.Background()); err == nil {
+		t.Fatal("enable succeeded on unsupported server")
+	}
+	if sinkB.noticeCount() != 1 {
+		t.Fatalf("command enable produced unexpected notice: %d", sinkB.noticeCount())
+	}
+	stB, _ := engB.OMEMOStatus(context.Background())
+	if stB.Status != omemo.StatusDisabled || stB.Reason != omemo.ReasonUnsupported {
+		t.Fatalf("bob status after failed enable = %+v", stB)
+	}
+}
+
+func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, _, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	waitActive := func(e *Engine, jid identity.JID) OMEMOStatus {
+		var out OMEMOStatus
+		waitFor(t, 2*time.Second, "OMEMO active for "+jid.String(), func() bool {
+			st, _ := e.OMEMOStatus(context.Background())
+			out = st
+			return st.Status == omemo.StatusActive && st.DeviceID != 0
+		})
+		return out
+	}
+	bobStatus := waitActive(engB, peer)
+	_ = waitActive(engA, account)
+
+	// First send discovers Bob's device, pins it as untrusted and fails closed.
+	sendEvent := func(origin, body string) *messaging.Event {
+		return &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: body, Timestamp: time.Now().UTC(),
+		}
+	}
+	job1, err := engA.Enqueue(context.Background(), sendEvent("origin-1", "hello omemo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "first send dead-lettered for untrusted device", func() bool {
+		job, err := engA.store.(*testOMEMOStore).Get(context.Background(), job1)
+		return err == nil && job.State == reliability.JobDead && strings.Contains(job.LastError, "trust")
+	})
+	if sinkB.count() != 0 || sinkA.count() != 0 {
+		t.Fatalf("message bridged before trust: bob=%d alice=%d", sinkB.count(), sinkA.count())
+	}
+	devicesA, err := engA.OMEMODevices(context.Background())
+	if err != nil || len(devicesA) != 1 || devicesA[0].JID != peer.String() || devicesA[0].DeviceID != bobStatus.DeviceID || devicesA[0].State != omemo.TrustUnknown {
+		t.Fatalf("alice pinned devices = %+v err=%v (bob status %+v)", devicesA, err, bobStatus)
+	}
+	// Approve Bob and send again.
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), bobStatus.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Enqueue(context.Background(), sendEvent("origin-2", "hello omemo")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "bob receives decrypted message", func() bool { return sinkB.count() == 1 })
+	sinkB.mu.Lock()
+	got := sinkB.events[0]
+	sinkB.mu.Unlock()
+	if got.Body != "hello omemo" || got.Chat.Peer.String() != account.String() {
+		t.Fatalf("bob event = %+v", got)
+	}
+	if sinkA.count() != 0 {
+		t.Fatalf("alice received own message echo: %d", sinkA.count())
+	}
+	// The wire message must not contain plaintext or a fallback body.
+	server.mu.Lock()
+	msgs := append([]*xmppwire.Element(nil), server.messages...)
+	server.mu.Unlock()
+	foundEncrypted := false
+	for _, msg := range msgs {
+		if msg.Child(xmppwire.NSOMEMO2, "encrypted") != nil {
+			foundEncrypted = true
+		}
+		if msg.Child(xmppwire.NSClient, "body") != nil {
+			t.Fatalf("encrypted send exposed a plaintext body: %+v", msg)
+		}
+	}
+	if !foundEncrypted {
+		t.Fatal("no encrypted message was sent")
+	}
+	// Bob now sees Alice as an unknown device (inbound pinned) and must trust
+	// her before replying. Alice's active session should have been confirmed by
+	// Bob's automatic empty ack.
+	devicesB, err := engB.OMEMODevices(context.Background())
+	if err != nil || len(devicesB) != 1 || devicesB[0].JID != account.String() {
+		t.Fatalf("bob peer devices = %+v err=%v", devicesB, err)
+	}
+	if devicesB[0].State != omemo.TrustUnknown {
+		t.Fatalf("inbound unknown device was auto-trusted: %+v", devicesB[0])
+	}
+	waitFor(t, 2*time.Second, "alice session confirmed by empty ack", func() bool {
+		engA.omemoMu.Lock()
+		defer engA.omemoMu.Unlock()
+		rec, _ := engA.store.(OMEMOStore).LoadOMEMOAccount(context.Background(), account)
+		if rec == nil || rec.Sealed == "" {
+			return false
+		}
+		acct, err := engA.unsealOMEMOAccount(account, rec.Sealed)
+		if err != nil {
+			return false
+		}
+		sess := acct.Sessions[omemo.Protocol2+"\x00"+peer.String()+"\x00"+fmt.Sprint(bobStatus.DeviceID)]
+		return sess != nil && sess.Confirmed && sess.Kex == nil
+	})
+	if err := engB.SetOMEMOTrust(context.Background(), account.String(), 0, omemo.TrustTrusted); err == nil {
+		t.Fatal("trust with device id 0 accepted")
+	}
+	devicesAOnB := devicesB[0]
+	if err := engB.SetOMEMOTrust(context.Background(), account.String(), devicesAOnB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	reply := &messaging.Event{
+		Account: peer, Chat: messaging.DirectChat(account), Sender: peer,
+		OriginID: "reply-1", Kind: messaging.EventMessage, Body: "reply encrypted", Timestamp: time.Now().UTC(),
+	}
+	if _, err := engB.Enqueue(context.Background(), reply); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "alice receives encrypted reply", func() bool { return sinkA.count() == 1 })
+	if sinkA.events[0].Body != "reply encrypted" {
+		t.Fatalf("alice reply body = %q", sinkA.events[0].Body)
+	}
+
+	// Duplicate delivery of the previous ciphertext must be silently ignored.
+	server.mu.Lock()
+	var encryptedMsgs []*xmppwire.Element
+	for _, msg := range server.messages {
+		if msg.Child(xmppwire.NSOMEMO2, "encrypted") != nil && msg.Attr("to") == peer.String() {
+			encryptedMsgs = append(encryptedMsgs, msg)
+		}
+	}
+	server.mu.Unlock()
+	if len(encryptedMsgs) == 0 {
+		t.Fatal("missing encrypted message for duplicate test")
+	}
+	server.mu.Lock()
+	target := server.conns[peer.String()]
+	server.mu.Unlock()
+	select {
+	case target.in <- encryptedMsgs[len(encryptedMsgs)-1]:
+	default:
+	}
+	time.Sleep(100 * time.Millisecond)
+	if sinkB.count() != 1 {
+		t.Fatalf("duplicate delivered twice: %d", sinkB.count())
+	}
+}
+
+func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, _, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	// Remove the OMEMO 2 device lists so both sides behave as legacy-only peers.
+	server.mu.Lock()
+	delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
+	delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+	server.mu.Unlock()
+
+	ev := &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-1", Kind: messaging.EventMessage, Body: "legacy secret", Timestamp: time.Now().UTC(),
+	}
+	job, err := engA.Enqueue(context.Background(), ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "legacy first send fails for untrusted device", func() bool {
+		j, _ := engA.store.(*testOMEMOStore).Get(context.Background(), job)
+		return j.State == reliability.JobDead
+	})
+	devicesA, err := engA.OMEMODevices(context.Background())
+	if err != nil || len(devicesA) != 1 || devicesA[0].Protocol != omemo.ProtocolLegacy || devicesA[0].JID != peer.String() || devicesA[0].DeviceID != stB.DeviceID || devicesA[0].State != omemo.TrustUnknown {
+		t.Fatalf("legacy devices on alice = %+v err=%v", devicesA, err)
+	}
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-2", Kind: messaging.EventMessage, Body: "legacy secret", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "bob decrypts legacy message", func() bool { return sinkB.count() == 1 })
+	if sinkB.events[0].Body != "legacy secret" {
+		t.Fatalf("legacy body = %q", sinkB.events[0].Body)
+	}
+	server.mu.Lock()
+	for _, msg := range server.messages {
+		if msg.Child(xmppwire.NSLegacyOMEMO, "encrypted") != nil {
+			if msg.Child(xmppwire.NSClient, "body") != nil {
+				t.Fatalf("legacy encrypted message leaked plaintext body: %+v", msg)
+			}
+		}
+	}
+	server.mu.Unlock()
+
+	devicesB, err := engB.OMEMODevices(context.Background())
+	if err != nil || len(devicesB) != 1 || devicesB[0].Protocol != omemo.ProtocolLegacy || devicesB[0].State != omemo.TrustUnknown {
+		t.Fatalf("legacy devices on bob = %+v err=%v", devicesB, err)
+	}
+	if err := engB.SetOMEMOTrust(context.Background(), account.String(), stA.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engB.Enqueue(context.Background(), &messaging.Event{
+		Account: peer, Chat: messaging.DirectChat(account), Sender: peer,
+		OriginID: "legacy-reply-1", Kind: messaging.EventMessage, Body: "legacy reply", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "alice decrypts legacy reply", func() bool { return sinkA.count() == 1 })
+	if sinkA.events[0].Body != "legacy reply" {
+		t.Fatalf("legacy reply body = %q", sinkA.events[0].Body)
+	}
+	// A reaction cannot be protected by legacy OMEMO and must fail rather than
+	// leak plaintext.
+	before := len(server.messages)
+	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-reaction", Kind: messaging.EventReactions, ReactsTo: "x", Reactions: []string{"👍"},
+		Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	server.mu.Lock()
+	after := len(server.messages)
+	server.mu.Unlock()
+	if after != before {
+		t.Fatalf("unsupported legacy reaction was sent anyway (%d new stanzas)", after-before)
+	}
+}
+
+func TestOMEMODisabledStateSurvivesReconnectWithoutSecondNotice(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(peer.String(), false)
+	conn1 := newOMEMOTestConn(server, peer.String())
+	conn2 := newOMEMOTestConn(server, peer.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, peer, conn1, conn2)
+	startEngine(t, eng)
+	waitFor(t, 2*time.Second, "auto-disabled", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported
+	})
+	if sink.noticeCount() != 1 {
+		t.Fatalf("initial notices = %d", sink.noticeCount())
+	}
+	rec, _ := store.LoadOMEMOAccount(context.Background(), peer)
+	if rec == nil || rec.Notice != omemo.NoticeSent {
+		t.Fatalf("record after notice = %+v", rec)
+	}
+	// Force a disconnect; the engine reconnects on the second connection and
+	// must keep the disabled state without notifying again.
+	if err := conn1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "reconnect", func() bool {
+		_ = eng.connection()
+		return sink.noticeCount() >= 1
+	})
+	time.Sleep(100 * time.Millisecond)
+	if sink.noticeCount() != 1 {
+		t.Fatalf("notices after reconnect = %d, want 1", sink.noticeCount())
+	}
+	st, _ := eng.OMEMOStatus(context.Background())
+	if st.Status != omemo.StatusDisabled || st.Desired != omemo.DesiredEnabled {
+		t.Fatalf("state after reconnect = %+v", st)
+	}
+}
+
+func TestOMEMOIntegrityFailureDisablesWithoutRegenerating(t *testing.T) {
+	server := newOMEMOTestServer()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	// Run briefly to become active, then corrupt the sealed state at rest.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { eng.Run(ctx); close(done) }()
+	waitFor(t, 2*time.Second, "active", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive
+	})
+	rec, _ := store.LoadOMEMOAccount(context.Background(), account)
+	originalSealed := rec.Sealed
+	rec.Sealed = "v1:AAAA"
+	if _, err := store.SaveOMEMOAccount(context.Background(), *rec, rec.Revision); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+	// A fresh engine with the same store will fail to unseal the state at
+	// startup, disable OMEMO, notify once and leave the corrupted state intact.
+	eng2, store2, sink2, _ := newOMEMOTestEngine(t, account, newOMEMOTestConn(server, account.String()))
+	// Point the second engine at the same store contents.
+	store2.mu.Lock()
+	store2.recs = store.recs
+	store2.chats = store.chats
+	store2.prepared = store.prepared
+	store2.mu.Unlock()
+	startEngine(t, eng2)
+	waitFor(t, 2*time.Second, "integrity disabled", func() bool {
+		st, _ := eng2.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonIntegrity
+	})
+	if sink2.noticeCount() != 1 || sink.noticeCount() != 0 {
+		t.Fatalf("notices: new=%d old=%d", sink2.noticeCount(), sink.noticeCount())
+	}
+	after, _ := store2.LoadOMEMOAccount(context.Background(), account)
+	if after.Sealed != "v1:AAAA" {
+		t.Fatalf("integrity failure regenerated or replaced OMEMO state: %q", after.Sealed)
+	}
+	_ = originalSealed
+}
+
+func TestOMEMOPendingSetupNeverFallsBackToPlaintext(t *testing.T) {
+	eng, store, _, _ := newOMEMOTestEngine(t, account)
+	if _, err := store.CreateOMEMOAccount(context.Background(), omemo.StoredAccount{
+		Account: account.String(), Desired: omemo.DesiredEnabled, Status: omemo.StatusPending, UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev := &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "pending-1", Kind: messaging.EventMessage, Body: "must wait", Timestamp: time.Now().UTC(),
+	}
+	_, handled, err := eng.prepareOMEMOSend(context.Background(), nil, reliability.Job{ID: "job-pending"}, ev)
+	if !handled || !errors.Is(err, errOMEMOSetupPending) {
+		t.Fatalf("pending setup produced handled=%v err=%v, want setup-pending error", handled, err)
+	}
+}
+
+func TestOMEMODisableAndReenableKeepsIdentity(t *testing.T) {
+	server := newOMEMOTestServer()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	var before OMEMOStatus
+	waitFor(t, 2*time.Second, "active", func() bool {
+		before, _ = eng.OMEMOStatus(context.Background())
+		return before.Status == omemo.StatusActive
+	})
+	recBefore, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if err := eng.DisableOMEMO(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	afterDisable, _ := eng.OMEMOStatus(context.Background())
+	if afterDisable.Status != omemo.StatusDisabled || afterDisable.Reason != omemo.ReasonUserDisabled || afterDisable.Desired != omemo.DesiredDisabled {
+		t.Fatalf("status after disable = %+v", afterDisable)
+	}
+	if sink.noticeCount() != 0 {
+		t.Fatal("manual disable generated a notice")
+	}
+	recDisabled, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if recDisabled.Sealed != recBefore.Sealed {
+		t.Fatal("manual disable discarded the encrypted OMEMO identity")
+	}
+	server.mu.Lock()
+	if items := server.nodes[account.String()][xmppwire.OMEMONodeDevices]; len(items) > 0 {
+		payload := items["current"]
+		if payload != nil && len(payload.Children) != 0 {
+			server.mu.Unlock()
+			t.Fatalf("OMEMO2 device list still contains devices after disable: %+v", payload)
+		}
+	}
+	if items := server.nodes[account.String()][xmppwire.LegacyNodeDevices]; len(items) > 0 {
+		payload := items["current"]
+		if payload != nil && len(payload.Children) != 0 {
+			server.mu.Unlock()
+			t.Fatalf("legacy device list still contains devices after disable: %+v", payload)
+		}
+	}
+	server.mu.Unlock()
+	// Re-enable while connected: same device id, PEP restored, still no notice.
+	if err := eng.EnableOMEMO(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	afterEnable, _ := eng.OMEMOStatus(context.Background())
+	if afterEnable.Status != omemo.StatusActive || afterEnable.DeviceID != before.DeviceID || afterEnable.Fingerprint != before.Fingerprint {
+		t.Fatalf("status after re-enable = %+v (before %+v)", afterEnable, before)
+	}
+	if sink.noticeCount() != 0 {
+		t.Fatal("successful manual re-enable generated a notice")
+	}
+	server.mu.Lock()
+	items := server.nodes[account.String()][xmppwire.OMEMONodeDevices]["current"]
+	server.mu.Unlock()
+	devices, err := xmppwire.DecodeOMEMODeviceList(wrapTestPubSub(xmppwire.OMEMONodeDevices, items))
+	if err != nil || len(devices) != 1 || devices[0].ID != before.DeviceID {
+		t.Fatalf("device list after re-enable = %+v err=%v", devices, err)
+	}
+}
+
+func wrapTestPubSub(node string, payload *xmppwire.Element) *xmppwire.Element {
+	iq := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", "x")
+	items := xmppwire.New(xmppwire.NSPubSub, "items").SetAttr("node", node)
+	if payload != nil {
+		items.Add(xmppwire.New(xmppwire.NSPubSub, "item").SetAttr("id", "current").Add(payload))
+	}
+	iq.Add(xmppwire.New(xmppwire.NSPubSub, "pubsub").Add(items))
+	return iq
+}
+
+func TestOMEMONoticeRetriesAfterDeliveryFailure(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), false)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	sink.setNoticeFailures(100)
+	startEngine(t, eng)
+	waitFor(t, 2*time.Second, "disabled with failed notice attempts", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported && sink.noticeAttempts() >= 2
+	})
+	if sink.noticeCount() != 0 {
+		t.Fatal("failed notice delivery was counted as delivered")
+	}
+	rec, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if rec == nil || rec.Notice != omemo.NoticePending {
+		t.Fatalf("notice state after failed delivery = %+v", rec)
+	}
+	time.Sleep(30 * time.Millisecond) // let the startup flush goroutine finish failing
+	sink.setNoticeFailures(0)
+	eng.FlushOMEMONotice(context.Background())
+	if sink.noticeCount() != 1 {
+		t.Fatalf("flush produced %d notices", sink.noticeCount())
+	}
+	rec, _ = store.LoadOMEMOAccount(context.Background(), account)
+	if rec.Notice != omemo.NoticeSent {
+		t.Fatalf("notice state after flush = %+v", rec)
+	}
+	eng.FlushOMEMONotice(context.Background())
+	if sink.noticeCount() != 1 {
+		t.Fatalf("notice was delivered more than once: %d", sink.noticeCount())
+	}
+}
+
+func TestPreparedStanzaJSONPreservesWireXML(t *testing.T) {
+	ev := &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "prepared-1", Kind: messaging.EventMessage, Body: "x", Timestamp: time.Now().UTC(),
+	}
+	msg2, err := xmppwire.BuildOMEMO2Message(ev, 1, []xmppwire.OMEMO2Key{{JID: peer.String(), Device: 2, Data: []byte("k"), Kex: true}}, []byte("ct"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := xmppwire.BuildLegacyMessage(ev, 1, make([]byte, 12), []xmppwire.LegacyKey{{Device: 2, Data: []byte("k"), PreKey: true}}, []byte("ct"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, orig := range map[string]*xmppwire.Element{"omemo2": msg2, "legacy": legacy} {
+		raw, err := encodePreparedStanza(orig)
+		if err != nil {
+			t.Fatalf("%s encode: %v", name, err)
+		}
+		decoded, err := decodePreparedStanza(raw)
+		if err != nil {
+			t.Fatalf("%s decode: %v", name, err)
+		}
+		origXML, _ := xmppwire.EncodeXML(orig)
+		decodedXML, _ := xmppwire.EncodeXML(decoded)
+		if string(origXML) != string(decodedXML) {
+			t.Fatalf("%s wire XML changed across prepared roundtrip:\n%s\n%s", name, origXML, decodedXML)
+		}
+	}
+	if _, err := decodePreparedStanza([]byte("not-json")); err == nil {
+		t.Fatal("corrupt prepared payload accepted")
+	}
+}

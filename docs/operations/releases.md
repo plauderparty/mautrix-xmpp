@@ -14,7 +14,6 @@ A release produces:
 
 - a GitHub Release named after the version;
 - `mautrix-xmpp-linux-amd64` and `mautrix-xmpp-linux-arm64`, statically linked Linux binaries;
-- `mautrix-xmpp-darwin-arm64`, an unsigned macOS binary;
 - `sha256sums.txt`;
 - `ghcr.io/plauderparty/mautrix-xmpp:<version>`, containing Linux amd64 and arm64;
 - `ghcr.io/plauderparty/mautrix-xmpp:latest`, moved to the image only after the Release is published.
@@ -60,6 +59,6 @@ One-time repository configuration:
 - Allow GitHub Actions to use the job-level `contents: write` and `packages: write` permissions declared in the workflow.
 - After the first image is published, set the `mautrix-xmpp` GHCR package visibility to public so users can pull it without authenticating. Also allow this repository to manage the package.
 - Add a branch ruleset for `release-ledger` that blocks deletion and force pushes. Do not require pull requests for updates to that branch or the workflow will be unable to record versions.
-- The Linux arm64 build uses the GitHub-hosted `ubuntu-24.04-arm` runner and the macOS build uses `macos-15`. No self-hosted runners are needed.
+- The Linux arm64 build uses the GitHub-hosted `ubuntu-24.04-arm` runner. No self-hosted runners are needed.
 
 The release workflow creates any missing `release-ledger` branch from the selected `main` commit. Its first update adds `release-state.json`.

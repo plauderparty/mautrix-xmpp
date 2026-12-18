@@ -138,38 +138,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build-darwin:
-    needs: reserve
-    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.reserve.outputs.commit }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Build macOS binary
-        env:
-          VERSION: ${{ needs.reserve.outputs.version }}
-          COMMIT: ${{ needs.reserve.outputs.commit }}
-          BUILD_TIME: ${{ needs.reserve.outputs.build_time }}
-        run: |
-          MAUTRIX_VERSION="$(go list -m -f '{{.Version}}' maunium.net/go/mautrix)"
-          LDFLAGS="-s -w -X main.Tag=$VERSION -X main.Commit=$COMMIT -X main.BuildTime=$BUILD_TIME -X maunium.net/go/mautrix.GoModVersion=$MAUTRIX_VERSION"
-          mkdir -p dist
-          CGO_ENABLED=1 go build -trimpath -ldflags "$LDFLAGS" \
-            -o dist/mautrix-xmpp-darwin-arm64 ./src/cmd/mautrix-xmpp
-      - uses: actions/upload-artifact@v4
-        with:
-          name: binary-darwin-arm64
-          path: dist/mautrix-xmpp-darwin-arm64
-          if-no-files-found: error
-          retention-days: 7
-
   image:
-    needs: [reserve, build-linux, build-darwin]
+    needs: [reserve, build-linux]
     if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -240,7 +210,7 @@ jobs:
         run: |
           (
             cd assets
-            sha256sum mautrix-xmpp-linux-amd64 mautrix-xmpp-linux-arm64 mautrix-xmpp-darwin-arm64 > sha256sums.txt
+            sha256sum mautrix-xmpp-linux-amd64 mautrix-xmpp-linux-arm64 > sha256sums.txt
           )
           python3 scripts/release/release.py notes \
             --repo "$GITHUB_REPOSITORY" --version "$VERSION" --commit "$COMMIT" \

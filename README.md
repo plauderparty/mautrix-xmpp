@@ -1,58 +1,161 @@
-Attention: experimental! DO NOT USE!
+> [!WARNING]
+> **This project is AI-generated, experimental, and not suitable for usage yet.**
+> Do not rely on it for real or important conversations. Use it for testing and evaluation only.
 
 # mautrix-xmpp
 
-A Matrix–XMPP double-puppeting bridge built on [mautrix-go](https://github.com/mautrix/go) `bridgev2` and [Mellium XMPP](https://mellium.im/xmpp).
+mautrix-xmpp is a Matrix–XMPP double-puppeting bridge built on [mautrix-go](https://github.com/mautrix/go) `bridgev2` and [Mellium XMPP](https://mellium.im/xmpp). It lets Matrix users connect one or more XMPP accounts and use them from Matrix.
 
-Log in to one or more XMPP accounts from Matrix. Direct chats, MUC rooms, replies, reactions, edits, retractions, receipts, typing and attachments bridge in both directions. Messages sent from your other XMPP clients appear in Matrix; each XMPP account gets a private Matrix space.
+Direct chats, MUC group rooms, replies, reactions, edits, retractions, receipts, typing and attachments bridge in both directions. Messages sent from your other XMPP clients also appear in Matrix, and messages sent from Matrix go out through the connected XMPP account. Each XMPP account stays separate and, when personal filtering spaces are enabled, gets its own private Matrix space.
 
-## Important security limit
+The bridge has not yet been certified against a live Matrix homeserver and real XMPP servers in this repository. Verify it in a test deployment before trusting it with anything important.
 
-The bridge is a **trusted plaintext endpoint**. It must receive or decrypt content to translate it. TLS protects XMPP hops and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge. OMEMO is not implemented, and encrypted XMPP messages are shown as unavailable content rather than bridging their fallback text. Read [docs/security.md](docs/security.md).
+## Security and privacy
 
-## What is implemented
+The bridge is a **trusted plaintext endpoint**. It must receive or decrypt message content to translate it. TLS protects XMPP connections and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge. OMEMO is not implemented, and encrypted XMPP messages are shown as unavailable content rather than bridging their fallback text.
 
-- Multiple XMPP accounts per Matrix user, account-scoped portals and a private space per account.
-- Password login with a real TLS/SASL probe; passwords encrypted at rest with AES-256-GCM using a separate key file.
-- Durable outbox, reconnect/retry, two-phase inbound deduplication across live messages, carbons and MAM, and bridge-echo suppression.
-- Direct chats and MUC rooms, persistent room joins, occupant membership/power levels and room subjects.
-- Text, replies, edits, retractions, reaction sets, receipts, read markers, typing and attachments via XEP-0363 upload / OOB download with SSRF protections.
-- MAM history backfill through `bridgev2` and archive catch-up after reconnect.
-- Automated framework dependency pull requests through Renovate, with formatting, vet, race tests and SQL tests.
+XMPP passwords are encrypted at rest with AES-256-GCM using a separate key file. Back up that key securely and separately from the database—without it, saved logins cannot be restored. See [docs/security.md](docs/security.md) for the full security model.
 
-Not implemented: OMEMO, MIX, calls, polls, disappearing messages, MUC private messages, accepting MUC invitations, MUC room creation, MUC avatars, and cross-protocol formatting. See [docs/features/README.md](docs/features/README.md) for exact behavior and limits.
+## Features
 
-The code is covered by deterministic tests with fake Matrix/XMPP boundaries and a real SQLite store. It has not yet been certified against a live homeserver and real XMPP servers in this repository; do that before relying on it for important conversations. See [docs/operations/deployment.md](docs/operations/deployment.md).
+- Connect multiple XMPP accounts per Matrix user. Accounts are never merged: a chat or room reached through two accounts produces two independent Matrix rooms.
+- Log in with a bare JID and password. The bridge verifies the credentials over TLS/SASL before saving them.
+- Bridge direct chats and MUC group rooms, including persistent room joins, occupant membership and power levels, room topics, and room-name changes. MUC invitations appear as Matrix invitations and are only joined after you accept.
+- Create MUC rooms explicitly, use occupant-scoped private messages, and sync passive room avatars where the XMPP server advertises support.
+- Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
+- Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.
+- Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
+
+MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Without them, the corresponding bridge features are unavailable or degraded.
+
+### Not supported
+
+- OMEMO. Encrypted XMPP messages appear as placeholders, and their fallback text is never bridged.
+- MIX.
+- Voice/video calls, polls, and disappearing messages.
+- Full cross-protocol formatting parity. Formatting is limited to a safe subset with a plain-text fallback.
+- Importing MUC private-message history or sent carbons for MUC private messages.
+- Comprehensive MUC configuration synchronization after room creation.
+
+See [docs/features/README.md](docs/features/README.md) for detailed behavior and limits.
+
+## Requirements
+
+- A Matrix homeserver with appservice support: **Tuwunel** (preferred) or **Synapse**.
+- PostgreSQL for production. SQLite is available through `bridgev2` but is not intended for concurrent production use.
+- One or more XMPP accounts on servers that provide TLS.
+- Go 1.27 to build from source, or Docker.
 
 ## Quick start
 
-Release images are published to `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and version tags such as `26.12.1`. See [Docker deployment](docs/operations/deployment.md#deploy-with-docker) for a Compose setup and [release operations](docs/operations/releases.md) for versioning, updates and retention.
+Release images are published to `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and version tags such as `26.12.1`. Only the five newest releases are retained, so pin a release tag for reproducible deployments. Prebuilt Linux binaries for amd64 and arm64 are also attached to GitHub Releases.
 
-To build and run directly from the checkout:
+### Docker (recommended)
+
+Copy the example Compose file and replace `:latest` with the release tag you want to run:
 
 ```sh
-go test -race ./src/...
+cp docker-compose.example.yaml docker-compose.yaml
+```
+
+Prepare the data directory and encryption key with the ownership expected by the container:
+
+```sh
+sudo install -d -m 700 -o 65532 -g 65532 data
+sudo openssl rand -base64 32 | sudo tee data/xmpp-encryption.key >/dev/null
+sudo chown 65532:65532 data/xmpp-encryption.key
+sudo chmod 600 data/xmpp-encryption.key
+```
+
+Generate the example configuration:
+
+```sh
+docker compose run --rm mautrix-xmpp -c /data/config.yaml -e
+```
+
+Edit `data/config.yaml` with your homeserver and appservice details, PostgreSQL connection string, and:
+
+```yaml
+network:
+  xmpp:
+    encryption_key_file: /data/xmpp-encryption.key
+```
+
+Optionally set `network.xmpp.upload_service` if XEP-0363 discovery does not find the upload component, and `network.xmpp.allow_real_jid` if non-anonymous MUC rooms should use disclosed real JIDs.
+
+Generate the appservice registration:
+
+```sh
+docker compose run --rm mautrix-xmpp -c /data/config.yaml -r /data/registration.yaml
+```
+
+Register `data/registration.yaml` with your Tuwunel or Synapse homeserver, keeping its token secret, then start the bridge:
+
+```sh
+docker compose up -d
+```
+
+### From source
+
+```sh
 go build -o mautrix-xmpp ./src/cmd/mautrix-xmpp
 install -d -m 700 /var/lib/mautrix-xmpp
 openssl rand -base64 32 > /var/lib/mautrix-xmpp/xmpp-encryption.key
 chmod 600 /var/lib/mautrix-xmpp/xmpp-encryption.key
 ./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml -e
+```
+
+Edit `/var/lib/mautrix-xmpp/config.yaml`, setting `network.xmpp.encryption_key_file` to `/var/lib/mautrix-xmpp/xmpp-encryption.key`, then generate the registration:
+
+```sh
 ./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml -r /var/lib/mautrix-xmpp/registration.yaml
 ```
 
-Configure the generated file, register the appservice with your homeserver, then start the bridge. Full steps: [docs/operations/deployment.md](docs/operations/deployment.md).
+Register the generated `registration.yaml` with your Tuwunel or Synapse homeserver, then start the bridge:
+
+```sh
+./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml
+```
+
+Full deployment instructions, including homeserver registration details, are in [docs/operations/deployment.md](docs/operations/deployment.md).
+
+## Connect an XMPP account
+
+1. Message the bridge bot in Matrix and choose the XMPP account login option.
+2. Enter the bare JID, password, and optional MUC nickname. The bridge verifies the credentials over TLS/SASL before saving the encrypted password.
+3. Start a direct chat from the bridge bot with `!xmpp start-chat <jid>`.
+4. Join a MUC room with `!xmpp start-chat muc:<room>@<service>`, or create one with `!xmpp start-chat muc-new:<room>@<service>`.
+
+When you have more than one XMPP login, pass the login's bare JID as the first argument so the bridge uses the right account.
+
+Unsolicited XMPP direct messages do not create a new Matrix room unless `open_dms` is enabled in the configuration; existing rooms continue to bridge. Incoming MUC invitations are never accepted automatically.
+
+## Operations
+
+- **Backups:** Back up the PostgreSQL database, bridge configuration, appservice registration, and the encryption key file. Store the key separately from the database. Without the key, saved XMPP passwords cannot be decrypted.
+- **Updates:** Back up first, change the image tag or binary, then restart. Database migrations are forward-only; to roll back, restore the previous database backup and matching encryption key before running the older version. See [release operations](docs/operations/releases.md) and [upgrade policy](docs/operations/upgrades.md).
+- **Monitoring:** Watch logs for failed sends, dead-lettered outbox jobs, and repeated reconnects. A queued job stuck in the `dead` state needs operator attention. Do not manually delete pending or sending rows.
+- **Single process:** Run one bridge process for a given set of XMPP logins. Running multiple replicas opens duplicate XMPP resources and races archive cursors.
+- **Network exposure:** Expose the appservice listener only to the homeserver or a trusted reverse proxy. The provisioning API can add accounts and start chats and must be authenticated by the homeserver/appservice token.
+
+## Documentation
+
+- [Deployment](docs/operations/deployment.md) — setup, configuration, registration, backups, and monitoring
+- [Security model](docs/security.md) — trust boundary, credentials, identity, and stored data
+- [Feature map](docs/features/README.md) — detailed protocol behavior, limits, and tests
+- [Releases](docs/operations/releases.md) — versioning, images, and retention
+- [Upgrades](docs/operations/upgrades.md) — dependency policy, upgrade checklist, and rollback
+- [Architecture](docs/architecture.md) — design and delivery guarantees
 
 ## Development
 
-- `src/connector` — `bridgev2` connector and Matrix conversion
-- `src/engine`, `src/xmppwire`, `src/xmppclient` — account runtime, protocol and Mellium transport
-- `src/features/*` — independently tested domain rules; each directory contains an `AGENTS.md`
-- `src/store` — PostgreSQL/SQLite persistence
-- `docs/architecture.md` — design and delivery guarantees
-- `docs/features` — feature matrix, limits and tests
-- `docs/operations/upgrades.md` — dependency and framework upgrade policy
+Go 1.27 is required. Run the test suite with:
 
-Dependencies are updated by Renovate. A new `maunium.net/go/mautrix` release opens a pull request and runs the checks, but is never auto-merged because `v0.x` minor releases may contain breaking changes.
+```sh
+go test -race ./src/...
+```
+
+See [docs/architecture.md](docs/architecture.md) and the per-feature guides in [docs/features/README.md](docs/features/README.md) for implementation details.
 
 ## License
 

@@ -16,7 +16,7 @@ The bridge is a **trusted plaintext endpoint**. It must receive or decrypt messa
 
 OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Encrypted messages never fall back to their cleartext fallback body.
 
-XMPP passwords and OMEMO private state are encrypted at rest with AES-256-GCM using a separate key file (OMEMO uses a purpose-derived subkey and account-bound AAD). Back up that key securely and separately from the database—without it, saved logins cannot be restored and OMEMO is disabled rather than regenerated. See [docs/security.md](docs/security.md) for the full security model.
+XMPP passwords and OMEMO private state are encrypted at rest using a separate key file and the encryption formats defined in `src/features/security` (OMEMO uses a purpose-derived subkey and account-bound AAD). Back up that key securely and separately from the database—without it, saved logins cannot be restored and OMEMO is disabled rather than regenerated. See [docs/security.md](docs/security.md) for the full security model.
 
 ## Features
 
@@ -47,15 +47,15 @@ See [docs/features/README.md](docs/features/README.md) for detailed behavior and
 - A Matrix homeserver with appservice support: **Tuwunel** (preferred) or **Synapse**.
 - PostgreSQL for production. SQLite is available through `bridgev2` but is not intended for concurrent production use.
 - One or more XMPP accounts on servers that provide TLS.
-- Go 1.27 to build from source, or Docker.
+- The Go toolchain version declared in `go.mod` to build from source, or Docker.
 
 ## Quick start
 
-Release images are published to `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and version tags such as `26.12.1`. Only the five newest releases are retained, so pin a release tag for reproducible deployments. Prebuilt Linux binaries for amd64 and arm64 are also attached to GitHub Releases.
+Release images are published to `ghcr.io/plauderparty/mautrix-xmpp` with release tags and a rolling tag. The release workflow defines the versioning, supported platforms, and retention policy; pin a release tag for reproducible deployments. Prebuilt Linux binaries are also attached to GitHub Releases.
 
 ### Docker (recommended)
 
-Copy the example Compose file and replace `:latest` with the release tag you want to run:
+Copy the example Compose file and replace its image tag with the release tag you want to run:
 
 ```sh
 cp docker-compose.example.yaml docker-compose.yaml
@@ -76,13 +76,7 @@ Generate the example configuration:
 docker compose run --rm mautrix-xmpp -c /data/config.yaml -e
 ```
 
-Edit `data/config.yaml` with your homeserver and appservice details, PostgreSQL connection string, and:
-
-```yaml
-network:
-  xmpp:
-    encryption_key_file: /data/xmpp-encryption.key
-```
+Edit `data/config.yaml` with your homeserver and appservice details, PostgreSQL connection string, and set `network.xmpp.encryption_key_file` to the mounted encryption key file. The available connector settings are documented in `src/connector/example-config.yaml`.
 
 Optionally set `network.xmpp.upload_service` if XEP-0363 discovery does not find the upload component, and `network.xmpp.allow_real_jid` if non-anonymous MUC rooms should use disclosed real JIDs.
 
@@ -108,7 +102,7 @@ chmod 600 /var/lib/mautrix-xmpp/xmpp-encryption.key
 ./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml -e
 ```
 
-Edit `/var/lib/mautrix-xmpp/config.yaml`, setting `network.xmpp.encryption_key_file` to `/var/lib/mautrix-xmpp/xmpp-encryption.key`, then generate the registration:
+Edit `/var/lib/mautrix-xmpp/config.yaml`, setting `network.xmpp.encryption_key_file` to the key file created above, then generate the registration:
 
 ```sh
 ./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml -r /var/lib/mautrix-xmpp/registration.yaml
@@ -152,7 +146,7 @@ Unsolicited XMPP direct messages do not create a new Matrix room unless `open_dm
 
 ## Development
 
-Go 1.27 and Python 3 are required. GitHub Actions only run when a release is started manually, so run the checks locally before committing:
+The Go version declared in `go.mod` and Python 3 are required. GitHub Actions only run when a release is started manually, so run the checks locally before committing:
 
 ```sh
 git config core.hooksPath .githooks

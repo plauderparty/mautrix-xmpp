@@ -5,17 +5,17 @@
 - A Matrix homeserver with appservice support. Synapse is the recommended first target.
 - PostgreSQL for the bridge database in production. The SQLite driver is available through `bridgev2` but is not intended for concurrent production use.
 - XMPP accounts on servers that provide TLS. Message archive (MAM), carbons, MUC and HTTP upload are optional server features; without them the corresponding bridge features degrade as documented.
-- Go 1.27 to build from source, or Docker.
+- The Go toolchain version declared in `go.mod` to build from source, or Docker.
 
 The bridge is one process. Do not run two replicas for the same set of XMPP logins: each would open a second XMPP resource and race archive cursors.
 
 ## Deploy with Docker
 
-Published release images use `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and immutable release tags such as `26.12.1`. Pinning a release is recommended: only the five newest release images are retained.
+Published release images use `ghcr.io/plauderparty/mautrix-xmpp` with release tags and a rolling tag. Pinning a release is recommended: the release workflow retains only the configured number of release images.
 
-Copy `docker-compose.example.yaml` to `docker-compose.yaml` and replace `:latest` with the chosen version if desired. The example mounts `./data`, runs as UID/GID 65532, and publishes the appservice port only on loopback.
+Copy `docker-compose.example.yaml` to `docker-compose.yaml` and replace its image tag with the chosen release if desired. The example mounts `./data`, runs as its configured container user, and publishes the appservice port only on loopback.
 
-Prepare `/data` and the encryption key with that ownership:
+Prepare `/data` and the encryption key with the ownership from the example Compose service:
 
 ```sh
 sudo install -d -m 700 -o 65532 -g 65532 data
@@ -42,7 +42,7 @@ Register `data/registration.yaml` with the homeserver and start the service:
 docker compose up -d
 ```
 
-To upgrade later, back up first, change the image tag in `docker-compose.yaml`, then run `docker compose pull` and `docker compose up -d`. The `latest` tag is also available, but following it does not make the deployed version obvious. See [release operations](releases.md) for retention and rollback limits.
+To upgrade later, back up first, change the image tag in `docker-compose.yaml`, then run `docker compose pull` and `docker compose up -d`. A rolling tag is also available, but following it does not make the deployed version obvious. See [release operations](releases.md) for retention and rollback limits.
 
 ## 1. Build and create the encryption key
 
@@ -53,7 +53,7 @@ openssl rand -base64 32 > /var/lib/mautrix-xmpp/xmpp-encryption.key
 chmod 600 /var/lib/mautrix-xmpp/xmpp-encryption.key
 ```
 
-The key encrypts XMPP passwords. It must not be readable by group/others, must not be stored in the bridge database, and must be included in backups. Losing it requires every user to log in again.
+The key encrypts XMPP passwords and OMEMO private state. The key file format and permissions are enforced by `src/features/security`; it must not be stored in the bridge database and must be included in backups. Losing it requires every user to log in again and prevents decrypting saved OMEMO state.
 
 ## 2. Generate configuration and registration
 
@@ -66,7 +66,7 @@ With the examples in this guide the configuration is at `/var/lib/mautrix-xmpp/c
 
 - homeserver address and domain, appservice listener/id/token, and bot username;
 - the PostgreSQL connection string;
-- `network.xmpp.encryption_key_file: /var/lib/mautrix-xmpp/xmpp-encryption.key`;
+- `network.xmpp.encryption_key_file` set to the key path created above;
 - optionally `network.xmpp.upload_service` if automatic XEP-0363 discovery does not find the component;
 - `network.xmpp.allow_real_jid` if non-anonymous MUC rooms should use disclosed real JIDs.
 

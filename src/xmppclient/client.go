@@ -55,6 +55,11 @@ type Dialer struct {
 	// Store enables XEP-0198 stream resumption. Without it, acknowledgements
 	// still work but fresh sessions are always established.
 	Store xmppconn.ResumptionStore
+
+	// dialSession is overridden by in-package tests to connect to a scripted
+	// server without DNS/service discovery. Session negotiation itself remains
+	// the real Mellium implementation.
+	dialSession func(context.Context, jid.JID, jid.JID, xmpp.SessionState, xmpp.Negotiator) (*xmpp.Session, error)
 }
 
 var _ xmppconn.Dialer = (*Dialer)(nil)
@@ -135,7 +140,11 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	negotiate := xmpp.NewNegotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
 		return xmpp.StreamConfig{Features: features}
 	})
-	session, err := xmpp.DialSession(ctx, accountJID.Domain(), accountJID, 0, negotiate)
+	dialSession := d.dialSession
+	if dialSession == nil {
+		dialSession = xmpp.DialSession
+	}
+	session, err := dialSession(ctx, accountJID.Domain(), accountJID, 0, negotiate)
 	if err != nil {
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
@@ -670,8 +679,7 @@ func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartE
 	if start.Name.Space == xmppwire.NSStreamManagement {
 		return c.handleStreamManagement(reader, start)
 	}
-	dec := xml.NewTokenDecoder(reader)
-	el, err := xmppwire.ParseElement(dec, *start)
+	el, err := xmppwire.ParseElementReader(reader, *start)
 	if err != nil {
 		c.fail(err)
 		return err

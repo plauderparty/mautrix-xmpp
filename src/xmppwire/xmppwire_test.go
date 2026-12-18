@@ -1,11 +1,15 @@
 package xmppwire
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
+
+	"mellium.im/xmlstream"
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -306,5 +310,104 @@ func TestDecodeMUCSubject(t *testing.T) {
 	_, subject, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject></subject></message>`))
 	if err != nil || !ok || subject != "" {
 		t.Fatalf("cleared subject = %q, %v, %v", subject, ok, err)
+	}
+}
+
+func TestTokenReaderEmitsStartBeforeContent(t *testing.T) {
+	root := New(NSClient, "message").SetAttr("id", "m1")
+	body := New(NSClient, "body")
+	body.Text = "hello"
+	root.Add(body)
+	reader := NewTokenReader(root)
+	first, err := reader.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, ok := first.(xml.StartElement)
+	if !ok || start.Name.Local != "message" || start.Name.Space != NSClient {
+		t.Fatalf("first token = %#v, want message start element", first)
+	}
+	var encoded bytes.Buffer
+	encoder := xml.NewEncoder(&encoded)
+	// Serialize the full tree and prove that an external decoder accepts it.
+	if _, err := xmlstream.Copy(encoder, NewTokenReader(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(encoded.Bytes()))
+	tok, err := decoder.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedStart, ok := tok.(xml.StartElement)
+	if !ok {
+		t.Fatalf("encoded root token = %#v", tok)
+	}
+	parsed, err := ParseElement(decoder, parsedStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Attr("id") != "m1" || parsed.Child(NSClient, "body") == nil || parsed.Child(NSClient, "body").Text != "hello" {
+		t.Fatalf("round-tripped element = %#v", parsed)
+	}
+}
+
+func TestParseElementReaderAcceptsSelfClosingAndNestedElements(t *testing.T) {
+	for _, input := range []string{
+		`<iq xmlns='jabber:client' type='result' id='one'/>`,
+		`<message xmlns='jabber:client' id='two'><body>hello</body></message>`,
+	} {
+		decoder := xml.NewDecoder(strings.NewReader(input))
+		tok, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := tok.(xml.StartElement)
+		el, err := ParseElementReader(decoder, start)
+		if err != nil {
+			t.Fatalf("ParseElementReader(%s): %v", input, err)
+		}
+		if el.Name.Local != start.Name.Local || el.Attr("id") == "" {
+			t.Fatalf("parsed element = %#v", el)
+		}
+	}
+}
+
+func TestTokenReaderPreservesParsedMixedContentOrder(t *testing.T) {
+	element := parseXML(t, `<message xmlns="jabber:client"><body>before<b>inside</b>after</body></message>`)
+	reader := NewTokenReader(element)
+	var tokens []xml.Token
+	for {
+		token, err := reader.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, token)
+	}
+	var textOrder []string
+	inBody := false
+	for _, token := range tokens {
+		switch value := token.(type) {
+		case xml.StartElement:
+			if value.Name.Local == "body" {
+				inBody = true
+			}
+		case xml.EndElement:
+			if value.Name.Local == "body" {
+				inBody = false
+			}
+		case xml.CharData:
+			if inBody {
+				textOrder = append(textOrder, string(value))
+			}
+		}
+	}
+	if got := strings.Join(textOrder, "|"); got != "before|inside|after" {
+		t.Fatalf("mixed content order = %q, want before|inside|after", got)
 	}
 }

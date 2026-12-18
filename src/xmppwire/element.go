@@ -167,7 +167,8 @@ type TokenReader struct {
 
 type tokenState struct {
 	element  *Element
-	childIdx int
+	started  bool
+	next     int
 	textDone bool
 }
 
@@ -183,17 +184,34 @@ func (r *TokenReader) ReadToken() (xml.Token, error) {
 		return nil, io.EOF
 	}
 	top := &r.stack[len(r.stack)-1]
-	if !top.textDone {
-		top.textDone = true
-		if top.element.Text != "" {
+	if !top.started {
+		top.started = true
+		return top.element.start(), nil
+	}
+	if len(top.element.Parts) > 0 {
+		for top.next < len(top.element.Parts) {
+			part := top.element.Parts[top.next]
+			top.next++
+			if part.Element != nil {
+				child := part.Element
+				r.stack = append(r.stack, tokenState{element: child, started: true})
+				return child.start(), nil
+			}
+			if part.Text != "" {
+				return xml.CharData(part.Text), nil
+			}
+		}
+	} else {
+		if !top.textDone && top.element.Text != "" {
+			top.textDone = true
 			return xml.CharData(top.element.Text), nil
 		}
-	}
-	if top.childIdx < len(top.element.Children) {
-		child := top.element.Children[top.childIdx]
-		top.childIdx++
-		r.stack = append(r.stack, tokenState{element: child})
-		return child.start(), nil
+		if top.next < len(top.element.Children) {
+			child := top.element.Children[top.next]
+			top.next++
+			r.stack = append(r.stack, tokenState{element: child, started: true})
+			return child.start(), nil
+		}
 	}
 	el := top.element
 	r.stack = r.stack[:len(r.stack)-1]
@@ -203,4 +221,29 @@ func (r *TokenReader) ReadToken() (xml.Token, error) {
 func (e *Element) start() xml.StartElement {
 	start := xml.StartElement{Name: e.Name, Attr: e.Attrs}
 	return start
+}
+
+type prependTokenReader struct {
+	first xml.Token
+	rest  xml.TokenReader
+	used  bool
+}
+
+func (r *prependTokenReader) Token() (xml.Token, error) {
+	if !r.used {
+		r.used = true
+		return r.first, nil
+	}
+	return r.rest.Token()
+}
+
+// ParseElementReader parses an element whose start tag has already been
+// consumed by the caller. It prepends the start tag so that the namespace
+// decoder sees a complete element rather than a bare closing tag.
+func ParseElementReader(reader xml.TokenReader, start xml.StartElement) (*Element, error) {
+	dec := xml.NewTokenDecoder(&prependTokenReader{first: start, rest: reader})
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return ParseElement(dec, start)
 }

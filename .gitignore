@@ -7,3 +7,5 @@
 /*.db-*
 /testdata/tmp/
 coverage.out
+__pycache__/
+*.pyc

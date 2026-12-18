@@ -1,8 +1,0 @@
-.git
-.github
-bin
-dist
-*.db
-config.yaml
-registration.yaml
-xmpp-encryption.key

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"maunium.net/go/mautrix/bridgev2/matrix/mxmain"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector"
@@ -23,6 +25,11 @@ var m = mxmain.BridgeMain{
 }
 
 func main() {
+	// progver only treats a tag as a release when it matches the base version.
+	// Release builds inject their full version as Tag, so use it as the base too.
+	if Tag != "" && Tag != "dev" {
+		m.Version = strings.TrimPrefix(Tag, "v")
+	}
 	m.InitVersion(Tag, Commit, BuildTime)
 	m.Run()
 }

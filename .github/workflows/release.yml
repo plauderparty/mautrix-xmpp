@@ -1,0 +1,287 @@
+name: Checks and releases
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      resume:
+        description: Existing version to finish or repair (leave empty for a new release)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.repository) || format('checks-{0}-{1}', github.repository, github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      published: ${{ steps.plan.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch'
+      - name: Calculate release
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            args=(plan --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --sha "$GITHUB_SHA")
+            if [ -n "$RESUME" ]; then
+              args+=(--resume "$RESUME")
+            fi
+            python3 scripts/release/release.py "${args[@]}"
+          else
+            echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  checks:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && needs.plan.outputs.commit || '' }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting
+        run: test -z "$(gofmt -l src)"
+      - name: Vet
+        run: go vet ./src/...
+      - name: Test with race detector
+        run: go test -race -coverprofile=coverage.out ./src/...
+      - name: Build
+        run: go build ./src/cmd/mautrix-xmpp
+      - name: Test release helpers
+        run: python3 -m unittest discover -s scripts/release -p 'test_*.py'
+
+  reserve:
+    needs: [plan, checks]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.reserve.outputs.version }}
+      commit: ${{ steps.reserve.outputs.commit }}
+      published: ${{ steps.reserve.outputs.published }}
+      build_time: ${{ steps.metadata.outputs.build_time }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reserve version and tag
+        id: reserve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          args=(reserve --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --commit "$COMMIT" --version "$VERSION")
+          if [ -n "$RESUME" ]; then
+            args+=(--resume "$RESUME")
+          fi
+          python3 scripts/release/release.py "${args[@]}"
+      - name: Record build metadata
+        id: metadata
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    needs: reserve
+    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.reserve.outputs.commit }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build static Linux binary
+        env:
+          VERSION: ${{ needs.reserve.outputs.version }}
+          COMMIT: ${{ needs.reserve.outputs.commit }}
+          BUILD_TIME: ${{ needs.reserve.outputs.build_time }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          MAUTRIX_VERSION="$(go list -m -f '{{.Version}}' maunium.net/go/mautrix)"
+          LDFLAGS="-s -w -X main.Tag=$VERSION -X main.Commit=$COMMIT -X main.BuildTime=$BUILD_TIME -X maunium.net/go/mautrix.GoModVersion=$MAUTRIX_VERSION -linkmode external -extldflags '-static'"
+          mkdir -p dist
+          CGO_ENABLED=1 go build -trimpath -tags netgo,osusergo -ldflags "$LDFLAGS" \
+            -o "dist/mautrix-xmpp-linux-$ARCH" ./src/cmd/mautrix-xmpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-linux-${{ matrix.arch }}
+          path: dist/mautrix-xmpp-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  build-darwin:
+    needs: reserve
+    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.reserve.outputs.commit }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build macOS binary
+        env:
+          VERSION: ${{ needs.reserve.outputs.version }}
+          COMMIT: ${{ needs.reserve.outputs.commit }}
+          BUILD_TIME: ${{ needs.reserve.outputs.build_time }}
+        run: |
+          MAUTRIX_VERSION="$(go list -m -f '{{.Version}}' maunium.net/go/mautrix)"
+          LDFLAGS="-s -w -X main.Tag=$VERSION -X main.Commit=$COMMIT -X main.BuildTime=$BUILD_TIME -X maunium.net/go/mautrix.GoModVersion=$MAUTRIX_VERSION"
+          mkdir -p dist
+          CGO_ENABLED=1 go build -trimpath -ldflags "$LDFLAGS" \
+            -o dist/mautrix-xmpp-darwin-arm64 ./src/cmd/mautrix-xmpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-darwin-arm64
+          path: dist/mautrix-xmpp-darwin-arm64
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: [reserve, build-linux, build-darwin]
+    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.reserve.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-linux-*
+          path: image-inputs
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish versioned image
+        env:
+          VERSION: ${{ needs.reserve.outputs.version }}
+          COMMIT: ${{ needs.reserve.outputs.commit }}
+        run: |
+          mkdir -p image-context/bin/amd64 image-context/bin/arm64
+          cp image-inputs/mautrix-xmpp-linux-amd64 image-context/bin/amd64/mautrix-xmpp
+          cp image-inputs/mautrix-xmpp-linux-arm64 image-context/bin/arm64/mautrix-xmpp
+          chmod 0755 image-context/bin/amd64/mautrix-xmpp image-context/bin/arm64/mautrix-xmpp
+          cp Dockerfile image-context/Dockerfile
+          rm -rf image-inputs
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --file image-context/Dockerfile \
+            --build-arg VERSION="$VERSION" \
+            --build-arg COMMIT="$COMMIT" \
+            --tag "$IMAGE:$VERSION" \
+            --push \
+            image-context
+
+  finalize:
+    needs: [reserve, image]
+    if: >-
+      always() &&
+      needs.reserve.result == 'success' &&
+      (needs.reserve.outputs.published == 'true' || needs.image.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v4
+        if: needs.reserve.outputs.published != 'true'
+        with:
+          pattern: binary-*
+          path: assets
+          merge-multiple: true
+      - name: Create checksums and release notes
+        if: needs.reserve.outputs.published != 'true'
+        env:
+          VERSION: ${{ needs.reserve.outputs.version }}
+          COMMIT: ${{ needs.reserve.outputs.commit }}
+        run: |
+          (
+            cd assets
+            sha256sum mautrix-xmpp-linux-amd64 mautrix-xmpp-linux-arm64 mautrix-xmpp-darwin-arm64 > sha256sums.txt
+          )
+          python3 scripts/release/release.py notes \
+            --repo "$GITHUB_REPOSITORY" --version "$VERSION" --commit "$COMMIT" \
+            --output release-notes.md
+      - name: Publish GitHub Release
+        if: needs.reserve.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.reserve.outputs.version }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$VERSION" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "release $VERSION was published by another run" >&2
+              exit 1
+            fi
+            gh release delete "$VERSION" --yes
+          fi
+          gh release create "$VERSION" \
+            --verify-tag \
+            --draft \
+            --title "$VERSION" \
+            --notes-file release-notes.md
+          gh release upload "$VERSION" assets/* --clobber
+          gh release edit "$VERSION" --draft=false --latest
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move latest to the published release
+        env:
+          VERSION: ${{ needs.reserve.outputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$VERSION"
+      - name: Remove outputs outside the retention window
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.reserve.outputs.version }}
+        run: |
+          python3 scripts/release/release.py prune \
+            --repo "$GITHUB_REPOSITORY" --version "$VERSION"

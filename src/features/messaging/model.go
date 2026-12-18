@@ -1,0 +1,264 @@
+// Package messaging contains the protocol-neutral message model and the rules
+// that assign stable IDs and deduplication keys to XMPP events.
+package messaging
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+)
+
+const MaxBodyBytes = 64 << 10
+
+type ChatKind string
+
+const (
+	ChatDirect ChatKind = "direct"
+	ChatGroup  ChatKind = "group"
+)
+
+type EventKind string
+
+const (
+	EventMessage    EventKind = "message"
+	EventEdit       EventKind = "edit"
+	EventRetraction EventKind = "retraction"
+	EventReactions  EventKind = "reactions"
+	EventReceipt    EventKind = "receipt"
+	EventReadMarker EventKind = "read_marker"
+	EventTyping     EventKind = "typing"
+	EventSubject    EventKind = "subject"
+)
+
+// Chat identifies a conversation within one XMPP account. Peer is a bare user
+// JID for a direct chat and a bare room JID for a group chat.
+type Chat struct {
+	Kind ChatKind     `json:"kind"`
+	Peer identity.JID `json:"peer"`
+}
+
+func DirectChat(peer identity.JID) Chat {
+	return Chat{Kind: ChatDirect, Peer: peer.Bare()}
+}
+
+func GroupChat(room identity.JID) Chat {
+	return Chat{Kind: ChatGroup, Peer: room.Bare()}
+}
+
+func (c Chat) Valid() bool {
+	if c.Peer.IsZero() || c.Peer.Local == "" || !c.Peer.IsBare() {
+		return false
+	}
+	return c.Kind == ChatDirect || c.Kind == ChatGroup
+}
+
+// PortalID is stable for the lifetime of the chat and is never reused for a
+// different kind of conversation.
+func (c Chat) PortalID() string {
+	if c.Kind == ChatGroup {
+		return "muc:" + c.Peer.Bare().String()
+	}
+	return "dm:" + c.Peer.Bare().String()
+}
+
+type StanzaID struct {
+	By string `json:"by"`
+	ID string `json:"id"`
+}
+
+type Event struct {
+	Kind    EventKind    `json:"kind"`
+	Account identity.JID `json:"account"`
+	Chat    Chat         `json:"chat"`
+
+	// RemoteID is optional on inbound events and is set by the runtime after
+	// selecting a stable identifier. It is always set on outbound events.
+	RemoteID string `json:"remote_id,omitempty"`
+
+	// IDs are the identifiers carried by the stanza. The runtime records all
+	// of them so that carbon and archive copies resolve to one event.
+	RawID     string     `json:"raw_id,omitempty"`
+	OriginID  string     `json:"origin_id,omitempty"`
+	StanzaIDs []StanzaID `json:"stanza_ids,omitempty"`
+	ArchiveID string     `json:"archive_id,omitempty"`
+
+	Sender           identity.JID  `json:"sender,omitempty"`
+	SenderResource   string        `json:"sender_resource,omitempty"`
+	OccupantID       string        `json:"occupant_id,omitempty"`
+	OccupantNick     string        `json:"occupant_nick,omitempty"`
+	DisclosedRealJID *identity.JID `json:"disclosed_real_jid,omitempty"`
+
+	Timestamp   time.Time          `json:"timestamp"`
+	Body        string             `json:"body,omitempty"`
+	Attachments []media.Attachment `json:"attachments,omitempty"`
+
+	ReplyTo          string   `json:"reply_to,omitempty"`
+	Replaces         string   `json:"replaces,omitempty"`
+	Retracts         string   `json:"retracts,omitempty"`
+	ReactsTo         string   `json:"reacts_to,omitempty"`
+	Reactions        []string `json:"reactions,omitempty"`
+	ReceiptFor       string   `json:"receipt_for,omitempty"`
+	Markable         bool     `json:"markable,omitempty"`
+	ReceiptRequested bool     `json:"receipt_requested,omitempty"`
+	Typing           bool     `json:"typing,omitempty"`
+
+	// Unsupported names extensions the bridge could not represent. It allows
+	// the Matrix side to show a placeholder instead of silently dropping them.
+	Unsupported []string `json:"unsupported,omitempty"`
+	IsCarbon    bool     `json:"is_carbon,omitempty"`
+	IsMAM       bool     `json:"is_mam,omitempty"`
+	// FromSelf marks a group message sent by the bridge account from another
+	// XMPP client. It is derived by the runtime, never from stanza attributes.
+	FromSelf bool `json:"-"`
+
+	// AllowHTTPAttachments is a validation policy supplied at the trust
+	// boundary (engine config). It is not trusted from decoded payloads.
+	AllowHTTPAttachments bool `json:"-"`
+}
+
+func (e *Event) Validate() error {
+	if !e.Chat.Valid() {
+		return errors.New("invalid chat")
+	}
+	if e.Account.IsZero() || !e.Account.IsBare() {
+		return errors.New("account must be a bare JID")
+	}
+	if len(e.Body) > MaxBodyBytes || !utf8.ValidString(e.Body) {
+		return fmt.Errorf("body is invalid or exceeds %d bytes", MaxBodyBytes)
+	}
+	if e.Chat.Kind == ChatGroup && e.Kind != EventReceipt {
+		if e.OccupantID == "" && e.Sender.IsZero() {
+			return errors.New("group event requires an occupant or sender")
+		}
+	}
+	if e.Chat.Kind == ChatDirect && e.Sender.IsZero() && e.Kind != EventReceipt {
+		return errors.New("direct event requires a sender")
+	}
+	for i := range e.Attachments {
+		if err := e.Attachments[i].Validate(media.DefaultMaxFileSize, e.AllowHTTPAttachments); err != nil {
+			return fmt.Errorf("attachment %d: %w", i, err)
+		}
+	}
+	switch e.Kind {
+	case EventMessage:
+		if strings.TrimSpace(e.Body) == "" && len(e.Attachments) == 0 && len(e.Unsupported) == 0 {
+			return errors.New("message has no body, attachments or unsupported-content marker")
+		}
+	case EventEdit:
+		if e.Replaces == "" || e.Body == "" {
+			return errors.New("edit requires target and new body")
+		}
+	case EventRetraction:
+		if e.Retracts == "" {
+			return errors.New("retraction requires a target")
+		}
+	case EventReactions:
+		if e.ReactsTo == "" {
+			return errors.New("reaction update requires a target")
+		}
+		if len(e.Reactions) > 100 {
+			return errors.New("too many reactions")
+		}
+		for _, r := range e.Reactions {
+			if r == "" || utf8.RuneCountInString(r) > 64 {
+				return errors.New("invalid reaction")
+			}
+		}
+	case EventReceipt, EventReadMarker:
+		if e.ReceiptFor == "" {
+			return errors.New("receipt requires a target")
+		}
+	case EventTyping:
+	case EventSubject:
+		if e.Chat.Kind != ChatGroup {
+			return errors.New("subject is only valid in a group chat")
+		}
+	default:
+		return fmt.Errorf("unknown event kind %q", e.Kind)
+	}
+	return nil
+}
+
+// SenderKey identifies a sender inside a chat. It prefers the validated sender
+// JID, falling back to the occupant identity in an anonymous MUC.
+func (e *Event) SenderKey() string {
+	if !e.Sender.IsZero() {
+		key := e.Sender.Bare().String()
+		if e.Chat.Kind == ChatDirect || e.OccupantID == "" {
+			return key
+		}
+	}
+	if e.OccupantID != "" {
+		return e.Chat.Peer.String() + "/" + e.OccupantID
+	}
+	return e.Sender.Bare().String()
+}
+
+// DedupKeys returns namespaced identifiers for this event. A copy received
+// through another path shares at least one key with the original.
+//
+// A raw stanza ID is only used when no stronger identifier exists, and is
+// always scoped to the sender. A bare ID is not globally unique.
+func (e *Event) DedupKeys() []string {
+	scope := e.Account.Bare().String() + "\x00" + e.Chat.PortalID() + "\x00" + string(e.Kind) + "\x00"
+	key := func(prefix string) string { return scope + prefix }
+
+	out := make([]string, 0, len(e.StanzaIDs)+3)
+	if e.OriginID != "" {
+		out = append(out, key("origin:"+e.SenderKey()+":"+e.OriginID))
+	}
+	for _, sid := range e.StanzaIDs {
+		if sid.ID != "" {
+			out = append(out, key("stanza:"+sid.By+":"+sid.ID))
+		}
+	}
+	if e.ArchiveID != "" {
+		out = append(out, key("archive:"+e.ArchiveID))
+	}
+	if len(out) == 0 && e.RemoteID == "" {
+		// No stable identifier. Content must not be used as a deduplication
+		// key: two identical "ok" messages are legitimately distinct.
+		return out
+	}
+	return out
+}
+
+// PrimaryIDKey selects the stable key used as the Matrix message ID. The
+// boolean is false when the event has no protocol identifier at all.
+func (e *Event) PrimaryIDKey() (string, bool) {
+	base := e.Account.Bare().String() + "\x00" + e.Chat.PortalID() + "\x00"
+	if e.ArchiveID != "" {
+		return base + "archive\x00" + e.ArchiveID, true
+	}
+	for _, sid := range e.StanzaIDs {
+		if sid.ID != "" {
+			return base + "stanza\x00" + sid.By + "\x00" + sid.ID, true
+		}
+	}
+	if e.OriginID != "" {
+		sender := e.SenderKey()
+		return base + "origin\x00" + sender + "\x00" + e.OriginID, true
+	}
+	if e.RemoteID != "" {
+		return base + "remote\x00" + e.RemoteID, true
+	}
+	return "", false
+}
+
+// FallbackIDKey produces an identifier only when the protocol supplied none.
+// It is intentionally not suitable for cross-path deduplication.
+func (e *Event) FallbackIDKey() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d\x00%s", e.Account.Bare(), e.Chat.PortalID(), e.SenderKey(), e.Timestamp.UnixMilli(), e.Body)
+	for _, sid := range e.DedupKeys() {
+		_, _ = h.Write([]byte(sid))
+	}
+	return "fallback\x00" + hex.EncodeToString(h.Sum(nil))
+}

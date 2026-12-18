@@ -1,0 +1,292 @@
+package connector
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sort"
+	"time"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+var (
+	_ bridgev2.EditHandlingNetworkAPI        = (*XMPPClient)(nil)
+	_ bridgev2.ReactionHandlingNetworkAPI    = (*XMPPClient)(nil)
+	_ bridgev2.RedactionHandlingNetworkAPI   = (*XMPPClient)(nil)
+	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*XMPPClient)(nil)
+	_ bridgev2.TypingHandlingNetworkAPI      = (*XMPPClient)(nil)
+)
+
+func (c *XMPPClient) readyForSend(portal *bridgev2.Portal) (messaging.Chat, error) {
+	if !c.loggedIn.Load() || c.Engine == nil {
+		return messaging.Chat{}, bridgev2.ErrNotLoggedIn
+	}
+	return parsePortalID(portal.ID)
+}
+
+func (c *XMPPClient) controlOriginID(chat messaging.Chat, kind, matrixEventID string) string {
+	return c.originID(chat, "matrix-control", kind, matrixEventID)
+}
+
+func (c *XMPPClient) enqueueControl(ctx context.Context, chat messaging.Chat, ev *messaging.Event) error {
+	ev.Account, ev.Sender, ev.Chat = c.Account, c.Account, chat
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	if _, err := c.Engine.Enqueue(ctx, ev); err != nil {
+		return bridgev2.WrapErrorInStatus(err).WithMessage("Failed to queue XMPP update")
+	}
+	return nil
+}
+
+func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return err
+	}
+	if msg.Content == nil || (msg.Content.MsgType != event.MsgText && msg.Content.MsgType != event.MsgNotice) {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Only text messages can be edited over XMPP"))
+	}
+	target := remoteIDOf(msg.EditTarget)
+	if target == "" {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("The original XMPP message ID is unknown, so it cannot be edited"))
+	}
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventEdit, OriginID: c.controlOriginID(chat, "edit", eventID),
+		Replaces: target, Body: msg.Content.Body,
+	}
+	return c.enqueueControl(ctx, chat, ev)
+}
+
+func (c *XMPPClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return err
+	}
+	target := remoteIDOf(msg.TargetMessage)
+	if target == "" {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("The original XMPP message ID is unknown, so it cannot be deleted"))
+	}
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventRetraction, OriginID: c.controlOriginID(chat, "retract", eventID),
+		Retracts: target,
+	}
+	return c.enqueueControl(ctx, chat, ev)
+}
+
+func (c *XMPPClient) PreHandleMatrixReaction(_ context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
+	if msg.Content == nil || msg.Content.RelatesTo.Key == "" {
+		return bridgev2.MatrixReactionPreResponse{}, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Reaction has no emoji"))
+	}
+	emoji := msg.Content.RelatesTo.Key
+	return bridgev2.MatrixReactionPreResponse{
+		SenderID: c.GetUserID(), EmojiID: networkid.EmojiID(emoji), Emoji: emoji, MaxReactions: 50,
+	}, nil
+}
+
+func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return nil, err
+	}
+	target := remoteIDOf(msg.TargetMessage)
+	if target == "" {
+		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("The target XMPP message ID is unknown"))
+	}
+	existing, err := c.Main.br.DB.Reaction.GetAllToMessageBySender(ctx, c.UserLogin.ID, msg.TargetMessage.ID, c.GetUserID())
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]string, len(existing)+1)
+	for _, reaction := range existing {
+		set[string(reaction.EmojiID)] = reaction.Emoji
+	}
+	emoji := msg.PreHandleResp.Emoji
+	if emoji == "" {
+		emoji = msg.Content.RelatesTo.Key
+	}
+	set[string(msg.PreHandleResp.EmojiID)] = emoji
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventReactions, OriginID: c.controlOriginID(chat, "reaction", eventID),
+		ReactsTo: target, Reactions: sortedReactionValues(set),
+	}
+	if err := c.enqueueControl(ctx, chat, ev); err != nil {
+		return nil, err
+	}
+	return &database.Reaction{}, nil
+}
+
+func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return err
+	}
+	reaction := msg.TargetReaction
+	if reaction == nil {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Reaction to remove is unknown"))
+	}
+	targetMessage, err := c.Main.br.DB.Message.GetFirstPartByID(ctx, c.UserLogin.ID, reaction.MessageID)
+	if err != nil {
+		return err
+	}
+	target := remoteIDOf(targetMessage)
+	if target == "" {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("The target XMPP message ID is unknown"))
+	}
+	existing, err := c.Main.br.DB.Reaction.GetAllToMessageBySender(ctx, c.UserLogin.ID, reaction.MessageID, c.GetUserID())
+	if err != nil {
+		return err
+	}
+	set := make(map[string]string, len(existing))
+	for _, r := range existing {
+		if r.EmojiID != reaction.EmojiID {
+			set[string(r.EmojiID)] = r.Emoji
+		}
+	}
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventReactions, OriginID: c.controlOriginID(chat, "reaction-remove", eventID),
+		ReactsTo: target, Reactions: sortedReactionValues(set),
+	}
+	return c.enqueueControl(ctx, chat, ev)
+}
+
+func sortedReactionValues(set map[string]string) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, set[key])
+	}
+	return out
+}
+
+func (c *XMPPClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return err
+	}
+	if msg.ExactMessage == nil {
+		return nil
+	}
+	target := remoteIDOf(msg.ExactMessage)
+	if target == "" {
+		return nil
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventReadMarker, OriginID: c.controlOriginID(chat, "read-marker", string(msg.EventID)),
+		ReceiptFor: target,
+	}
+	return c.enqueueControl(ctx, chat, ev)
+}
+
+func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return err
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventTyping, Typing: msg.IsTyping,
+		OriginID: c.controlOriginID(chat, "typing", fmt.Sprintf("%t-%d", msg.IsTyping, time.Now().UnixNano())),
+	}
+	return c.enqueueControl(ctx, chat, ev)
+}
+
+// handleMatrixMedia downloads Matrix media and rehosts it via XEP-0363.
+func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.MatrixMessage, chat messaging.Chat) (*bridgev2.MatrixMessageResponse, error) {
+	content := msg.Content
+	if content.URL == "" && content.File == nil {
+		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Media message has no download URL"))
+	}
+	data, err := c.Main.br.Bot.DownloadMedia(ctx, content.URL, content.File)
+	if err != nil {
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Failed to download Matrix attachment")
+	}
+	if len(data) == 0 {
+		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Matrix attachment is empty"))
+	}
+	filename := content.FileName
+	if filename == "" {
+		filename = content.Body
+	}
+	filename = media.SafeFilename(filename)
+	if filename == "" {
+		filename = "attachment"
+	}
+	caption := ""
+	if content.FileName != "" {
+		caption = content.Body
+	}
+	mimeType := content.Info.MimeType
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	url, err := c.Engine.UploadFile(ctx, filename, mimeType, data)
+	if err != nil {
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("XMPP server file upload failed")
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
+		Body: caption, Timestamp: time.Now().UTC(), Markable: true, ReceiptRequested: true,
+		Attachments: []media.Attachment{{
+			URL: url, Filename: filename, MIMEType: mimeType, Size: int64(len(data)),
+			Width: content.Info.Width, Height: content.Info.Height,
+		}},
+	}
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev.OriginID = c.matrixOriginID(chat, eventID)
+	return c.dispatchOutbound(ctx, msg, chat, ev)
+}
+
+var _ bridgev2.RoomTopicHandlingNetworkAPI = (*XMPPClient)(nil)
+
+// HandleMatrixRoomTopic maps a Matrix topic change to a MUC subject change.
+func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.MatrixRoomTopic) (bool, error) {
+	chat, err := c.readyForSend(msg.Portal)
+	if err != nil {
+		return false, err
+	}
+	if chat.Kind != messaging.ChatGroup || msg.Content == nil {
+		return false, nil
+	}
+	eventID := ""
+	if msg.Event != nil {
+		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventSubject, OriginID: c.controlOriginID(chat, "subject", eventID), Body: msg.Content.Topic,
+	}
+	if err := c.enqueueControl(ctx, chat, ev); err != nil {
+		return false, err
+	}
+	return true, nil
+}

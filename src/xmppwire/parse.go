@@ -1,0 +1,406 @@
+package xmppwire
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+var ErrNotMessage = errors.New("stanza is not a user message")
+
+// MessageInfo is the routing metadata needed before a stanza can be decoded:
+// the conversation determines group policy, and the runtime may not know it
+// from XML alone (a carbon sent copy has the bridge account as From).
+type MessageInfo struct {
+	From       identity.JID
+	To         identity.JID
+	Type       string
+	MAM        bool
+	MAMQueryID string
+}
+
+// InspectMessage unwraps a carbon/MAM envelope and returns the inner routing
+// attributes without applying conversation policy.
+func InspectMessage(root *Element) (*MessageInfo, error) {
+	env, err := unwrapMessage(root)
+	if err != nil {
+		return nil, err
+	}
+	from, err := identity.ParseJID(env.inner.Attr("from"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid message sender: %w", err)
+	}
+	info := &MessageInfo{
+		From: from, Type: env.inner.Attr("type"), MAM: env.mam, MAMQueryID: env.queryID,
+	}
+	if to := env.inner.Attr("to"); to != "" {
+		info.To, err = identity.ParseJID(to)
+		if err != nil {
+			return nil, fmt.Errorf("invalid message recipient: %w", err)
+		}
+	}
+	return info, nil
+}
+
+// DecodeOptions supplies the routing context the XML itself cannot establish:
+// which account received the stanza, which conversation it belongs to, and
+// which privacy policy applies to disclosed MUC JIDs.
+type DecodeOptions struct {
+	Account      identity.JID
+	Chat         messaging.Chat
+	AllowRealJID bool
+	AllowHTTP    bool
+	Now          time.Time
+}
+
+type unwrapped struct {
+	inner     *Element
+	carbon    bool
+	mam       bool
+	archiveID string
+	queryID   string
+	delay     time.Time
+}
+
+// unwrapMessage removes carbon and MAM wrappers from a stanza. It rejects
+// pathological nesting rather than accepting an arbitrary forwarding chain.
+func unwrapMessage(root *Element) (unwrapped, error) {
+	out := unwrapped{inner: root}
+	for depth := 0; depth < 4; depth++ {
+		if out.inner.Name.Local != "message" {
+			return out, ErrNotMessage
+		}
+		// A direct delay element is the fallback when no forwarded delay exists.
+		if out.delay.IsZero() {
+			if delay := out.inner.Child(NSDelay, "delay"); delay != nil {
+				out.delay = parseDelay(delay)
+			}
+		}
+		var wrapper *Element
+		var kind string
+		if carbon := out.inner.Child(NSCarbons, "received"); carbon != nil {
+			wrapper, kind = carbon, "carbon"
+		} else if carbon := out.inner.Child(NSCarbons, "sent"); carbon != nil {
+			wrapper, kind = carbon, "carbon"
+		} else if result := out.inner.Child(NSMAM, "result"); result != nil {
+			wrapper, kind = result, "mam"
+		} else if fin := out.inner.Child(NSMAM, "fin"); fin != nil {
+			// The caller handles fin separately.
+			return out, ErrNotMessage
+		}
+		if wrapper == nil {
+			return out, nil
+		}
+		forwarded := wrapper.Child(NSForward, "forwarded")
+		if forwarded == nil {
+			return out, errors.New("carbon/MAM wrapper has no forwarded element")
+		}
+		if delay := forwarded.Child(NSDelay, "delay"); delay != nil {
+			if parsed := parseDelay(delay); !parsed.IsZero() {
+				out.delay = parsed
+			}
+		}
+		inner := forwarded.Child("", "message")
+		if inner == nil {
+			inner = forwarded.Child(NSClient, "message")
+		}
+		if inner == nil {
+			return out, errors.New("forwarded wrapper has no message")
+		}
+		if kind == "carbon" {
+			out.carbon = true
+		} else {
+			out.mam = true
+			out.archiveID = wrapper.Attr("id")
+			out.queryID = wrapper.Attr("queryid")
+		}
+		out.inner = inner
+	}
+	return out, errors.New("message forwarding nested too deeply")
+}
+
+func parseDelay(delay *Element) time.Time {
+	stamp := delay.Attr("stamp")
+	if stamp == "" {
+		return time.Time{}
+	}
+	// XEP-0082 timestamps are a profile of XSD dateTime. Go's RFC3339 parser
+	// accepts the subset servers use in practice, including fractional seconds.
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+func contentChildren(el *Element, local string) []*Element {
+	out := el.ChildrenNamed("", local)
+	if len(out) == 0 {
+		out = el.ChildrenNamed(NSClient, local)
+	}
+	return out
+}
+
+func bodyOf(el *Element) string {
+	var fallback string
+	for _, child := range contentChildren(el, "body") {
+		if len(child.Attrs) == 0 {
+			return child.Text
+		}
+		if fallback == "" {
+			fallback = child.Text
+		}
+	}
+	return fallback
+}
+
+// DecodeMessage converts a message or a MAM/carbon wrapper containing one into
+// the normalized model. It does not touch storage or the network.
+func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) {
+	env, err := unwrapMessage(root)
+	if err != nil {
+		return nil, err
+	}
+	inner := env.inner
+	from, err := identity.ParseJID(inner.Attr("from"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid message sender: %w", err)
+	}
+	event := &messaging.Event{
+		Account:   opts.Account,
+		Chat:      opts.Chat,
+		Timestamp: opts.Now,
+		IsCarbon:  env.carbon,
+		IsMAM:     env.mam,
+		ArchiveID: env.archiveID,
+	}
+	if !env.delay.IsZero() {
+		event.Timestamp = env.delay
+	}
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now().UTC()
+	}
+	if opts.Chat.Kind == messaging.ChatGroup {
+		if !from.Bare().EqualBare(opts.Chat.Peer) {
+			return nil, fmt.Errorf("group message from %s does not belong to room %s", from, opts.Chat.Peer)
+		}
+		event.OccupantID = from.Resource
+		event.OccupantNick = from.Resource
+		if x := inner.Child(NSMUCUser, "x"); x != nil {
+			if item := x.Child(NSMUCUser, "item"); item != nil {
+				if id := item.Attr("id"); id != "" {
+					event.OccupantID = id
+				}
+				if nick := item.Attr("nick"); nick != "" {
+					event.OccupantNick = nick
+				}
+				if opts.AllowRealJID && item.Attr("jid") != "" {
+					if real, err := identity.ParseJID(item.Attr("jid")); err == nil {
+						bare := real.Bare()
+						event.DisclosedRealJID = &bare
+						event.Sender = bare
+					}
+				}
+			}
+		}
+	} else {
+		event.Sender = from.Bare()
+		event.SenderResource = from.Resource
+	}
+
+	event.RawID = inner.Attr("id")
+	event.OriginID = childAttr(inner, NSStanzaID, "origin-id", "id")
+	for _, sid := range inner.ChildrenNamed(NSStanzaID, "stanza-id") {
+		if id := sid.Attr("id"); id != "" {
+			event.StanzaIDs = append(event.StanzaIDs, messaging.StanzaID{By: sid.Attr("by"), ID: id})
+		}
+	}
+	if reply := inner.Child(NSReply, "reply"); reply != nil {
+		event.ReplyTo = reply.Attr("id")
+	}
+	event.Markable = inner.Child(NSMarkers, "markable") != nil
+	event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
+
+	body := bodyOf(inner)
+	fallback := inner.Child(NSFallback, "fallback")
+	encrypted := hasEncryptedContent(inner)
+
+	// Determine the event kind before considering fallback body text. A
+	// fallback body is intentionally human-readable, not a new message.
+	switch {
+	case encrypted:
+		event.Kind = messaging.EventMessage
+		event.Unsupported = append(event.Unsupported, encryptedName(inner))
+		event.Body = ""
+	case retractionTarget(inner) != "":
+		event.Kind = messaging.EventRetraction
+		event.Retracts = retractionTarget(inner)
+	case correctionTarget(inner) != "":
+		event.Kind = messaging.EventEdit
+		event.Replaces = correctionTarget(inner)
+		event.Body = body
+	case inner.Child(NSReactions, "reactions") != nil:
+		reactions := inner.Child(NSReactions, "reactions")
+		event.Kind = messaging.EventReactions
+		event.ReactsTo = reactions.Attr("id")
+		for _, r := range reactions.ChildrenNamed(NSReactions, "reaction") {
+			if text := strings.TrimSpace(r.Text); text != "" {
+				event.Reactions = append(event.Reactions, text)
+			}
+		}
+	case inner.Child(NSReceipts, "received") != nil && body == "":
+		event.Kind = messaging.EventReceipt
+		event.ReceiptFor = inner.Child(NSReceipts, "received").Attr("id")
+	case inner.Child(NSMarkers, "displayed") != nil && body == "":
+		event.Kind = messaging.EventReadMarker
+		event.ReceiptFor = inner.Child(NSMarkers, "displayed").Attr("id")
+	case chatState(inner) != "":
+		event.Kind = messaging.EventTyping
+		event.Typing = chatState(inner) == "composing"
+	default:
+		event.Kind = messaging.EventMessage
+		event.Body = body
+	}
+
+	if fallback != nil && event.Kind != messaging.EventMessage {
+		// Non-fallback-aware clients need the body, but the structured payload
+		// above is authoritative. The fallback is already ignored for these kinds.
+		_ = fallback
+	}
+
+	if encrypted {
+		event.Attachments = nil
+	}
+	for _, oob := range inner.ChildrenNamed(NSOOB, "x") {
+		if encrypted {
+			break
+		}
+		urlEl := oob.Child(NSOOB, "url")
+		if urlEl == nil || strings.TrimSpace(urlEl.Text) == "" {
+			continue
+		}
+		att := media.Attachment{URL: strings.TrimSpace(urlEl.Text), Filename: media.SafeFilename(oob.Attr("filename"))}
+		if att.Filename == "" {
+			if idx := strings.LastIndexByte(att.URL, '/'); idx >= 0 {
+				att.Filename = media.SafeFilename(att.URL[idx+1:])
+			}
+		}
+		if err := att.Validate(media.DefaultMaxFileSize, opts.AllowHTTP); err != nil {
+			event.Unsupported = append(event.Unsupported, "unsafe-attachment")
+			continue
+		}
+		event.Attachments = append(event.Attachments, att)
+	}
+	if inner.Child(NSFileShare, "file-sharing") != nil {
+		event.Unsupported = append(event.Unsupported, "xep-0447-file-sharing")
+	}
+	if len(event.Unsupported) > 0 && event.Kind == messaging.EventMessage {
+		event.Unsupported = dedupeStrings(event.Unsupported)
+	}
+	if event.Kind == messaging.EventMessage && event.Body == "" && len(event.Attachments) == 0 && len(event.Unsupported) == 0 {
+		// System-only messages and MUC subjects have no user content.
+		return nil, ErrNotMessage
+	}
+	if err := event.Validate(); err != nil {
+		return nil, err
+	}
+	return event, nil
+}
+
+func childAttr(el *Element, space, child, attr string) string {
+	c := el.Child(space, child)
+	if c == nil {
+		return ""
+	}
+	return c.Attr(attr)
+}
+
+func retractionTarget(el *Element) string {
+	for _, space := range []string{NSRetract1, NSRetract0} {
+		if target := childAttr(el, space, "retract", "id"); target != "" {
+			return target
+		}
+	}
+	return ""
+}
+
+func correctionTarget(el *Element) string {
+	return childAttr(el, NSCorrection, "replace", "id")
+}
+
+func chatState(el *Element) string {
+	for _, state := range []string{"composing", "paused", "active", "inactive", "gone"} {
+		if el.Child(NSChatStates, state) != nil {
+			return state
+		}
+	}
+	return ""
+}
+
+func hasEncryptedContent(el *Element) bool {
+	for _, child := range el.Children {
+		if child.Name.Local == "encrypted" {
+			return true
+		}
+	}
+	return false
+}
+
+func encryptedName(el *Element) string {
+	for _, child := range el.Children {
+		if child.Name.Local == "encrypted" {
+			if child.Name.Space == "" {
+				return "encrypted:unknown-namespace"
+			}
+			return "encrypted:" + child.Name.Space
+		}
+	}
+	return "encrypted:unknown-namespace"
+}
+
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := in[:0]
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+// MAMFin describes the end of a MAM page.
+type MAMFin struct {
+	QueryID  string
+	Complete bool
+	First    string
+	Last     string
+	Count    int
+}
+
+func DecodeMAMFin(el *Element) (*MAMFin, bool) {
+	fin := el.Child(NSMAM, "fin")
+	if fin == nil {
+		return nil, false
+	}
+	out := &MAMFin{QueryID: fin.Attr("queryid"), Complete: fin.Attr("complete") == "true"}
+	if set := fin.Child(NSMAMRSM, "set"); set != nil {
+		if first := set.Child(NSMAMRSM, "first"); first != nil {
+			out.First = first.Text
+		}
+		if last := set.Child(NSMAMRSM, "last"); last != nil {
+			out.Last = last.Text
+		}
+		if count := set.Child(NSMAMRSM, "count"); count != nil {
+			_, _ = fmt.Sscanf(strings.TrimSpace(count.Text), "%d", &out.Count)
+		}
+	}
+	return out, true
+}

@@ -1,0 +1,160 @@
+// Package xmppwire parses and builds XMPP XML in a namespace-aware form.
+// It intentionally keeps unknown extension elements so that recognition and
+// policy decisions happen above the XML layer.
+package xmppwire
+
+import (
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+const (
+	MaxDepth       = 64
+	MaxElementSize = 1 << 20
+)
+
+var ErrTooLarge = errors.New("XML element exceeds safety limit")
+
+// Element is a generic XML element with expanded namespace names. It is a
+// tree rather than a struct so that XMPP extensions do not require a new
+// parser just to be recognized as unsupported content.
+type Element struct {
+	Name     xml.Name
+	Attrs    []xml.Attr
+	Children []*Element
+	Text     string
+}
+
+func (e *Element) Attr(local string) string {
+	for _, attr := range e.Attrs {
+		if attr.Name.Space == "" && attr.Name.Local == local {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+func (e *Element) Child(space, local string) *Element {
+	for _, child := range e.Children {
+		if child.Name.Space == space && child.Name.Local == local {
+			return child
+		}
+	}
+	return nil
+}
+
+func (e *Element) ChildrenNamed(space, local string) []*Element {
+	var out []*Element
+	for _, child := range e.Children {
+		if child.Name.Space == space && child.Name.Local == local {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
+// ParseElement consumes one complete element starting at start. It bounds
+// depth and total text/attribute bytes so a malicious peer cannot exhaust
+// memory with a tiny stanza.
+func ParseElement(dec *xml.Decoder, start xml.StartElement) (*Element, error) {
+	budget := MaxElementSize
+	return parseElement(dec, start, 1, &budget)
+}
+
+func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, budget *int) (*Element, error) {
+	if depth > MaxDepth {
+		return nil, fmt.Errorf("%w: depth exceeds %d", ErrTooLarge, MaxDepth)
+	}
+	if err := spend(budget, len(start.Name.Local)+len(start.Name.Space)); err != nil {
+		return nil, err
+	}
+	el := &Element{Name: start.Name, Attrs: append([]xml.Attr(nil), start.Attr...)}
+	for _, attr := range start.Attr {
+		if err := spend(budget, len(attr.Name.Local)+len(attr.Name.Space)+len(attr.Value)); err != nil {
+			return nil, err
+		}
+	}
+	var text strings.Builder
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			child, err := parseElement(dec, t, depth+1, budget)
+			if err != nil {
+				return nil, err
+			}
+			el.Children = append(el.Children, child)
+		case xml.CharData:
+			if err := spend(budget, len(t)); err != nil {
+				return nil, err
+			}
+			text.Write(t)
+		case xml.EndElement:
+			el.Text = text.String()
+			return el, nil
+		}
+	}
+}
+
+func spend(budget *int, n int) error {
+	*budget -= n
+	if *budget < 0 {
+		return fmt.Errorf("%w: size exceeds %d bytes", ErrTooLarge, MaxElementSize)
+	}
+	return nil
+}
+
+// TokenReader emits the element as XML tokens. It can be passed to Mellium's
+// Session.Send without first marshaling to a byte slice.
+type TokenReader struct {
+	stack []tokenState
+}
+
+type tokenState struct {
+	element  *Element
+	childIdx int
+	textDone bool
+}
+
+func NewTokenReader(root *Element) *TokenReader {
+	return &TokenReader{stack: []tokenState{{element: root}}}
+}
+
+// Token implements encoding/xml.TokenReader (Go 1.27's streaming interface).
+func (r *TokenReader) Token() (xml.Token, error) { return r.ReadToken() }
+
+func (r *TokenReader) ReadToken() (xml.Token, error) {
+	if len(r.stack) == 0 {
+		return nil, io.EOF
+	}
+	top := &r.stack[len(r.stack)-1]
+	if !top.textDone {
+		top.textDone = true
+		if top.element.Text != "" {
+			return xml.CharData(top.element.Text), nil
+		}
+	}
+	if top.childIdx < len(top.element.Children) {
+		child := top.element.Children[top.childIdx]
+		top.childIdx++
+		r.stack = append(r.stack, tokenState{element: child})
+		return child.start(), nil
+	}
+	el := top.element
+	r.stack = r.stack[:len(r.stack)-1]
+	return xml.EndElement{Name: el.Name}, nil
+}
+
+func (e *Element) start() xml.StartElement {
+	start := xml.StartElement{Name: e.Name, Attr: e.Attrs}
+	return start
+}

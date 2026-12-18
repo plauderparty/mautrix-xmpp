@@ -1,0 +1,56 @@
+-- v0 -> v1: Initial XMPP connector schema
+CREATE TABLE mautrix_xmpp_outbox (
+    id           TEXT PRIMARY KEY,
+    account      TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    dedup_key    TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    attempts     BIGINT NOT NULL DEFAULT 0,
+    next_attempt BIGINT NOT NULL,
+    lease_until  BIGINT NOT NULL DEFAULT 0,
+    last_error   TEXT NOT NULL DEFAULT '',
+    receipt      TEXT NOT NULL DEFAULT '',
+    created_at   BIGINT NOT NULL,
+    updated_at   BIGINT NOT NULL
+);
+
+CREATE INDEX mautrix_xmpp_outbox_due ON mautrix_xmpp_outbox (account, state, next_attempt);
+
+CREATE TABLE mautrix_xmpp_seen (
+    dedup_key  TEXT PRIMARY KEY,
+    state      SMALLINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE mautrix_xmpp_bridge_origins (
+    account    TEXT NOT NULL,
+    chat       TEXT NOT NULL,
+    origin_id  TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (account, chat, origin_id)
+);
+
+CREATE TABLE mautrix_xmpp_mucs (
+    account TEXT NOT NULL,
+    room    TEXT NOT NULL,
+    nick    TEXT NOT NULL,
+    PRIMARY KEY (account, room)
+);
+
+CREATE TABLE mautrix_xmpp_refs (
+    login      TEXT NOT NULL,
+    chat       TEXT NOT NULL,
+    raw_id     TEXT NOT NULL,
+    sender_key TEXT NOT NULL,
+    bridge_id  TEXT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (login, chat, raw_id, sender_key)
+);
+
+CREATE TABLE mautrix_xmpp_cursors (
+    account TEXT NOT NULL,
+    scope   TEXT NOT NULL,
+    value   TEXT NOT NULL,
+    PRIMARY KEY (account, scope)
+);

@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/mautrix-xmpp
+/config.yaml
+/registration.yaml
+/*.db
+/*.db-*
+/testdata/tmp/
+coverage.out

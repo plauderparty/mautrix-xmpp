@@ -1,0 +1,287 @@
+package xmppwire
+
+import (
+	"encoding/xml"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+func parseXML(t *testing.T, input string) *Element {
+	t.Helper()
+	dec := xml.NewDecoder(strings.NewReader(input))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			t.Fatalf("parse input: %v", err)
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			el, err := ParseElement(dec, start)
+			if err != nil {
+				t.Fatalf("ParseElement: %v", err)
+			}
+			return el
+		}
+	}
+}
+
+func directOpts() DecodeOptions {
+	return DecodeOptions{
+		Account: identity.MustParseJID("me@example.com"),
+		Chat:    messaging.DirectChat(identity.MustParseJID("peer@example.org")),
+		Now:     time.Unix(1700000000, 0).UTC(),
+	}
+}
+
+func TestDecodeDirectMessageWithExtensions(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat" id="raw-1">
+		<body>Hello</body>
+		<origin-id xmlns="urn:xmpp:sid:0" id="origin-1"/>
+		<stanza-id xmlns="urn:xmpp:sid:0" by="example.org" id="stanza-1"/>
+		<reply xmlns="urn:xmpp:reply:0" to="peer@example.org" id="earlier"/>
+		<markable xmlns="urn:xmpp:chat-markers:0"/>
+		<request xmlns="urn:xmpp:receipts"/>
+		<x xmlns="jabber:x:oob" filename="photo.png"><url>https://files.example.org/photo.png</url></x>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Kind != messaging.EventMessage || ev.Body != "Hello" || ev.ReplyTo != "earlier" {
+		t.Fatalf("unexpected event: %#v", ev)
+	}
+	if ev.OriginID != "origin-1" || len(ev.StanzaIDs) != 1 || ev.StanzaIDs[0].ID != "stanza-1" {
+		t.Fatalf("IDs not decoded: %#v", ev)
+	}
+	if !ev.Markable || !ev.ReceiptRequested || len(ev.Attachments) != 1 {
+		t.Fatalf("extensions not decoded: %#v", ev)
+	}
+	if got := ev.SenderKey(); got != "peer@example.org" {
+		t.Fatalf("sender key = %q", got)
+	}
+	if got := ev.Attachments[0].URL; got != "https://files.example.org/photo.png" {
+		t.Fatalf("attachment URL = %q", got)
+	}
+}
+
+func TestDecodeAttachmentWithoutBody(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com">
+		<x xmlns="jabber:x:oob"><url>https://files.example.org/photo.png</url></x>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Body != "" || len(ev.Attachments) != 1 || ev.Attachments[0].Filename != "photo.png" {
+		t.Fatalf("attachment-only event = %#v", ev)
+	}
+}
+
+func TestDecodeCarbonSharesIdentifiers(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="me@example.com" to="me@example.com/phone">
+		<received xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0">
+			<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat" id="raw-1">
+				<body>Hello</body><origin-id xmlns="urn:xmpp:sid:0" id="origin-1"/>
+			</message>
+		</forwarded></received>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.IsCarbon || ev.Body != "Hello" || ev.OriginID != "origin-1" {
+		t.Fatalf("unexpected carbon event: %#v", ev)
+	}
+}
+
+func TestDecodeMAMResult(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com">
+		<result xmlns="urn:xmpp:mam:2" queryid="q1" id="archive-1"><forwarded xmlns="urn:xmpp:forward:0">
+			<delay xmlns="urn:xmpp:delay" stamp="2023-11-14T22:13:20Z"/>
+			<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat">
+				<body>Archived</body><stanza-id xmlns="urn:xmpp:sid:0" by="example.org" id="stanza-1"/>
+			</message>
+		</forwarded></result>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.IsMAM || ev.ArchiveID != "archive-1" || ev.Body != "Archived" {
+		t.Fatalf("unexpected MAM event: %#v", ev)
+	}
+	if got, want := ev.Timestamp, time.Unix(1700000000, 0).UTC(); !got.Equal(want) {
+		t.Fatalf("timestamp = %v, want %v", got, want)
+	}
+}
+
+func TestDecodeEditsRetractionsAndReactions(t *testing.T) {
+	tests := []struct {
+		xml  string
+		kind messaging.EventKind
+		body string
+	}{
+		{`<message from="peer@example.org" to="me@example.com"><body>new</body><replace xmlns="urn:xmpp:message-correct:0" id="m1"/></message>`, messaging.EventEdit, "new"},
+		{`<message from="peer@example.org" to="me@example.com"><retract xmlns="urn:xmpp:message-retract:1" id="m1"/><body fallback="true">gone</body><fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:message-retract:1"/></message>`, messaging.EventRetraction, ""},
+		{`<message from="peer@example.org" to="me@example.com"><reactions xmlns="urn:xmpp:reactions:0" id="m1"><reaction>👍</reaction><reaction>🎉</reaction></reactions></message>`, messaging.EventReactions, ""},
+	}
+	for _, tc := range tests {
+		ev, err := DecodeMessage(parseXML(t, tc.xml), directOpts())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.kind, err)
+		}
+		if ev.Kind != tc.kind || ev.Body != tc.body {
+			t.Errorf("%s: got kind=%q body=%q", tc.kind, ev.Kind, ev.Body)
+		}
+	}
+}
+
+func TestDecodeReceiptAndMarker(t *testing.T) {
+	receipt, err := DecodeMessage(parseXML(t, `<message from="peer@example.org" to="me@example.com"><received xmlns="urn:xmpp:receipts" id="m1"/></message>`), directOpts())
+	if err != nil || receipt.Kind != messaging.EventReceipt || receipt.ReceiptFor != "m1" {
+		t.Fatalf("receipt = %#v, %v", receipt, err)
+	}
+	marker, err := DecodeMessage(parseXML(t, `<message from="peer@example.org" to="me@example.com"><displayed xmlns="urn:xmpp:chat-markers:0" id="m2"/></message>`), directOpts())
+	if err != nil || marker.Kind != messaging.EventReadMarker || marker.ReceiptFor != "m2" {
+		t.Fatalf("marker = %#v, %v", marker, err)
+	}
+}
+
+func TestDecodeTyping(t *testing.T) {
+	el := parseXML(t, `<message from="peer@example.org" to="me@example.com"><composing xmlns="http://jabber.org/protocol/chatstates"/></message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil || ev.Kind != messaging.EventTyping || !ev.Typing {
+		t.Fatalf("typing = %#v, %v", ev, err)
+	}
+}
+
+func TestDecodeEncryptedMessageDoesNotBridgeFallbackBody(t *testing.T) {
+	el := parseXML(t, `<message from="peer@example.org" to="me@example.com"><body>OMEMO encrypted message</body><encrypted xmlns="urn:xmpp:omemo:2"><payload>secret</payload></encrypted></message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Body != "" || len(ev.Unsupported) != 1 || !strings.HasPrefix(ev.Unsupported[0], "encrypted:") {
+		t.Fatalf("encrypted body leaked or marker missing: %#v", ev)
+	}
+}
+
+func TestGroupOccupantRealJIDPolicy(t *testing.T) {
+	room := identity.MustParseJID("room@conference.example.org")
+	input := `<message xmlns="jabber:client" from="room@conference.example.org/alice" type="groupchat">
+		<body>hi</body><x xmlns="http://jabber.org/protocol/muc#user"><item id="occ-1" nick="Alice" jid="alice@example.org/phone"/></x>
+	</message>`
+	opts := DecodeOptions{Account: identity.MustParseJID("me@example.com"), Chat: messaging.GroupChat(room), Now: time.Now()}
+	hidden, err := DecodeMessage(parseXML(t, input), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hidden.Sender.IsZero() == false || hidden.DisclosedRealJID != nil || hidden.OccupantID != "occ-1" {
+		t.Fatalf("hidden real JID leaked: %#v", hidden)
+	}
+	opts.AllowRealJID = true
+	visible, err := DecodeMessage(parseXML(t, input), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if visible.Sender.String() != "alice@example.org" {
+		t.Fatalf("disclosed real JID not used: %#v", visible.Sender)
+	}
+}
+
+func TestBuildMessageRoundTrip(t *testing.T) {
+	ev := &messaging.Event{
+		Kind: messaging.EventMessage, Account: identity.MustParseJID("me@example.com"),
+		Chat:     messaging.DirectChat(identity.MustParseJID("peer@example.org")),
+		OriginID: "origin-1", Sender: identity.MustParseJID("me@example.com"),
+		Body: "hello", Markable: true, ReceiptRequested: true,
+	}
+	el, err := BuildMessage(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el.Attr("to") != "peer@example.org" || el.Attr("type") != "chat" || el.Attr("id") != "origin-1" {
+		t.Fatalf("unexpected stanza attrs: %#v", el.Attrs)
+	}
+	if el.Child(NSClient, "body") == nil || el.Child(NSChatStates, "composing") != nil {
+		t.Fatalf("unexpected children: %#v", el.Children)
+	}
+}
+
+func TestBuildReactionsAndRetraction(t *testing.T) {
+	ev := &messaging.Event{
+		Kind: messaging.EventReactions, Account: identity.MustParseJID("me@example.com"),
+		Chat:     messaging.DirectChat(identity.MustParseJID("peer@example.org")),
+		OriginID: "origin-2", Sender: identity.MustParseJID("me@example.com"),
+		ReactsTo: "m1", Reactions: []string{"👍"},
+	}
+	el, err := BuildMessage(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reactions := el.Child(NSReactions, "reactions")
+	if reactions == nil || reactions.Attr("id") != "m1" || len(reactions.ChildrenNamed(NSReactions, "reaction")) != 1 {
+		t.Fatalf("bad reactions stanza: %#v", reactions)
+	}
+
+	retract := *ev
+	retract.Kind, retract.Retracts = messaging.EventRetraction, "m1"
+	el, err = BuildMessage(&retract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el.Child(NSRetract1, "retract") == nil {
+		t.Fatal("retraction element missing")
+	}
+}
+
+func TestMAMFinAndQuery(t *testing.T) {
+	fin, ok := DecodeMAMFin(parseXML(t, `<message from="peer@example.org"><fin xmlns="urn:xmpp:mam:2" complete="true"><set xmlns="http://jabber.org/protocol/rsm"><first>a</first><last>b</last><count>2</count></set></fin></message>`))
+	if !ok || !fin.Complete || fin.QueryID != "" || fin.First != "a" || fin.Last != "b" || fin.Count != 2 {
+		t.Fatalf("fin = %#v, %v", fin, ok)
+	}
+	query := BuildMAMQueryPage("q1", "", "peer@example.org", nil, "cursor", 50)
+	if query.Child(NSMAM, "query") == nil {
+		t.Fatal("MAM query missing")
+	}
+}
+
+func TestParseElementLimits(t *testing.T) {
+	deep := `<message xmlns="jabber:client">` + strings.Repeat("<a>", MaxDepth+1) + strings.Repeat("</a>", MaxDepth+1) + `</message>`
+	dec := xml.NewDecoder(strings.NewReader(deep))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			if _, err := ParseElement(dec, start); !errors.Is(err, ErrTooLarge) {
+				t.Fatalf("deep input error = %v, want ErrTooLarge", err)
+			}
+			return
+		}
+	}
+}
+
+func TestMalformedSenderRejected(t *testing.T) {
+	el := parseXML(t, `<message from="not a jid"><body>x</body></message>`)
+	if _, err := DecodeMessage(el, directOpts()); err == nil {
+		t.Fatal("malformed sender accepted")
+	}
+}
+
+func TestDecodeMUCSubject(t *testing.T) {
+	room := identity.MustParseJID("room@conference.example.org")
+	gotRoom, subject, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject>Planning</subject></message>`))
+	if err != nil || !ok || !gotRoom.EqualBare(room) || subject != "Planning" {
+		t.Fatalf("subject = %q, %v, %v", subject, ok, err)
+	}
+	_, subject, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject></subject></message>`))
+	if err != nil || !ok || subject != "" {
+		t.Fatalf("cleared subject = %q, %v, %v", subject, ok, err)
+	}
+}

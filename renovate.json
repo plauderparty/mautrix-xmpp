@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": true,
+  "packageRules": [
+    {
+      "description": "mautrix-go is v0.x: every minor release may break APIs. Update and test it, but never merge it without review.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["maunium.net/go/mautrix"],
+      "separateMinorPatch": true,
+      "automerge": false,
+      "labels": ["dependencies", "framework-upgrade"]
+    },
+    {
+      "description": "Group the small, low-risk development tooling updates.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": "!/^0\\./",
+      "automerge": true,
+      "labels": ["dependencies"]
+    }
+  ]
+}

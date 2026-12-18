@@ -1,0 +1,314 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppclient"
+)
+
+type XMPPClient struct {
+	Main      *Connector
+	UserLogin *bridgev2.UserLogin
+	Account   identity.JID
+	MUCNick   string
+	Engine    *engine.Engine
+
+	runMu     sync.Mutex
+	cancel    context.CancelFunc
+	done      chan struct{}
+	loggedIn  atomic.Bool
+	connected atomic.Bool
+}
+
+var (
+	_ bridgev2.NetworkAPI                    = (*XMPPClient)(nil)
+	_ bridgev2.NetworkAPIWithUserID          = (*XMPPClient)(nil)
+	_ bridgev2.IdentifierResolvingNetworkAPI = (*XMPPClient)(nil)
+	_ engine.StateSink                       = (*XMPPClient)(nil)
+)
+
+func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) error {
+	account, err := parseChatJID(string(login.ID))
+	if err != nil {
+		return fmt.Errorf("invalid XMPP login ID: %w", err)
+	}
+	client := &XMPPClient{Main: c, UserLogin: login, Account: account, MUCNick: account.Local}
+	login.Client = client
+
+	meta, _ := login.Metadata.(*UserLoginMetadata)
+	if meta == nil || meta.Password == "" || c.box == nil {
+		login.Log.Warn().Msg("XMPP login has no decryptable credentials; user must log in again")
+		return nil
+	}
+	plain, err := c.box.Open(meta.Password, loginAAD(account))
+	if err != nil {
+		login.Log.Warn().Msg("Stored XMPP credentials cannot be decrypted with the configured key")
+		return nil
+	}
+	if meta.MUCNick != "" {
+		if nick, err := normalizeMUCNick(meta.MUCNick, account); err == nil {
+			client.MUCNick = nick
+		}
+	}
+	dialer := &xmppclient.Dialer{
+		Creds: xmppclient.Credentials{Account: account, Password: string(plain)},
+	}
+	for i := range plain {
+		plain[i] = 0
+	}
+	cfg := engine.Config{
+		Account:       account,
+		AllowRealJID:  c.Config.AllowRealJID,
+		AllowHTTP:     c.Config.AllowHTTPAttachments,
+		AutoReceipts:  c.Config.AutoReceipts,
+		UploadService: c.Config.UploadService,
+		MAMPageSize:   c.Config.BackfillCount,
+		Reconnect: reliability.BackoffConfig{
+			Base:   reliability.DefaultBackoffBase,
+			Max:    reliability.DefaultBackoffMax,
+			Jitter: reliability.DefaultBackoffJitter,
+		},
+	}
+	client.Engine = engine.New(cfg, dialer, c.Store, client, login.Log)
+	client.loggedIn.Store(true)
+	return nil
+}
+
+// Connect starts the account runtime. It returns immediately; bridge state
+// reports the actual connection result.
+func (c *XMPPClient) Connect(ctx context.Context) {
+	if !c.loggedIn.Load() || c.Engine == nil {
+		c.UserLogin.BridgeState.Send(status.BridgeState{
+			StateEvent: status.StateBadCredentials,
+			Message:    "XMPP credentials are unavailable. Log in again.",
+		})
+		return
+	}
+	c.runMu.Lock()
+	if c.cancel != nil {
+		c.runMu.Unlock()
+		return
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	c.cancel, c.done = cancel, done
+	c.runMu.Unlock()
+
+	go func() {
+		defer close(done)
+		c.Engine.Run(runCtx)
+		c.runMu.Lock()
+		if c.done == done {
+			c.cancel, c.done = nil, nil
+		}
+		c.runMu.Unlock()
+		c.connected.Store(false)
+	}()
+}
+
+func (c *XMPPClient) Disconnect() {
+	c.runMu.Lock()
+	cancel, done := c.cancel, c.done
+	c.runMu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	<-done
+	c.connected.Store(false)
+}
+
+func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
+
+func (c *XMPPClient) LogoutRemote(_ context.Context) {
+	c.Disconnect()
+	c.loggedIn.Store(false)
+}
+
+func (c *XMPPClient) IsThisUser(_ context.Context, userID networkid.UserID) bool {
+	return userID == networkid.UserID(identity.UserID(c.Account))
+}
+
+func (c *XMPPClient) GetUserID() networkid.UserID {
+	return networkid.UserID(identity.UserID(c.Account))
+}
+
+func (c *XMPPClient) HandleConnectionState(_ context.Context, state engine.State, err error) {
+	bs := status.BridgeState{}
+	switch state {
+	case engine.StateConnected:
+		c.connected.Store(true)
+		bs.StateEvent = status.StateConnected
+	case engine.StateConnecting:
+		bs.StateEvent = status.StateConnecting
+	case engine.StateDisconnected:
+		c.connected.Store(false)
+		bs.StateEvent = status.StateTransientDisconnect
+		if err != nil {
+			bs.Message = err.Error()
+		}
+	default:
+		return
+	}
+	c.UserLogin.BridgeState.Send(bs)
+}
+
+func (c *XMPPClient) GetCapabilities(_ context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	isGroup := false
+	if portal != nil {
+		chat, err := parsePortalID(portal.ID)
+		isGroup = err == nil && chat.Kind == messaging.ChatGroup
+	}
+	files := &event.FileFeatures{
+		MimeTypes: map[string]event.CapabilitySupportLevel{"*/*": event.CapLevelFullySupported},
+		Caption:   event.CapLevelFullySupported, MaxCaptionLength: messaging.MaxBodyBytes,
+		MaxSize: media.DefaultMaxFileSize,
+	}
+	return &event.RoomFeatures{
+		MaxTextLength:       messaging.MaxBodyBytes,
+		Reply:               event.CapLevelFullySupported,
+		Edit:                event.CapLevelFullySupported,
+		Delete:              event.CapLevelFullySupported,
+		Reaction:            event.CapLevelFullySupported,
+		ReactionCount:       50,
+		ReadReceipts:        true,
+		TypingNotifications: true,
+		File: event.FileFeatureMap{
+			event.MsgImage: files, event.MsgVideo: files, event.MsgAudio: files, event.MsgFile: files,
+		},
+		DeleteChat:      isGroup,
+		LocationMessage: event.CapLevelRejected,
+		Poll:            event.CapLevelRejected,
+		Thread:          event.CapLevelRejected,
+	}
+}
+
+func databaseRoomTypeDM() database.RoomType { return database.RoomTypeDM }
+
+func (c *XMPPClient) GetChatInfo(_ context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	chat, err := parsePortalID(portal.ID)
+	if err != nil {
+		return nil, err
+	}
+	name := chat.Peer.String()
+	join := event.MembershipJoin
+	info := &bridgev2.ChatInfo{
+		Name:    &name,
+		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
+	}
+	if chat.Kind == messaging.ChatDirect {
+		dm := databaseRoomTypeDM()
+		info.Type = &dm
+		if !chat.Peer.EqualBare(c.Account) {
+			uid := networkid.UserID(identity.UserID(chat.Peer))
+			info.Members.MemberMap.Set(bridgev2.ChatMember{
+				EventSender: bridgev2.EventSender{Sender: uid},
+				Membership:  join,
+			})
+		}
+		return info, nil
+	}
+	return c.groupChatInfo(chat.Peer), nil
+}
+
+func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
+	raw := string(ghost.ID)
+	var name string
+	switch {
+	case strings.HasPrefix(raw, "xmpp:"):
+		jid, err := identity.ParseJID(strings.TrimPrefix(raw, "xmpp:"))
+		if err != nil {
+			return nil, errors.New("invalid XMPP ghost ID")
+		}
+		name = jid.Local
+		if name == "" {
+			name = jid.Domain
+		}
+	case strings.HasPrefix(raw, "muc:"):
+		rest := strings.TrimPrefix(raw, "muc:")
+		_, occ, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, errors.New("invalid MUC occupant ghost ID")
+		}
+		name, _ = url.PathUnescape(occ)
+	default:
+		return nil, errors.New("unknown XMPP ghost namespace")
+	}
+	if name == "" {
+		name = raw
+	}
+	return &bridgev2.UserInfo{Name: &name}, nil
+}
+
+// ResolveIdentifier starts a direct chat with a JID entered by the user. MUC
+// identifiers use the "muc:" prefix and are handled by the group subsystem.
+func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	if strings.HasPrefix(strings.ToLower(identifier), "muc:") {
+		return c.resolveMUC(ctx, identifier, createChat)
+	}
+	peer, err := parseChatJID(identifier)
+	if err != nil {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Enter a bare XMPP address such as alice@example.org"))
+	}
+	userID := networkid.UserID(identity.UserID(peer))
+	ghost, err := c.Main.br.GetGhostByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	resp := &bridgev2.ResolveIdentifierResponse{Ghost: ghost, UserID: userID}
+	if createChat {
+		chat := messaging.DirectChat(peer)
+		key := portalKey(c.UserLogin.ID, chat)
+		name := peer.String()
+		dm := databaseRoomTypeDM()
+		info := &bridgev2.ChatInfo{
+			Name: &name, Type: &dm,
+			Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
+				EventSender: bridgev2.EventSender{Sender: userID}, Membership: event.MembershipJoin,
+			})},
+		}
+		portal, err := c.Main.br.GetPortalByKey(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if portal.OtherUserID == "" {
+			portal.OtherUserID = userID
+			if err := portal.Save(ctx); err != nil {
+				return nil, err
+			}
+		}
+		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: key, PortalInfo: info}
+	}
+	return resp, nil
+}
+
+func (c *Connector) probeXMPP(ctx context.Context, account, password string) error {
+	jid, err := identity.ParseJID(account)
+	if err != nil {
+		return err
+	}
+	dialer := &xmppclient.Dialer{Creds: xmppclient.Credentials{Account: jid, Password: password}}
+	conn, err := dialer.Dial(ctx, jid)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}

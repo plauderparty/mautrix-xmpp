@@ -1,0 +1,164 @@
+package connector
+
+import (
+	"testing"
+
+	"gopkg.in/yaml.v3"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+func TestParsePortalID(t *testing.T) {
+	dm, err := parsePortalID("dm:peer@example.org")
+	if err != nil || dm.Kind != messaging.ChatDirect || dm.Peer.String() != "peer@example.org" {
+		t.Fatalf("dm = %#v, %v", dm, err)
+	}
+	muc, err := parsePortalID("muc:room@conference.example.org")
+	if err != nil || muc.Kind != messaging.ChatGroup {
+		t.Fatalf("muc = %#v, %v", muc, err)
+	}
+	for _, invalid := range []string{"", "peer@example.org", "dm:", "room:x", "dm:not a jid"} {
+		if _, err := parsePortalID(networkid.PortalID(invalid)); err == nil {
+			t.Errorf("parsePortalID(%q) succeeded", invalid)
+		}
+	}
+}
+
+func TestValidateLoginInput(t *testing.T) {
+	jid, password, err := validateLoginInput(map[string]string{"jid": " Alice@Example.org ", "password": "secret"})
+	if err != nil || jid.String() != "alice@example.org" || password != "secret" {
+		t.Fatalf("valid input = %q, %q, %v", jid, password, err)
+	}
+	for _, input := range []map[string]string{
+		{},
+		{"jid": "alice@example.org", "password": ""},
+		{"jid": "alice@example.org/phone", "password": "x"},
+		{"jid": "not-a-jid", "password": "x"},
+		{"jid": "alice@example.org", "password": string(make([]byte, 5000))},
+	} {
+		if _, _, err := validateLoginInput(input); err == nil {
+			t.Errorf("invalid input %v accepted", input)
+		}
+	}
+}
+
+func TestConfigDurationAndValidation(t *testing.T) {
+	var cfg Config
+	if err := yaml.Unmarshal([]byte("send_timeout: 3s\nbackfill_count: 20\n"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SendTimeout != Duration(3_000_000_000) {
+		t.Fatalf("send timeout = %v", cfg.SendTimeout)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("config without an encryption key accepted")
+	}
+	cfg.EncryptionKeyFile = "/etc/mautrix-xmpp.key"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOriginIDIsIdempotentAndScoped(t *testing.T) {
+	a := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
+	b := &XMPPClient{Account: identity.MustParseJID("other@example.com")}
+	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
+	one := a.matrixOriginID(chat, "$event")
+	if one != a.matrixOriginID(chat, "$event") {
+		t.Fatal("same Matrix event did not produce the same origin ID")
+	}
+	if one == a.matrixOriginID(chat, "$other") || one == b.matrixOriginID(chat, "$event") {
+		t.Fatal("origin ID is not scoped by event and account")
+	}
+}
+
+func TestSenderIdentity(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	client := &XMPPClient{
+		Account:   account,
+		Main:      &Connector{Config: Config{AllowRealJID: true}},
+		UserLogin: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: networkid.UserLoginID("me@example.com")}},
+	}
+	peer := identity.MustParseJID("peer@example.org")
+	direct := &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: peer,
+	}
+	sender, _ := client.senderFor(direct)
+	if sender.IsFromMe || sender.Sender != "xmpp:peer@example.org" {
+		t.Fatalf("peer sender = %#v", sender)
+	}
+	direct.Sender = account
+	sender, _ = client.senderFor(direct)
+	if !sender.IsFromMe || sender.SenderLogin != client.UserLogin.ID {
+		t.Fatalf("own sender = %#v", sender)
+	}
+
+	room := identity.MustParseJID("room@conference.example.org")
+	real := identity.MustParseJID("alice@example.org")
+	group := &messaging.Event{
+		Account: account, Chat: messaging.GroupChat(room), OccupantID: "occ-1", OccupantNick: "Alice",
+		DisclosedRealJID: &real,
+	}
+	sender, _ = client.senderFor(group)
+	if sender.Sender != "xmpp:alice@example.org" {
+		t.Fatalf("disclosed sender = %#v", sender)
+	}
+	client.Main.Config.AllowRealJID = false
+	sender, _ = client.senderFor(group)
+	if sender.Sender == "xmpp:alice@example.org" || sender.Sender == "" {
+		t.Fatalf("hidden JID leaked or sender missing: %#v", sender)
+	}
+}
+
+func TestReactionSetOrderingIsDeterministic(t *testing.T) {
+	set := map[string]string{"b": "🎉", "a": "👍", "c": "❤"}
+	got := sortedReactionValues(set)
+	want := []string{"👍", "🎉", "❤"}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d", len(got))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("reactions = %#v, want %#v", got, want)
+		}
+	}
+	if out := sortedReactionValues(map[string]string{}); len(out) != 0 {
+		t.Fatalf("empty reaction removal produced %#v", out)
+	}
+}
+
+func TestMediaTypeMapping(t *testing.T) {
+	for mime, want := range map[string]event.MessageType{
+		"image/png": event.MsgImage, "video/mp4": event.MsgVideo,
+		"audio/ogg": event.MsgAudio, "application/pdf": event.MsgFile,
+	} {
+		if got := messageTypeForMIME(mime); got != want {
+			t.Errorf("messageTypeForMIME(%q) = %q, want %q", mime, got, want)
+		}
+	}
+}
+
+func TestControlOriginIDDependsOnKindAndTargetEvent(t *testing.T) {
+	client := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
+	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
+	a := client.controlOriginID(chat, "edit", "$e1")
+	if a != client.controlOriginID(chat, "edit", "$e1") {
+		t.Fatal("control origin ID is not idempotent")
+	}
+	if a == client.controlOriginID(chat, "retract", "$e1") || a == client.controlOriginID(chat, "edit", "$e2") {
+		t.Fatal("control origin IDs collided")
+	}
+}
+
+func TestMessageContentFallback(t *testing.T) {
+	ev := &messaging.Event{Unsupported: []string{"encrypted:urn:xmpp:omemo:2"}}
+	content := messageContent(ev)
+	if content.Body == "" || content.MsgType != event.MsgText {
+		t.Fatalf("unsupported content = %#v", content)
+	}
+}

@@ -1,0 +1,173 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type queryResult struct {
+	fin *xmppwire.MAMFin
+	err error
+}
+
+type mamQuery struct {
+	result  chan queryResult
+	capture chan *messaging.Event
+}
+
+func randomID(prefix string) string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + hex.EncodeToString(b[:])
+}
+
+// FetchMAM requests one forward archive page from after and hands every result
+// message to the sink before returning. The saved cursor is advanced only when
+// the sink accepted the page (the receive loop handles results before fin).
+func (e *Engine) FetchMAM(ctx context.Context, chat messaging.Chat, after string) (FetchResult, error) {
+	_, result, err := e.fetchMAM(ctx, chat, nil, after, false)
+	return result, err
+}
+
+// FetchMAMPage requests one archive page for bridgev2 backfill and returns the
+// events instead of delivering them. A nil before means no RSM before element;
+// a pointer to an empty string fetches the newest page.
+func (e *Engine) FetchMAMPage(ctx context.Context, chat messaging.Chat, before *string, after string) ([]*messaging.Event, FetchResult, error) {
+	return e.fetchMAM(ctx, chat, before, after, true)
+}
+
+func (e *Engine) fetchMAM(ctx context.Context, chat messaging.Chat, before *string, after string, captureMode bool) ([]*messaging.Event, FetchResult, error) {
+	if !chat.Valid() {
+		return nil, FetchResult{}, fmt.Errorf("invalid chat for archive query")
+	}
+	e.mamMu.Lock()
+	defer e.mamMu.Unlock()
+	conn := e.connection()
+	if conn == nil {
+		return nil, FetchResult{}, ErrNotConnected
+	}
+	queryID := randomID("mam-")
+	resultCh := make(chan queryResult, 1)
+	var captureCh chan *messaging.Event
+	if captureMode {
+		captureCh = make(chan *messaging.Event, e.cfg.MAMPageSize*2+16)
+	}
+	e.mu.Lock()
+	e.queries[queryID] = &mamQuery{result: resultCh, capture: captureCh}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.queries, queryID)
+		e.mu.Unlock()
+	}()
+
+	to, with := "", ""
+	if chat.Kind == messaging.ChatGroup {
+		to = chat.Peer.String()
+	} else {
+		with = chat.Peer.String()
+	}
+	iq := xmppwire.BuildMAMQueryPage(queryID, to, with, before, after, e.cfg.MAMPageSize)
+	if err := conn.Send(ctx, iq); err != nil {
+		return nil, FetchResult{}, fmt.Errorf("send archive query: %w", err)
+	}
+	var events []*messaging.Event
+	for {
+		select {
+		case <-ctx.Done():
+			return events, FetchResult{}, ctx.Err()
+		case event := <-captureCh:
+			events = append(events, event)
+		case res := <-resultCh:
+			if captureMode {
+				// Results precede fin in the stanza stream. Drain anything that
+				// was already queued before returning the page.
+			drain:
+				for {
+					select {
+					case event := <-captureCh:
+						events = append(events, event)
+					default:
+						break drain
+					}
+				}
+			}
+			if res.err != nil {
+				return events, FetchResult{}, res.err
+			}
+			out := FetchResult{First: res.fin.First, Last: res.fin.Last, Count: res.fin.Count, Complete: res.fin.Complete}
+			if !captureMode && out.Last != "" {
+				if err := e.store.SetCursor(ctx, e.cfg.Account, MAMCursorScope(chat), out.Last); err != nil {
+					return events, out, fmt.Errorf("save archive cursor: %w", err)
+				}
+			}
+			return events, out, nil
+		}
+	}
+}
+
+// MAMCursorScope is the CursorStore key for one conversation's archive.
+func MAMCursorScope(chat messaging.Chat) string {
+	return "mam:" + chat.PortalID()
+}
+
+func (e *Engine) completeQuery(fin *xmppwire.MAMFin) {
+	if fin == nil {
+		return
+	}
+	e.mu.Lock()
+	var query *mamQuery
+	var id string
+	if existing, ok := e.queries[fin.QueryID]; ok {
+		query, id = existing, fin.QueryID
+	} else if len(e.queries) == 1 {
+		// XEP-0313 implementations differ on whether fin repeats queryid.
+		for onlyID, only := range e.queries {
+			query, id = only, onlyID
+		}
+	}
+	if query != nil {
+		delete(e.queries, id)
+	}
+	e.mu.Unlock()
+	if query != nil {
+		query.result <- queryResult{fin: fin}
+	}
+}
+
+func (e *Engine) failQueries(err error) {
+	e.mu.Lock()
+	pending := e.queries
+	e.queries = make(map[string]*mamQuery)
+	e.mu.Unlock()
+	for _, query := range pending {
+		query.result <- queryResult{err: err}
+	}
+}
+
+func (e *Engine) captureArchiveEvent(ctx context.Context, info *xmppwire.MessageInfo, event *messaging.Event) bool {
+	if !info.MAM || info.MAMQueryID == "" {
+		return false
+	}
+	e.mu.Lock()
+	query := e.queries[info.MAMQueryID]
+	e.mu.Unlock()
+	if query == nil || query.capture == nil {
+		return false
+	}
+	event.RemoteID = assignRemoteID(event)
+	select {
+	case query.capture <- event:
+		return true
+	case <-ctx.Done():
+		return true
+	}
+}

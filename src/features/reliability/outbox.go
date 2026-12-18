@@ -1,0 +1,122 @@
+// Package reliability implements the durable outbox, deduplication contract
+// and retry policy used by the account runtime.
+package reliability
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+)
+
+type JobState string
+
+const (
+	JobQueued  JobState = "queued"
+	JobSending JobState = "sending"
+	JobSent    JobState = "sent"
+	JobDead    JobState = "dead"
+)
+
+var (
+	ErrJobNotFound = errors.New("outbox job not found")
+	ErrJobFinished = errors.New("outbox job is already terminal")
+)
+
+// Job is one durable network send. Payload is opaque to this package so that
+// the wire format can evolve independently of delivery bookkeeping. The
+// DedupKey is stable across retries; ID must be derived from it.
+type Job struct {
+	ID          string       `json:"id"`
+	Account     identity.JID `json:"account"`
+	Kind        string       `json:"kind"`
+	DedupKey    string       `json:"dedup_key"`
+	Payload     []byte       `json:"payload"`
+	State       JobState     `json:"state"`
+	Attempts    int          `json:"attempts"`
+	NextAttempt time.Time    `json:"next_attempt"`
+	LeaseUntil  time.Time    `json:"lease_until,omitempty"`
+	LastError   string       `json:"last_error,omitempty"`
+	Receipt     string       `json:"receipt,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+}
+
+func (j Job) Validate() error {
+	if j.ID == "" || j.Account.IsZero() || j.DedupKey == "" {
+		return errors.New("outbox job requires id, account and dedup key")
+	}
+	if j.State != JobQueued {
+		return errors.New("new outbox jobs must be queued")
+	}
+	return nil
+}
+
+// ClaimDuration is how long one worker owns a job before a crashed worker's
+// claim can be recovered. It must exceed normal network send timeouts.
+const ClaimDuration = 2 * time.Minute
+
+// Outbox is implemented by the in-memory store and the persistent SQL store.
+// ClaimDue must be atomic: two workers must never claim the same job.
+type Outbox interface {
+	// Enqueue inserts a queued job. Inserting a job with an existing ID is a
+	// no-op so that callers can safely retry a transaction.
+	Enqueue(ctx context.Context, job Job) error
+	// ClaimDue claims queued jobs whose NextAttempt is due and sending jobs
+	// whose lease has expired. Claimed jobs count one attempt.
+	ClaimDue(ctx context.Context, account identity.JID, now time.Time, limit int) ([]Job, error)
+	// Complete marks a claimed job sent and records the protocol receipt.
+	Complete(ctx context.Context, id, receipt string) error
+	// Retry returns a claimed job to the queue for a later attempt.
+	Retry(ctx context.Context, id string, at time.Time, cause string) error
+	// DeadLetter stops retrying a job after a permanent failure.
+	DeadLetter(ctx context.Context, id, cause string) error
+	Get(ctx context.Context, id string) (Job, error)
+}
+
+// Deduper implements a two-phase inbound claim. The runtime claims an event's
+// identifiers before exposing it to Matrix, commits after the Matrix queue
+// accepted it, and releases the claim if enqueueing failed. Pending claims
+// survive a crash and may be claimed again; committed claims never are.
+type Deduper interface {
+	Claim(ctx context.Context, keys []string, now time.Time) (first bool, err error)
+	Commit(ctx context.Context, keys []string) error
+	Release(ctx context.Context, keys []string) error
+}
+
+// EchoStore suppresses copies of messages the bridge itself sent. XMPP does
+// not reflect a user's own message to the sending resource for direct chats,
+// but MUC rooms reflect groupchat messages and servers may still replay a MAM
+// copy. Bridge origin IDs are randomly generated, so a mark cannot collide
+// with an unrelated user's chosen origin ID in practice.
+type EchoStore interface {
+	MarkBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) error
+	IsBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) (bool, error)
+}
+
+type Cursor struct {
+	Scope string
+	Value string
+}
+
+type CursorStore interface {
+	GetCursor(ctx context.Context, account identity.JID, scope string) (string, bool, error)
+	SetCursor(ctx context.Context, account identity.JID, scope, value string) error
+	ListCursors(ctx context.Context, account identity.JID) ([]Cursor, error)
+}
+
+// MUCSubscription is a room the account wants to remain joined to across
+// reconnects and bridge restarts.
+type MUCSubscription struct {
+	Room identity.JID `json:"room"`
+	Nick string       `json:"nick"`
+}
+
+// MUCStore persists desired room memberships. Joining a room is only durable
+// when its subscription is stored; deleting it is how a user leaves.
+type MUCStore interface {
+	PutMUC(ctx context.Context, account identity.JID, sub MUCSubscription) error
+	DeleteMUC(ctx context.Context, account identity.JID, room identity.JID) error
+	ListMUCs(ctx context.Context, account identity.JID) ([]MUCSubscription, error)
+}

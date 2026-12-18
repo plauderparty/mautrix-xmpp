@@ -1,0 +1,286 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+// HandleEvent is the engine sink. Returning nil means bridgev2 accepted the
+// event for durable processing; the engine may then commit its dedup claim.
+func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error {
+	if ev == nil {
+		return nil
+	}
+	key := portalKey(c.UserLogin.ID, ev.Chat)
+	sender, senderID := c.senderFor(ev)
+
+	existing, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+	if err != nil {
+		return fmt.Errorf("find XMPP portal: %w", err)
+	}
+	isOwn := sender.IsFromMe
+	if existing == nil && ev.Chat.Kind == messaging.ChatDirect && !c.Main.Config.OpenDMs && !isOwn {
+		// Unsolicited XMPP direct messages do not create rooms unless the user
+		// opted in. An existing portal still accepts messages normally.
+		return nil
+	}
+	portal, err := c.Main.br.GetPortalByKey(ctx, key)
+	if err != nil {
+		return fmt.Errorf("create XMPP portal: %w", err)
+	}
+	if ev.Chat.Kind == messaging.ChatDirect && portal.OtherUserID == "" {
+		portal.OtherUserID = networkid.UserID(identity.UserID(ev.Chat.Peer))
+		if err := portal.Save(ctx); err != nil {
+			return fmt.Errorf("save direct portal peer: %w", err)
+		}
+	}
+
+	if ev.Kind == messaging.EventMessage && ev.RawID != "" && ev.RemoteID != "" {
+		if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), ev.RawID, ev.SenderKey(), ev.RemoteID); err != nil {
+			return err
+		}
+	}
+	meta := simplevent.EventMeta{
+		PortalKey:    key,
+		Sender:       sender,
+		Timestamp:    ev.Timestamp,
+		StreamOrder:  ev.Timestamp.UnixMicro(),
+		CreatePortal: existing == nil,
+		LogContext: func(lc zerolog.Context) zerolog.Context {
+			return lc.Str("xmpp_kind", string(ev.Kind)).Str("xmpp_message_id", ev.RemoteID)
+		},
+	}
+	if meta.Timestamp.IsZero() {
+		meta.Timestamp = time.Now()
+	}
+
+	switch ev.Kind {
+	case messaging.EventMessage:
+		meta.Type = bridgev2.RemoteEventMessage
+		msg := &simplevent.Message[*messaging.Event]{
+			EventMeta:          meta,
+			Data:               ev,
+			ID:                 networkid.MessageID(ev.RemoteID),
+			ConvertMessageFunc: c.convertMessage,
+		}
+		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
+	case messaging.EventEdit:
+		target, err := c.resolveTarget(ctx, ev, ev.Replaces)
+		if err != nil || target == "" {
+			return err
+		}
+		meta.Type = bridgev2.RemoteEventEdit
+		msg := &simplevent.Message[*messaging.Event]{
+			EventMeta: meta, Data: ev, ID: networkid.MessageID(ev.RemoteID), TargetMessage: target,
+			ConvertEditFunc: c.convertEdit,
+		}
+		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
+	case messaging.EventRetraction:
+		target, err := c.resolveTarget(ctx, ev, ev.Retracts)
+		if err != nil || target == "" {
+			return err
+		}
+		meta.Type = bridgev2.RemoteEventMessageRemove
+		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.MessageRemove{EventMeta: meta, TargetMessage: target})
+	case messaging.EventReactions:
+		target, err := c.resolveTarget(ctx, ev, ev.ReactsTo)
+		if err != nil || target == "" {
+			return err
+		}
+		meta.Type = bridgev2.RemoteEventReactionSync
+		reactions := make([]*bridgev2.BackfillReaction, 0, len(ev.Reactions))
+		for _, emoji := range ev.Reactions {
+			reactions = append(reactions, &bridgev2.BackfillReaction{
+				Sender: sender, Emoji: emoji, EmojiID: networkid.EmojiID(emoji), Timestamp: ev.Timestamp,
+			})
+		}
+		sync := &simplevent.ReactionSync{
+			EventMeta: meta, TargetMessage: target,
+			Reactions: &bridgev2.ReactionSyncData{
+				Users: map[networkid.UserID]*bridgev2.ReactionSyncUser{
+					senderID: {Reactions: reactions, HasAllReactions: true},
+				},
+			},
+		}
+		c.Main.br.QueueRemoteEvent(c.UserLogin, sync)
+	case messaging.EventReceipt, messaging.EventReadMarker:
+		target, err := c.resolveTarget(ctx, ev, ev.ReceiptFor)
+		if err != nil || target == "" {
+			return err
+		}
+		meta.Type = bridgev2.RemoteEventReadReceipt
+		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.Receipt{
+			EventMeta: meta, LastTarget: target, ReadUpTo: ev.Timestamp,
+		})
+	case messaging.EventTyping:
+		meta.Type = bridgev2.RemoteEventTyping
+		timeout := time.Duration(0)
+		if ev.Typing {
+			timeout = 10 * time.Second
+		}
+		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.Typing{
+			EventMeta: meta, Timeout: timeout, Type: bridgev2.TypingTypeText,
+		})
+	default:
+		return fmt.Errorf("unsupported inbound XMPP event kind %q", ev.Kind)
+	}
+	return nil
+}
+
+func (c *XMPPClient) senderFor(ev *messaging.Event) (bridgev2.EventSender, networkid.UserID) {
+	if ev.Chat.Kind == messaging.ChatDirect {
+		if ev.Sender.EqualBare(c.Account) {
+			id := c.GetUserID()
+			return bridgev2.EventSender{IsFromMe: true, Sender: id, SenderLogin: c.UserLogin.ID}, id
+		}
+		id := networkid.UserID(identity.UserID(ev.Sender))
+		return bridgev2.EventSender{Sender: id}, id
+	}
+	if ev.FromSelf {
+		id := c.GetUserID()
+		return bridgev2.EventSender{IsFromMe: true, Sender: id, SenderLogin: c.UserLogin.ID}, id
+	}
+	occ := groups.Occupant{
+		ID: ev.OccupantID, Nick: ev.OccupantNick, RealJID: ev.DisclosedRealJID,
+		Affiliation: groups.AffiliationNone, Role: groups.RoleParticipant,
+	}
+	id := networkid.UserID(occ.GhostID(ev.Chat.Peer, c.Main.Config.AllowRealJID))
+	if !ev.Sender.IsZero() && ev.Sender.EqualBare(c.Account) && id == c.GetUserID() {
+		return bridgev2.EventSender{IsFromMe: true, Sender: id, SenderLogin: c.UserLogin.ID}, id
+	}
+	return bridgev2.EventSender{Sender: id}, id
+}
+
+func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, rawID string) (networkid.MessageID, error) {
+	if rawID == "" {
+		return "", nil
+	}
+	bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, "")
+	if err != nil || bridgeID == "" {
+		return "", err
+	}
+	return networkid.MessageID(bridgeID), nil
+}
+
+func messageContent(ev *messaging.Event) *event.MessageEventContent {
+	body := ev.Body
+	if strings.TrimSpace(body) == "" && len(ev.Unsupported) > 0 {
+		body = "[Unsupported XMPP content: " + strings.Join(ev.Unsupported, ", ") + "]"
+	}
+	return &event.MessageEventContent{MsgType: event.MsgText, Body: body}
+}
+
+func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event) (*bridgev2.ConvertedMessage, error) {
+	converted := &bridgev2.ConvertedMessage{}
+	if len(ev.Attachments) == 0 {
+		converted.Parts = []*bridgev2.ConvertedMessagePart{{
+			ID:         "0",
+			Type:       event.EventMessage,
+			Content:    messageContent(ev),
+			DBMetadata: &MessageMetadata{RemoteID: ev.RawID, OriginID: ev.OriginID},
+		}}
+	} else {
+		if c.Main.fetcher == nil {
+			return nil, errors.New("attachment fetcher is not initialized")
+		}
+		converted.Parts = make([]*bridgev2.ConvertedMessagePart, 0, len(ev.Attachments))
+		for i, attachment := range ev.Attachments {
+			part, err := c.convertAttachment(ctx, portal, intent, ev, attachment, i)
+			if err != nil {
+				return nil, err
+			}
+			converted.Parts = append(converted.Parts, part)
+		}
+	}
+	if ev.ReplyTo != "" {
+		target, err := c.resolveTarget(ctx, ev, ev.ReplyTo)
+		if err != nil {
+			return nil, err
+		}
+		if target != "" {
+			converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: target}
+		}
+	}
+	return converted, nil
+}
+
+func (c *XMPPClient) convertAttachment(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event, attachment media.Attachment, index int) (*bridgev2.ConvertedMessagePart, error) {
+	fetched, err := c.Main.fetcher.Fetch(ctx, attachment.URL)
+	if err != nil {
+		return nil, fmt.Errorf("download XMPP attachment: %w", err)
+	}
+	filename := media.SafeFilename(attachment.Filename)
+	if filename == "" {
+		filename = "attachment"
+	}
+	mimeType := fetched.MIMEType
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	uploadURL, encrypted, err := intent.UploadMedia(ctx, portal.MXID, fetched.Data, filename, mimeType)
+	if err != nil {
+		return nil, fmt.Errorf("upload XMPP attachment to Matrix: %w", err)
+	}
+	body := filename
+	if index == 0 && ev.Body != "" {
+		body = ev.Body
+	}
+	content := &event.MessageEventContent{
+		MsgType:  messageTypeForMIME(mimeType),
+		Body:     body,
+		FileName: filename,
+		Info: &event.FileInfo{
+			MimeType: mimeType, Size: len(fetched.Data),
+			Width: attachment.Width, Height: attachment.Height,
+		},
+	}
+	if encrypted != nil {
+		content.File = encrypted
+	} else {
+		content.URL = uploadURL
+	}
+	return &bridgev2.ConvertedMessagePart{
+		ID: networkid.PartID(strconv.Itoa(index)), Type: event.EventMessage, Content: content,
+		DBMetadata: &MessageMetadata{RemoteID: ev.RawID, OriginID: ev.OriginID},
+	}, nil
+}
+
+func messageTypeForMIME(mimeType string) event.MessageType {
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return event.MsgImage
+	case strings.HasPrefix(mimeType, "video/"):
+		return event.MsgVideo
+	case strings.HasPrefix(mimeType, "audio/"):
+		return event.MsgAudio
+	default:
+		return event.MsgFile
+	}
+}
+
+func (c *XMPPClient) convertEdit(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, existing []*database.Message, ev *messaging.Event) (*bridgev2.ConvertedEdit, error) {
+	if len(existing) == 0 {
+		return nil, nil
+	}
+	return &bridgev2.ConvertedEdit{
+		ModifiedParts: []*bridgev2.ConvertedEditPart{{
+			Part: existing[0], Type: event.EventMessage, Content: messageContent(ev),
+		}},
+	}, nil
+}

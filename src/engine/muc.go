@@ -1,0 +1,365 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type mucRoom struct {
+	room       identity.JID
+	nick       string
+	selfID     string
+	selfNick   string
+	subject    string
+	joined     bool
+	everJoined bool
+	occupants  map[string]groups.Occupant
+}
+
+// JoinMUC makes the room desired and waits until the server confirms the
+// bridge's own occupant with status code 110. The initial history is disabled
+// so archive catch-up remains deterministic.
+func (e *Engine) JoinMUC(ctx context.Context, room identity.JID, nick string) error {
+	room = room.Bare()
+	if room.IsZero() || room.Local == "" || nick == "" {
+		return errors.New("MUC room and nick are required")
+	}
+	conn := e.connection()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	if state == nil {
+		state = &mucRoom{room: room, occupants: make(map[string]groups.Occupant)}
+		e.rooms[room.String()] = state
+	}
+	if state.joined && state.nick == nick {
+		e.mu.Unlock()
+		return nil
+	}
+	state.nick, state.joined = nick, false
+	waiter := make(chan error, 1)
+	e.joins[room.String()] = waiter
+	e.mu.Unlock()
+
+	// Persist the user's intent before the network join. If the process dies
+	// now, startup will rejoin; a failed or cancelled first join rolls it back.
+	if err := e.store.PutMUC(ctx, e.cfg.Account, reliability.MUCSubscription{Room: room, Nick: nick}); err != nil {
+		e.removeJoinWaiter(room)
+		return fmt.Errorf("persist MUC subscription: %w", err)
+	}
+	if err := conn.Send(ctx, xmppwire.BuildMUCJoin(room.String(), nick, 0)); err != nil {
+		e.abortJoin(context.Background(), room)
+		return fmt.Errorf("send MUC join: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+		e.abortJoin(context.Background(), room)
+		return ctx.Err()
+	case err := <-waiter:
+		if err != nil {
+			e.abortJoin(context.Background(), room)
+		}
+		return err
+	}
+}
+
+func (e *Engine) abortJoin(ctx context.Context, room identity.JID) {
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	everJoined := state != nil && state.everJoined
+	if state != nil && !everJoined {
+		delete(e.rooms, room.String())
+	}
+	delete(e.joins, room.String())
+	e.mu.Unlock()
+	if !everJoined {
+		_ = e.store.DeleteMUC(ctx, e.cfg.Account, room)
+	}
+}
+
+func (e *Engine) loadMUCSubscriptions(ctx context.Context) {
+	subs, err := e.store.ListMUCs(ctx, e.cfg.Account)
+	if err != nil {
+		e.log.Warn().Err(err).Msg("Failed to load MUC subscriptions")
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, sub := range subs {
+		room := sub.Room.Bare()
+		if room.IsZero() || sub.Nick == "" {
+			continue
+		}
+		if _, exists := e.rooms[room.String()]; exists {
+			continue
+		}
+		e.rooms[room.String()] = &mucRoom{room: room, nick: sub.Nick, occupants: make(map[string]groups.Occupant)}
+	}
+}
+
+func (e *Engine) removeJoinWaiter(room identity.JID) {
+	e.mu.Lock()
+	delete(e.joins, room.String())
+	e.mu.Unlock()
+}
+
+func (e *Engine) rejoinRooms(ctx context.Context, conn Connection) {
+	e.mu.Lock()
+	states := make([]*mucRoom, 0, len(e.rooms))
+	for _, state := range e.rooms {
+		state.joined = false
+		old := state.occupants
+		state.occupants = make(map[string]groups.Occupant)
+		states = append(states, state)
+		e.mu.Unlock()
+		e.emitLeftOccupants(ctx, state.room, old)
+		e.mu.Lock()
+	}
+	e.mu.Unlock()
+	for _, state := range states {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = conn.Send(ctx, xmppwire.BuildMUCJoin(state.room.String(), state.nick, 0))
+	}
+}
+
+func (e *Engine) emitLeftOccupants(ctx context.Context, room identity.JID, occupants map[string]groups.Occupant) {
+	sink, ok := e.sink.(GroupSink)
+	if !ok {
+		return
+	}
+	for _, occ := range occupants {
+		if occ.ID == "" || (occ.RealJID != nil && occ.RealJID.EqualBare(e.cfg.Account)) {
+			continue
+		}
+		_ = sink.HandleGroupPresence(ctx, &groups.Presence{Room: room, Occupant: occ, Action: groups.PresenceLeave})
+	}
+}
+
+func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element) {
+	decoded, isMUC, err := xmppwire.DecodeMUCPresence(stanza, e.cfg.AllowRealJID)
+	if !isMUC {
+		return
+	}
+	if err != nil {
+		e.log.Debug().Err(err).Msg("Ignoring invalid MUC presence")
+		return
+	}
+	key := decoded.Room.String()
+	e.mu.Lock()
+	state := e.rooms[key]
+	if state == nil {
+		e.mu.Unlock()
+		return
+	}
+	if decoded.Type == "error" {
+		waiter := e.joins[key]
+		delete(e.joins, key)
+		if !state.everJoined {
+			delete(e.rooms, key)
+		} else {
+			state.joined = false
+		}
+		e.mu.Unlock()
+		if waiter != nil {
+			waiter <- errors.New(decoded.Reason)
+		}
+		return
+	}
+	account := e.cfg.Account.Bare()
+	if decoded.Self {
+		if decoded.Type == "unavailable" {
+			if hasMUCStatusCode(decoded.Codes, 303) {
+				// XEP-0045 nick change: keep the room and its occupant list.
+				// The available presence with the new nick follows.
+				state.nick = decoded.Occupant.Nick
+				state.selfNick = decoded.Occupant.Nick
+				e.mu.Unlock()
+				return
+			}
+			state.joined = false
+			state.selfID, state.selfNick = "", ""
+			old := state.occupants
+			state.occupants = make(map[string]groups.Occupant)
+			e.mu.Unlock()
+			e.emitLeftOccupants(ctx, state.room, old)
+			return
+		}
+		self := decoded.Occupant
+		self.RealJID = &account
+		wasJoined := state.joined
+		old := state.occupants
+		if !wasJoined {
+			state.occupants = make(map[string]groups.Occupant)
+		} else {
+			delete(state.occupants, state.selfID)
+		}
+		state.nick, state.selfID, state.selfNick = self.Nick, self.ID, self.Nick
+		state.occupants[self.ID] = self
+		state.joined, state.everJoined = true, true
+		waiter := e.joins[key]
+		delete(e.joins, key)
+		e.mu.Unlock()
+		if !wasJoined {
+			// A confirmed first self-presence starts a fresh roster.
+			e.emitLeftOccupants(ctx, state.room, old)
+		}
+		if waiter != nil {
+			waiter <- nil
+		}
+		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
+		return
+	}
+	if !state.joined {
+		e.mu.Unlock()
+		return
+	}
+	leave := decoded.Type == "unavailable"
+	action := groups.PresenceJoin
+	if _, existed := state.occupants[decoded.Occupant.ID]; existed {
+		action = groups.PresenceUpdate
+	}
+	if leave {
+		action = groups.PresenceLeave
+		delete(state.occupants, decoded.Occupant.ID)
+	} else {
+		state.occupants[decoded.Occupant.ID] = decoded.Occupant
+	}
+	e.mu.Unlock()
+	if sink, ok := e.sink.(GroupSink); ok {
+		if err := sink.HandleGroupPresence(ctx, &groups.Presence{
+			Room: decoded.Room, Occupant: decoded.Occupant, Action: action,
+		}); err != nil {
+			e.log.Warn().Err(err).Msg("Failed to forward MUC occupant update")
+		}
+	}
+}
+
+// Occupants returns a copy of the current occupant list for a joined room.
+func (e *Engine) Occupants(room identity.JID) []groups.Occupant {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	if state == nil {
+		return nil
+	}
+	out := make([]groups.Occupant, 0, len(state.occupants))
+	for _, occ := range state.occupants {
+		out = append(out, occ)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Joined reports whether the bridge has a confirmed occupant in this room.
+func (e *Engine) Joined(room identity.JID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	return state != nil && state.joined
+}
+
+// LeaveMUC removes a room from the desired set and sends unavailable presence.
+func (e *Engine) LeaveMUC(ctx context.Context, room identity.JID) error {
+	e.mu.Lock()
+	state := e.rooms[room.Bare().String()]
+	delete(e.rooms, room.Bare().String())
+	e.mu.Unlock()
+	_ = e.store.DeleteMUC(ctx, e.cfg.Account, room.Bare())
+	if state == nil || state.nick == "" {
+		return nil
+	}
+	if conn := e.connection(); conn != nil {
+		return conn.Send(ctx, xmppwire.BuildMUCLeave(room.Bare().String(), state.nick))
+	}
+	return nil
+}
+
+func (e *Engine) handleMUCSubject(ctx context.Context, room identity.JID, subject string) {
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	if state == nil || !state.joined {
+		e.mu.Unlock()
+		return
+	}
+	changed := state.subject != subject
+	state.subject = subject
+	e.mu.Unlock()
+	if !changed {
+		return
+	}
+	if sink, ok := e.sink.(SubjectSink); ok {
+		if err := sink.HandleMUCSubject(ctx, room, subject); err != nil {
+			e.log.Warn().Err(err).Msg("Failed to forward MUC subject")
+		}
+	}
+}
+
+// Subject returns the last known room subject.
+func (e *Engine) Subject(room identity.JID) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if state := e.rooms[room.Bare().String()]; state != nil {
+		return state.subject
+	}
+	return ""
+}
+
+// disclosedRealJID resolves a group message sender from the occupant list
+// learned through MUC presence. Groupchat message stanzas usually contain only
+// the room nick; without this lookup the message ghost would differ from the
+// membership ghost in a non-anonymous room.
+func (e *Engine) disclosedRealJID(room identity.JID, occupantID, nick string) *identity.JID {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	if state == nil {
+		return nil
+	}
+	if occ, ok := state.occupants[occupantID]; ok && occ.RealJID != nil {
+		real := occ.RealJID.Bare()
+		return &real
+	}
+	if nick != "" {
+		for _, occ := range state.occupants {
+			if occ.Nick == nick && occ.RealJID != nil {
+				real := occ.RealJID.Bare()
+				return &real
+			}
+		}
+	}
+	return nil
+}
+
+// isSelfOccupant reports whether a group message came from the account's own
+// MUC nick, for example from the user's other XMPP client.
+func hasMUCStatusCode(codes []int, want int) bool {
+	for _, code := range codes {
+		if code == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) isSelfOccupant(room identity.JID, occupantID, nick string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	if state == nil {
+		return false
+	}
+	return (state.selfID != "" && occupantID == state.selfID) ||
+		(state.selfNick != "" && nick == state.selfNick)
+}

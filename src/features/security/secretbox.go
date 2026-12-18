@@ -1,0 +1,115 @@
+// Package security provides versioned authenticated encryption for credentials
+// that the bridge must recover in plaintext (XMPP passwords).
+package security
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+const (
+	KeySize       = 32
+	cipherVersion = "v1"
+)
+
+var (
+	ErrInvalidKey      = errors.New("invalid encryption key")
+	ErrMalformedSecret = errors.New("malformed encrypted secret")
+	ErrCannotDecrypt   = errors.New("cannot decrypt secret")
+)
+
+// Box encrypts secrets with AES-256-GCM. It is safe for concurrent use.
+type Box struct {
+	aead cipher.AEAD
+}
+
+// ParseKey decodes a 32-byte key encoded as standard or unpadded base64.
+func ParseKey(encoded string) (*Box, error) {
+	encoded = strings.TrimSpace(encoded)
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		data, err = base64.RawStdEncoding.DecodeString(encoded)
+	}
+	if err != nil || len(data) != KeySize {
+		return nil, fmt.Errorf("%w: expected %d bytes encoded as base64", ErrInvalidKey, KeySize)
+	}
+	block, err := aes.NewCipher(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidKey, err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidKey, err)
+	}
+	return &Box{aead: aead}, nil
+}
+
+// LoadKey reads a base64 key file. It refuses group/world-readable files.
+func LoadKey(path string) (*Box, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat encryption key: %w", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%w: key file %s must not be readable by group or others", ErrInvalidKey, path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read encryption key: %w", err)
+	}
+	return ParseKey(string(data))
+}
+
+// GenerateKey returns a new random key in the format accepted by ParseKey.
+func GenerateKey(random io.Reader) (string, error) {
+	if random == nil {
+		random = rand.Reader
+	}
+	key := make([]byte, KeySize)
+	if _, err := io.ReadFull(random, key); err != nil {
+		return "", fmt.Errorf("generate encryption key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(key), nil
+}
+
+// Seal encrypts plaintext and binds it to aad. The result is
+// "v1:" followed by base64(nonce || ciphertext-and-tag).
+func (b *Box) Seal(plaintext, aad []byte) (string, error) {
+	if b == nil || b.aead == nil {
+		return "", ErrInvalidKey
+	}
+	nonce := make([]byte, b.aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", fmt.Errorf("generate nonce: %w", err)
+	}
+	out := b.aead.Seal(nonce, nonce, plaintext, aad)
+	return cipherVersion + ":" + base64.RawStdEncoding.EncodeToString(out), nil
+}
+
+// Open authenticates and decrypts a value produced by Seal with the same aad.
+func (b *Box) Open(encoded string, aad []byte) ([]byte, error) {
+	if b == nil || b.aead == nil {
+		return nil, ErrInvalidKey
+	}
+	version, payload, ok := strings.Cut(encoded, ":")
+	if !ok || version != cipherVersion {
+		return nil, ErrMalformedSecret
+	}
+	data, err := base64.RawStdEncoding.DecodeString(payload)
+	if err != nil || len(data) < b.aead.NonceSize()+b.aead.Overhead() {
+		return nil, ErrMalformedSecret
+	}
+	nonce := data[:b.aead.NonceSize()]
+	plaintext, err := b.aead.Open(nil, nonce, data[b.aead.NonceSize():], aad)
+	if err != nil {
+		return nil, ErrCannotDecrypt
+	}
+	return plaintext, nil
+}

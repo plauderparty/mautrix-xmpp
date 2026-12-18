@@ -1,0 +1,225 @@
+package xmppwire
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+// BuildMessage converts a validated outbound event into a message stanza.
+// Chat routing is derived from the event; the caller supplies no raw XML.
+func BuildMessage(event *messaging.Event) (*Element, error) {
+	if event == nil {
+		return nil, errors.New("nil message")
+	}
+	if err := event.Validate(); err != nil {
+		return nil, err
+	}
+	if event.OriginID == "" {
+		return nil, errors.New("outbound event requires an origin ID")
+	}
+	msg := New(NSClient, "message")
+	msg.SetAttr("to", event.Chat.Peer.String())
+	msg.SetAttr("type", "chat")
+	if event.Chat.Kind == messaging.ChatGroup {
+		msg.SetAttr("type", "groupchat")
+	}
+	stanzaID := event.OriginID
+	if stanzaID == "" {
+		stanzaID = event.RemoteID
+	}
+	msg.SetAttr("id", stanzaID)
+	msg.Add(New(NSStanzaID, "origin-id").SetAttr("id", event.OriginID))
+
+	switch event.Kind {
+	case messaging.EventMessage:
+		if event.Body != "" {
+			msg.Add(WithText(NSClient, "body", event.Body))
+		}
+		if event.ReplyTo != "" {
+			reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
+			// In a direct chat the peer is the target author. In an anonymous
+			// MUC the target's real JID may be hidden, so omit the optional
+			// "to" attribute rather than putting the room JID there.
+			if event.Chat.Kind == messaging.ChatDirect {
+				reply.SetAttr("to", event.Chat.Peer.String())
+			}
+			msg.Add(reply)
+			msg.Add(New(NSFallback, "fallback").SetAttr("for", NSReply))
+		}
+		if len(event.Attachments) > 1 {
+			return nil, errors.New("OOB carries one attachment per XMPP message")
+		}
+		for _, att := range event.Attachments {
+			oob := New(NSOOB, "x").SetAttr("filename", att.Filename)
+			oob.Add(WithText(NSOOB, "url", att.URL))
+			msg.Add(oob)
+		}
+		if event.Markable {
+			msg.Add(New(NSMarkers, "markable"))
+		}
+		if event.ReceiptRequested {
+			msg.Add(New(NSReceipts, "request"))
+		}
+	case messaging.EventEdit:
+		if event.Body == "" {
+			return nil, errors.New("edit requires a body")
+		}
+		msg.Add(WithText(NSClient, "body", event.Body))
+		msg.Add(New(NSCorrection, "replace").SetAttr("id", event.Replaces))
+		msg.Add(New(NSFallback, "fallback").SetAttr("for", NSCorrection))
+	case messaging.EventRetraction:
+		msg.Add(New(NSRetract1, "retract").SetAttr("id", event.Retracts))
+		msg.Add(New(NSFallback, "fallback").SetAttr("for", NSRetract1))
+		// Fallback text for clients that do not understand retractions.
+		msg.Add(WithText(NSClient, "body", "This message was retracted."))
+	case messaging.EventReactions:
+		reactions := New(NSReactions, "reactions").SetAttr("id", event.ReactsTo)
+		for _, r := range event.Reactions {
+			reactions.Add(WithText(NSReactions, "reaction", r))
+		}
+		msg.Add(reactions)
+		msg.Add(New(NSFallback, "fallback").SetAttr("for", NSReactions))
+	case messaging.EventReceipt:
+		msg.Add(New(NSReceipts, "received").SetAttr("id", event.ReceiptFor))
+	case messaging.EventReadMarker:
+		msg.Add(New(NSMarkers, "displayed").SetAttr("id", event.ReceiptFor))
+	case messaging.EventTyping:
+		state := "active"
+		if event.Typing {
+			state = "composing"
+		}
+		msg.Add(New(NSChatStates, state))
+	case messaging.EventSubject:
+		msg.Add(WithText(NSClient, "subject", event.Body))
+	default:
+		return nil, fmt.Errorf("unsupported outbound event kind %q", event.Kind)
+	}
+	return msg, nil
+}
+
+// BuildMAMQueryPage supports both directions. before == nil means no RSM
+// before element. A pointer to an empty string requests the last page; a
+// pointer to an ID requests the page before that item. after is exclusive.
+func BuildMAMQueryPage(queryID, to, with string, before *string, after string, max int) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", queryID)
+	if to != "" {
+		iq.SetAttr("to", to)
+	}
+	query := New(NSMAM, "query").SetAttr("queryid", queryID)
+	if with != "" {
+		query.Add(WithText(NSMAM, "with", with))
+	}
+	if max > 0 || after != "" || before != nil {
+		set := New(NSMAMRSM, "set")
+		if max > 0 {
+			set.Add(WithText(NSMAMRSM, "max", fmt.Sprintf("%d", max)))
+		}
+		if before != nil {
+			set.Add(WithText(NSMAMRSM, "before", *before))
+		}
+		if after != "" {
+			set.Add(WithText(NSMAMRSM, "after", after))
+		}
+		query.Add(set)
+	}
+	iq.Add(query)
+	return iq
+}
+
+// BuildDiscoItems requests the items exposed by an XMPP entity.
+func BuildDiscoItems(to, id string) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	if to != "" {
+		iq.SetAttr("to", to)
+	}
+	iq.Add(New(NSDiscoItems, "query"))
+	return iq
+}
+
+// BuildDiscoInfo requests the features of an XMPP entity.
+func BuildDiscoInfo(to, id string) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	if to != "" {
+		iq.SetAttr("to", to)
+	}
+	iq.Add(New(NSDiscoInfo, "query"))
+	return iq
+}
+
+// BuildUploadSlot requests an XEP-0363 upload slot.
+func BuildUploadSlot(to, id, filename, contentType string, size int64) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id).SetAttr("to", to)
+	iq.Add(New(NSHTTPUpload, "request").
+		SetAttr("filename", filename).
+		SetAttr("size", fmt.Sprintf("%d", size)).
+		SetAttr("content-type", contentType))
+	return iq
+}
+
+// BuildCarbonsEnable requests carbons for all resources of the account.
+func BuildCarbonsEnable(id string) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	iq.Add(New(NSCarbons, "enable"))
+	return iq
+}
+
+// BuildMUCJoin sends the presence that joins a room under a nick.
+func BuildMUCJoin(room, nick string, historyMax int) *Element {
+	presence := New(NSClient, "presence")
+	presence.SetAttr("to", room+"/"+nick)
+	x := New(NSMUC, "x")
+	if historyMax >= 0 {
+		history := New(NSMUC, "history").SetAttr("maxchars", "0")
+		if historyMax == 0 {
+			history.SetAttr("maxstanzas", "0")
+		} else {
+			history.SetAttr("maxstanzas", fmt.Sprintf("%d", historyMax))
+		}
+		x.Add(history)
+	}
+	presence.Add(x)
+	return presence
+}
+
+// BuildMUCLeave sends unavailable presence to leave a room.
+func BuildMUCLeave(room, nick string) *Element {
+	presence := New(NSClient, "presence").SetAttr("to", room+"/"+nick).SetAttr("type", "unavailable")
+	return presence
+}
+
+// BuildPresence sends initial available presence. A non-empty status may be
+// supplied as the account's configured status message.
+func BuildPresence(status string) *Element {
+	presence := New(NSClient, "presence")
+	if strings.TrimSpace(status) != "" {
+		presence.Add(WithText(NSClient, "status", status))
+	}
+	return presence
+}
+
+// BuildReceipt acknowledges a received message. The target is the original
+// sender's full JID and raw stanza ID, not a bridge or archive ID.
+func BuildReceipt(to, rawStanzaID string) *Element {
+	msg := New(NSClient, "message").SetAttr("to", to).SetAttr("type", "chat")
+	msg.Add(New(NSReceipts, "received").SetAttr("id", rawStanzaID))
+	return msg
+}
+
+// BuildPingResult answers a server ping. IQ responses must preserve the ID and
+// reverse the sender/receiver attributes.
+func BuildIQResult(iq *Element) *Element {
+	out := New(NSClient, "iq").SetAttr("type", "result")
+	if id := iq.Attr("id"); id != "" {
+		out.SetAttr("id", id)
+	}
+	if from := iq.Attr("to"); from != "" {
+		out.SetAttr("to", from)
+	}
+	if to := iq.Attr("from"); to != "" {
+		out.SetAttr("from", to)
+	}
+	return out
+}

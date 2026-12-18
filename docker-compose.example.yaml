@@ -1,0 +1,11 @@
+# Example only. The Matrix homeserver and database are deployment-specific.
+services:
+  mautrix-xmpp:
+    build: .
+    restart: unless-stopped
+    user: "65532:65532"
+    command: ["-c", "/data/config.yaml", "-r", "/data/registration.yaml"]
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:29346:29346"

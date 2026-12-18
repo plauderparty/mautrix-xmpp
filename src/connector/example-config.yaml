@@ -1,0 +1,33 @@
+# XMPP connector configuration (nested under the network section).
+
+# Required. A base64-encoded 32-byte key, kept in a file with mode 0600.
+# The key encrypts XMPP passwords at rest and must be backed up separately.
+encryption_key_file: ./xmpp-encryption.key
+
+# Accept plain HTTP attachment URLs. Leave false unless every participant uses
+# a trusted private server; HTTPS URLs still need explicit user action to open.
+allow_http_attachments: false
+
+# Use the real JID a MUC discloses as the Matrix ghost identity. If false, all
+# occupants use room-scoped nick identities even in non-anonymous rooms.
+allow_real_jid: true
+
+# Create Matrix rooms for direct messages from XMPP users who are not already
+# bridged. Disabled by default because XMPP direct messages can be unsolicited.
+open_dms: false
+
+# Send XEP-0184 delivery receipts automatically for incoming direct messages
+# that request one.
+auto_receipts: true
+
+# How long a Matrix send waits for the XMPP write before becoming pending.
+# The durable outbox still delivers it after this timeout.
+send_timeout: 3s
+
+# Number of MAM messages to request per history page. Zero disables automatic
+# backfill. MAM must be supported by the account or room server.
+backfill_count: 50
+
+# Optional XEP-0363 upload component JID. Leave empty to discover it with
+# service discovery on the account's server domain.
+upload_service: ""

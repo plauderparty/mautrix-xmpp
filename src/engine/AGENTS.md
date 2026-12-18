@@ -1,0 +1,18 @@
+# Account engine — instructions for contributors and AI agents
+
+Scope: per-account connection lifecycle, outbound worker, inbound delivery, receipts and archive queries.
+
+Invariants:
+
+- One engine owns one login. Run reconnects until cancelled; it must not return on a transient network error.
+- Outbound work is claimed from the store and sent with the same origin ID on every retry. Never call the sink before a persistence step accepts the event.
+- The outbound worker claims one job at a time to preserve portal order. Do not batch sends across a failed job.
+- Inbound delivery is two-phase: Claim identifiers, call Sink, Commit only after Sink returns nil, Release on failure. Never Commit before the Matrix side accepted the event.
+- The sink must durably enqueue. A sink error releases the claim so a later MAM copy or live duplicate can retry.
+- Bridge-origin echo markers are written at enqueue time, before sending, because MUC servers reflect groupchat messages.
+- A stanza that fails to decode is logged and skipped without dropping the connection.
+- MUC self-presence with status 110 confirms a join; only a transition from unjoined clears the old roster. Status 303 is a nick change and must preserve other occupants. Messages from the account's own nick must be marked as from self so Matrix does not create a ghost duplicate.
+- Group message ghosts are enriched from the occupant roster when a real JID was disclosed. Keep presence and message identity consistent in non-anonymous rooms.
+- Ping IQ gets are answered by the transport from inside Mellium's handler, not by this engine.
+- Never mark an outbox job sent merely because it was written to the socket. `JobSent` means the transport accepted the write; delivery receipts are separate.
+- Add tests with fake connections and a shared store for restart, retry, duplicate, echo and MAM ordering scenarios.

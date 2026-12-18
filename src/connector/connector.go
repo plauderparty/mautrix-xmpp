@@ -1,0 +1,100 @@
+// Package connector implements XMPP as a mautrix bridgev2 network connector.
+// Matrix history, portals, users and appservice handling remain owned by
+// bridgev2; this package supplies XMPP identity, login, conversion and runtime.
+package connector
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	up "go.mau.fi/util/configupgrade"
+	"maunium.net/go/mautrix/bridgev2"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/store"
+)
+
+type Connector struct {
+	br      *bridgev2.Bridge
+	Config  Config
+	Store   *store.SQLStore
+	box     *security.Box
+	fetcher *media.Fetcher
+}
+
+var (
+	_ bridgev2.NetworkConnector        = (*Connector)(nil)
+	_ bridgev2.ConfigValidatingNetwork = (*Connector)(nil)
+)
+
+func (c *Connector) Init(bridge *bridgev2.Bridge) {
+	c.br = bridge
+	c.Store = store.New(bridge.DB.Database, bridge.Log)
+	// Every login receives its own private Matrix space. This is the "space per
+	// XMPP account" behavior and also gives users a place to find new rooms.
+	bridge.Config.PersonalFilteringSpaces = true
+}
+
+func (c *Connector) Start(ctx context.Context) error {
+	box, err := security.LoadKey(c.Config.EncryptionKeyFile)
+	if err != nil {
+		return fmt.Errorf("load XMPP credential encryption key: %w", err)
+	}
+	c.box = box
+	c.fetcher = media.NewFetcher(media.FetchPolicy{
+		AllowHTTP: c.Config.AllowHTTPAttachments,
+		MaxBytes:  media.DefaultMaxFileSize,
+		Timeout:   30 * time.Second,
+	})
+	if err := c.Store.Upgrade(ctx); err != nil {
+		return fmt.Errorf("upgrade XMPP connector schema: %w", err)
+	}
+	return nil
+}
+
+func (c *Connector) GetName() bridgev2.BridgeName {
+	return bridgev2.BridgeName{
+		DisplayName:          "XMPP",
+		NetworkURL:           "https://xmpp.org",
+		NetworkID:            "xmpp",
+		BeeperBridgeType:     "github.com/mautrix-xmpp/mautrix-xmpp",
+		DefaultPort:          29346,
+		DefaultCommandPrefix: "!xmpp",
+	}
+}
+
+func (c *Connector) GetConfig() (example string, data any, upgrader up.Upgrader) {
+	return ExampleConfig, &c.Config, up.SimpleUpgrader(upgradeConfig)
+}
+
+func upgradeConfig(helper up.Helper) {
+	helper.Copy(up.Str, "encryption_key_file")
+	helper.Copy(up.Bool, "allow_http_attachments")
+	helper.Copy(up.Bool, "allow_real_jid")
+	helper.Copy(up.Bool, "open_dms")
+	helper.Copy(up.Bool, "auto_receipts")
+	helper.Copy(up.Str, "send_timeout")
+	helper.Copy(up.Int, "backfill_count")
+}
+
+func (c *Connector) ValidateConfig() error {
+	return c.Config.Validate()
+}
+
+func (c *Connector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+	return &bridgev2.NetworkGeneralCapabilities{
+		TypingRepeatInterval: 5 * time.Second,
+		Provisioning: bridgev2.ProvisioningCapabilities{
+			ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
+				CreateDM:       true,
+				LookupUsername: true,
+			},
+		},
+	}
+}
+
+func (c *Connector) GetBridgeInfoVersion() (info, capabilities int) {
+	return 1, 1
+}

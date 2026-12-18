@@ -1,0 +1,126 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+var _ engine.GroupSink = (*XMPPClient)(nil)
+
+func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
+	name := room.Local
+	var topic *string
+	if c.Engine != nil {
+		if subject := c.Engine.Subject(room); subject != "" {
+			name = subject
+			topic = &subject
+		}
+	}
+	info := &bridgev2.ChatInfo{
+		Name: &name, Topic: topic,
+		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
+	}
+	if c.Engine == nil {
+		return info
+	}
+	for _, occ := range c.Engine.Occupants(room) {
+		ghostID := occ.GhostID(room, c.Main.Config.AllowRealJID)
+		if ghostID == identity.UserID(c.Account) {
+			continue
+		}
+		level := groups.PowerLevel(occ.Affiliation, occ.Role)
+		info.Members.MemberMap.Set(bridgev2.ChatMember{
+			EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
+			Membership:  event.MembershipJoin,
+			PowerLevel:  &level,
+		})
+	}
+	return info
+}
+
+// resolveMUC joins an existing room identified by "muc:room@service" and
+// returns a portal description. Joining before returning ensures subsequent
+// messages already have a live occupant context.
+func (c *XMPPClient) resolveMUC(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	raw := strings.TrimSpace(identifier)
+	if len(raw) < len("muc:") || !strings.EqualFold(raw[:len("muc:")], "muc:") {
+		return nil, errors.New("MUC identifier must use the muc: prefix")
+	}
+	room, err := identity.ParseJID(raw[len("muc:"):])
+	if err != nil || room.Local == "" || !room.IsBare() {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Enter a room address such as muc:room@conference.example.org"))
+	}
+	if c.Engine == nil || !c.loggedIn.Load() {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	joinCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := c.Engine.JoinMUC(joinCtx, room, c.MUCNick); err != nil {
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Could not join the XMPP room")
+	}
+	chat := messaging.GroupChat(room)
+	roomName := room.String()
+	resp := &bridgev2.ResolveIdentifierResponse{UserInfo: &bridgev2.UserInfo{Name: &roomName}}
+	if createChat {
+		resp.Chat = &bridgev2.CreateChatResponse{
+			PortalKey: portalKey(c.UserLogin.ID, chat), PortalInfo: c.groupChatInfo(room),
+		}
+	}
+	return resp, nil
+}
+
+// HandleGroupPresence turns one occupant change into a Matrix membership and
+// power-level update. It can create the portal when presence wins a race with
+// the room-create response.
+func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.Presence) error {
+	if presence == nil || presence.Room.IsZero() || presence.Occupant.ID == "" {
+		return nil
+	}
+	ghostID := presence.Occupant.GhostID(presence.Room, c.Main.Config.AllowRealJID)
+	if ghostID == identity.UserID(c.Account) || ghostID == "" {
+		return nil
+	}
+	chat := messaging.GroupChat(presence.Room)
+	key := portalKey(c.UserLogin.ID, chat)
+	membership := event.MembershipJoin
+	if presence.Action == groups.PresenceLeave {
+		membership = event.MembershipLeave
+	}
+	level := groups.PowerLevel(presence.Occupant.Affiliation, presence.Occupant.Role)
+	change := &bridgev2.ChatInfoChange{
+		MemberChanges: &bridgev2.ChatMemberList{
+			MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
+				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
+				Membership:  membership,
+				PowerLevel:  &level,
+			}),
+		},
+	}
+	evt := &simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key, CreatePortal: true,
+			Timestamp: time.Now().UTC(),
+			Sender:    bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
+			LogContext: func(lc zerolog.Context) zerolog.Context {
+				return lc.Str("xmpp_group_action", string(presence.Action)).Str("xmpp_occupant", presence.Occupant.ID)
+			},
+		},
+		ChatInfoChange: change,
+	}
+	c.Main.br.QueueRemoteEvent(c.UserLogin, evt)
+	return nil
+}

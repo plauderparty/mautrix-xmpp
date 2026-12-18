@@ -9,3 +9,9 @@ Invariants:
 - OMEMO does not provide end-to-end encryption through the bridge. Do not describe it as such.
 - Adding a native feature requires a per-room capability test, a matrix conversion test and an update to this directory's README.
 - Unknown features are unsupported, never native.
+
+- Formatting uses the protocol-neutral AST in `src/features/formatting`; never pass input HTML or XML through. Receiving clients re-sanitize generated markup.
+- Capability evidence is scoped per entity and expires. Unknown is never supported, and an advertisement never grants permission or changes privacy policy.
+- Private-message portals are scoped to a room occupancy and must not use a disclosed real JID. Sending follows the live roster and fails when the occupant is gone.
+- Invitation passwords are encrypted before entering the inbound spool and cleared after acceptance or decline. An invitation never joins a room before explicit acceptance.
+- A resumable stream identifier is a credential: encrypt at rest, never log it, and delete it on logout or server refusal. Resumption must not replay presence or user-visible unacknowledged sends.

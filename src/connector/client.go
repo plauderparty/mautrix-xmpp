@@ -78,12 +78,14 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 	dialer := &xmppclient.Dialer{
 		Creds: xmppclient.Credentials{Account: account, Password: string(plain)},
 		Log:   login.Log,
+		Store: &encryptedSessionStore{main: c},
 	}
 	for i := range plain {
 		plain[i] = 0
 	}
 	cfg := engine.Config{
 		Account:         account,
+		InviteBox:       c.box,
 		AllowRealJID:    c.Config.AllowRealJID,
 		AllowHTTP:       c.Config.AllowHTTPAttachments,
 		AutoReceipts:    c.Config.AutoReceipts,
@@ -158,8 +160,11 @@ func (c *XMPPClient) Disconnect() {
 
 func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
 
-func (c *XMPPClient) LogoutRemote(_ context.Context) {
+func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 	c.Disconnect()
+	if c.Main != nil && c.Main.Store != nil {
+		_ = c.Main.Store.DeleteStreamSession(ctx, c.Account.Bare().String())
+	}
 	c.loggedIn.Store(false)
 }
 
@@ -222,6 +227,12 @@ func (c *XMPPClient) GetCapabilities(_ context.Context, portal *bridgev2.Portal)
 		LocationMessage: event.CapLevelRejected,
 		Poll:            event.CapLevelRejected,
 		Thread:          event.CapLevelRejected,
+		Formatting: event.FormattingFeatureMap{
+			event.FmtBold: event.CapLevelFullySupported, event.FmtItalic: event.CapLevelFullySupported,
+			event.FmtUnderline: event.CapLevelFullySupported, event.FmtStrikethrough: event.CapLevelFullySupported,
+			event.FmtInlineCode: event.CapLevelFullySupported, event.FmtCodeBlock: event.CapLevelFullySupported,
+			event.FmtBlockquote: event.CapLevelFullySupported, event.FmtInlineLink: event.CapLevelFullySupported,
+		},
 	}
 }
 
@@ -237,6 +248,15 @@ func (c *XMPPClient) GetChatInfo(_ context.Context, portal *bridgev2.Portal) (*b
 	info := &bridgev2.ChatInfo{
 		Name:    &name,
 		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
+	}
+	if chat.Kind == messaging.ChatPM {
+		dm := databaseRoomTypeDM()
+		info.Type = &dm
+		info.Members.MemberMap.Set(bridgev2.ChatMember{
+			EventSender: bridgev2.EventSender{Sender: networkid.UserID(mucPMGhostID(chat))},
+			Membership:  join,
+		})
+		return info, nil
 	}
 	if chat.Kind == messaging.ChatDirect {
 		dm := databaseRoomTypeDM()
@@ -273,6 +293,13 @@ func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bri
 			return nil, errors.New("invalid MUC occupant ghost ID")
 		}
 		name, _ = url.PathUnescape(occ)
+	case strings.HasPrefix(raw, "mucpm:"):
+		rest := strings.TrimPrefix(raw, "mucpm:")
+		_, occ, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, errors.New("invalid MUC private-message ghost ID")
+		}
+		name, _ = url.PathUnescape(occ)
 	default:
 		return nil, errors.New("unknown XMPP ghost namespace")
 	}
@@ -285,6 +312,9 @@ func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bri
 // ResolveIdentifier starts a direct chat with a JID entered by the user. MUC
 // identifiers use the "muc:" prefix and are handled by the group subsystem.
 func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	if strings.HasPrefix(strings.ToLower(identifier), "muc-new:") {
+		return c.resolveNewMUC(ctx, identifier, createChat)
+	}
 	if strings.HasPrefix(strings.ToLower(identifier), "muc:") {
 		return c.resolveMUC(ctx, identifier, createChat)
 	}

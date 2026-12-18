@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,30 +51,27 @@ type Dialer struct {
 	PingInterval time.Duration
 	PingTimeout  time.Duration
 	AckTimeout   time.Duration
+	// Store enables XEP-0198 stream resumption. Without it, acknowledgements
+	// still work but fresh sessions are always established.
+	Store xmppconn.ResumptionStore
 }
 
 var _ xmppconn.Dialer = (*Dialer)(nil)
 
-func smDiscoveryFeature() xmpp.StreamFeature {
-	return xmpp.StreamFeature{
-		Name:       xml.Name{Space: xmppwire.NSStreamManagement, Local: "sm"},
-		Necessary:  xmpp.Authn,
-		Prohibited: xmpp.Ready,
-		Parse: func(_ context.Context, d *xml.Decoder, _ *xml.StartElement) (bool, interface{}, error) {
-			for {
-				token, err := d.Token()
-				if err != nil {
-					return false, nil, err
-				}
-				if end, ok := token.(xml.EndElement); ok && end.Name.Space == xmppwire.NSStreamManagement {
-					return false, nil, nil
-				}
-			}
-		},
+func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Connection, error) {
+	conn, err := d.dial(ctx, account, true)
+	if err != nil && errors.Is(err, errStreamResumeRejected) && d.Store != nil {
+		// The old stream is gone. Discard its identifier and authenticate a new
+		// session on a new connection; never try SASL on the refused stream.
+		if delErr := d.Store.DeleteResumableSession(ctx, account.Bare()); delErr != nil {
+			d.Log.Warn().Err(delErr).Msg("Failed to remove rejected resumable stream state")
+		}
+		return d.dial(ctx, account, false)
 	}
+	return conn, err
 }
 
-func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Connection, error) {
+func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume bool) (xmppconn.Connection, error) {
 	if !account.Bare().EqualBare(d.Creds.Account) {
 		return nil, fmt.Errorf("dialer credential account does not match requested account")
 	}
@@ -103,16 +101,40 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Conne
 	// StartTLS is negotiated before SASL. Mellium marks the SASL feature as
 	// necessary only after a secure stream, so PLAIN is never reachable in
 	// cleartext even if a server omits StartTLS.
-	session, err := xmpp.DialClientSession(ctx, accountJID,
-		xmpp.StartTLS(tlsConfig),
-		xmpp.SASL("", d.Creds.Password,
-			sasl.ScramSha256Plus, sasl.ScramSha256,
-			sasl.ScramSha1Plus, sasl.ScramSha1,
-			sasl.Plain,
-		),
-		xmpp.BindResource(),
-		smDiscoveryFeature(),
-	)
+	var saved *xmppconn.ResumableSession
+	if d.Store != nil && allowResume {
+		var err error
+		saved, err = d.Store.LoadResumableSession(ctx, d.Creds.Account.Bare())
+		if err != nil {
+			d.Log.Warn().Err(err).Msg("Failed to load resumable XMPP stream state")
+		} else if saved != nil && !saved.ExpiresAt.IsZero() && !time.Now().Before(saved.ExpiresAt) {
+			saved = nil
+			_ = d.Store.DeleteResumableSession(ctx, d.Creds.Account.Bare())
+		} else if saved != nil && (saved.Account != d.Creds.Account.Bare().String() || saved.StreamID == "") {
+			saved = nil
+			_ = d.Store.DeleteResumableSession(ctx, d.Creds.Account.Bare())
+		}
+	}
+	outcome := &resumeOutcome{}
+	features := []xmpp.StreamFeature{xmpp.StartTLS(tlsConfig)}
+	if saved != nil {
+		// A resumable connection has exactly one path after TLS: resume the
+		// old stream. Refusal aborts this connection and Dial retries fresh.
+		features = append(features, resumptionFeature(saved, outcome))
+	} else {
+		features = append(features,
+			xmpp.SASL("", d.Creds.Password,
+				sasl.ScramSha256Plus, sasl.ScramSha256,
+				sasl.ScramSha1Plus, sasl.ScramSha1,
+				sasl.Plain,
+			),
+			xmpp.BindResource(),
+		)
+	}
+	negotiate := xmpp.NewNegotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
+		return xmpp.StreamConfig{Features: features}
+	})
+	session, err := xmpp.DialSession(ctx, accountJID.Domain(), accountJID, 0, negotiate)
 	if err != nil {
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
@@ -132,9 +154,16 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Conne
 	if ackTimeout <= 0 {
 		ackTimeout = defaultAckTimeout
 	}
+	resumed := outcome.resumed
+	if saved != nil && !resumed {
+		_ = session.Close()
+		return nil, fmt.Errorf("%w: server did not offer the advertised resume feature", errStreamResumeRejected)
+	}
 	c := &connection{
 		session:      session,
 		log:          d.Log,
+		resumeStore:  d.Store,
+		account:      d.Creds.Account.Bare(),
 		eventNotify:  make(chan struct{}, 1),
 		fatal:        make(chan error, 1),
 		serveEnded:   make(chan struct{}),
@@ -152,20 +181,28 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Conne
 	// Serve owns reading the stream. Start it before enabling optional
 	// features so their responses are handled by the same state machine.
 	go c.serve()
-	if err := c.enableStreamManagement(ctx); err != nil {
-		c.closeTransport()
-		return nil, err
-	}
-	if err := c.Send(ctx, xmppwire.BuildPresence("")); err != nil {
-		c.closeTransport()
-		return nil, fmt.Errorf("send initial presence: %w", err)
-	}
-	// XEP-0280 requires initial presence before carbons are enabled. Failure
-	// to enable carbons is not fatal: MAM catch-up still supplies messages.
-	if err := c.requestControl(ctx, "enable-carbons", xmppwire.BuildCarbonsEnable("enable-carbons")); err != nil {
-		c.log.Debug().Err(err).Msg("Message carbons were not enabled")
+	if resumed {
+		c.configureResumedSession(saved, outcome)
+		if err := c.saveResumeState(saved.Inbound); err != nil {
+			c.log.Warn().Err(err).Msg("Failed to persist resumed XMPP stream state")
+		}
+		c.log.Info().Bool("stream_resumption", true).Msg("Resumed XMPP stream")
 	} else {
-		c.log.Debug().Bool("carbons", true).Msg("Message carbons enabled")
+		if err := c.enableStreamManagement(ctx); err != nil {
+			c.closeTransport()
+			return nil, err
+		}
+		if err := c.Send(ctx, xmppwire.BuildPresence("")); err != nil {
+			c.closeTransport()
+			return nil, fmt.Errorf("send initial presence: %w", err)
+		}
+		// XEP-0280 requires initial presence before carbons are enabled. Failure
+		// to enable carbons is not fatal: MAM catch-up still supplies messages.
+		if err := c.requestControl(ctx, "enable-carbons", xmppwire.BuildCarbonsEnable("enable-carbons")); err != nil {
+			c.log.Debug().Err(err).Msg("Message carbons were not enabled")
+		} else {
+			c.log.Debug().Bool("carbons", true).Msg("Message carbons enabled")
+		}
 	}
 	go c.livenessLoop()
 	return c, nil
@@ -185,8 +222,14 @@ func isPermanentAuthError(err error) bool {
 }
 
 type connection struct {
-	session *xmpp.Session
-	log     zerolog.Logger
+	session     *xmpp.Session
+	log         zerolog.Logger
+	resumeStore xmppconn.ResumptionStore
+	account     identity.JID
+	resumeMu    sync.Mutex
+	resume      *xmppconn.ResumableSession
+	resumed     bool
+	ackMu       sync.Mutex
 
 	eventMu     sync.Mutex
 	eventQueue  []*xmppwire.Element
@@ -213,6 +256,9 @@ type connection struct {
 	smWaiters    map[uint64]chan struct{}
 	smEnabledCh  chan error
 	smEnabledOne sync.Once
+	smResumeID   string
+	smResume     bool
+	smLifetime   time.Duration
 
 	inboundMu    sync.Mutex
 	inboundSeq   uint64
@@ -336,22 +382,83 @@ func (c *connection) enqueueEvent(stanza *xmppwire.Element) {
 }
 
 func (c *connection) Acknowledge(stanza *xmppwire.Element) error {
+	c.ackMu.Lock()
+	defer c.ackMu.Unlock()
 	c.inboundMu.Lock()
 	seq, ok := c.inboundSeqs[stanza]
-	if ok {
-		delete(c.inboundSeqs, stanza)
-		c.inboundDone[seq] = true
-		for c.inboundDone[c.inboundAcked+1] {
-			c.inboundAcked++
-			delete(c.inboundDone, c.inboundAcked)
+	if !ok {
+		c.inboundMu.Unlock()
+		return nil
+	}
+	delete(c.inboundSeqs, stanza)
+	c.inboundDone[seq] = true
+	newH := c.inboundAcked
+	for c.inboundDone[newH+1] {
+		newH++
+	}
+	c.inboundMu.Unlock()
+	if newH > c.inboundAcked && c.resume != nil {
+		// Persist the handled count before telling the server. If this fails
+		// the stanza remains marked done locally, so a later ack retries the
+		// save and the server may replay without losing the message.
+		if err := c.saveResumeState(newH); err != nil {
+			return fmt.Errorf("persist stream acknowledgement: %w", err)
+		}
+	}
+	c.inboundMu.Lock()
+	if newH > c.inboundAcked {
+		c.inboundAcked = newH
+		for s := range c.inboundDone {
+			if s <= newH {
+				delete(c.inboundDone, s)
+			}
 		}
 	}
 	ack := c.inboundAcked
 	c.inboundMu.Unlock()
-	if !ok {
+	return c.sendAcknowledgement(ack)
+}
+
+func (c *connection) Resumed() bool { return c.resumed }
+
+func (c *connection) configureResumedSession(saved *xmppconn.ResumableSession, outcome *resumeOutcome) {
+	c.resumed = true
+	id := saved.StreamID
+	if outcome.streamID != "" {
+		id = outcome.streamID
+	}
+	rec := *saved
+	rec.StreamID = id
+	c.resumeMu.Lock()
+	c.resume = &rec
+	c.resumeMu.Unlock()
+	c.smMu.Lock()
+	c.smEnabled = true
+	c.smSent = outcome.serverH
+	c.smAcked = outcome.serverH
+	c.smMu.Unlock()
+	c.inboundMu.Lock()
+	c.inboundAcked = saved.Inbound
+	c.inboundSeq = saved.Inbound
+	c.inboundMu.Unlock()
+}
+
+func (c *connection) saveResumeState(inbound uint64) error {
+	if c.resumeStore == nil {
 		return nil
 	}
-	return c.sendAcknowledgement(ack)
+	c.resumeMu.Lock()
+	if c.resume == nil {
+		c.resumeMu.Unlock()
+		return nil
+	}
+	rec := *c.resume
+	rec.Inbound = inbound
+	c.resume = &rec
+	c.resumeMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return c.resumeStore.SaveResumableSession(ctx, c.account, rec)
 }
 
 func (c *connection) sendAcknowledgement(h uint64) error {
@@ -380,10 +487,12 @@ func (c *connection) enableStreamManagement(ctx context.Context) error {
 		c.log.Debug().Msg("XMPP server does not advertise stream management")
 		return nil
 	}
+	enable := xmppwire.New(xmppwire.NSStreamManagement, "enable")
+	if c.resumeStore != nil {
+		enable.SetAttr("resume", "true")
+	}
 	c.writeMu.Lock()
-	// resume is deliberately not advertised: this implementation can track
-	// acknowledgements, but it does not yet resume a stream in a new process.
-	err := c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "enable")))
+	err := c.session.Send(ctx, xmppwire.NewTokenReader(enable))
 	c.writeMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("request XMPP stream management: %w", err)
@@ -398,7 +507,28 @@ func (c *connection) enableStreamManagement(ctx context.Context) error {
 			c.log.Debug().Err(err).Msg("XMPP stream management was not enabled")
 			return nil
 		}
-		c.log.Debug().Bool("stream_management", true).Msg("XMPP stream management enabled")
+		c.smMu.Lock()
+		id, canResume, lifetime := c.smResumeID, c.smResume, c.smLifetime
+		c.smMu.Unlock()
+		if canResume && id != "" && c.resumeStore != nil {
+			rec := &xmppconn.ResumableSession{
+				StreamID: id, Account: c.account.Bare().String(), Server: c.session.LocalAddr().Domain().String(),
+				Resource: c.session.LocalAddr().Resourcepart(), ExpiresAt: time.Now().UTC().Add(lifetime), Lifetime: lifetime,
+			}
+			c.resumeMu.Lock()
+			c.resume = rec
+			c.resumeMu.Unlock()
+			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := c.resumeStore.SaveResumableSession(saveCtx, c.account, *rec)
+			cancel()
+			if err != nil {
+				c.log.Warn().Err(err).Msg("Failed to persist resumable XMPP stream state")
+				c.resumeMu.Lock()
+				c.resume = nil
+				c.resumeMu.Unlock()
+			}
+		}
+		c.log.Debug().Bool("stream_management", true).Bool("resumable", canResume).Msg("XMPP stream management enabled")
 		return nil
 	case <-timer.C:
 		// No response means it is unknown whether counters started. Continuing
@@ -581,7 +711,32 @@ func (c *connection) markInboundHandled(seq uint64) {
 
 func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
 	switch start.Name.Local {
-	case "enabled", "resumed":
+	case "enabled":
+		var id string
+		lifetime := time.Duration(0)
+		canResume := false
+		for _, attr := range start.Attr {
+			switch attr.Name.Local {
+			case "id":
+				id = attr.Value
+			case "resume":
+				canResume = attr.Value == "true" || attr.Value == "1"
+			case "max":
+				if seconds, err := strconv.ParseUint(attr.Value, 10, 32); err == nil {
+					lifetime = time.Duration(seconds) * time.Second
+				}
+			}
+		}
+		c.smMu.Lock()
+		c.smEnabled = true
+		c.smResumeID, c.smResume, c.smLifetime = id, canResume, lifetime
+		if canResume && lifetime <= 0 {
+			c.smLifetime = 5 * time.Minute
+		}
+		c.smMu.Unlock()
+		c.smEnabledOne.Do(func() { c.smEnabledCh <- nil })
+		return c.skipElement(reader, start)
+	case "resumed":
 		c.smMu.Lock()
 		c.smEnabled = true
 		c.smMu.Unlock()

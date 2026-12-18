@@ -10,6 +10,8 @@ import (
 	"mellium.im/sasl"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
 func TestDialerRejectsUnsafeOrMismatchedConfigBeforeNetwork(t *testing.T) {
@@ -67,5 +69,45 @@ func TestOutboundAcknowledgementIsCumulativeAndMonotonic(t *testing.T) {
 	case <-w3:
 	default:
 		t.Fatal("sequence 3 was not acknowledged")
+	}
+}
+
+type memoryResumeStore struct {
+	session *xmppconn.ResumableSession
+	saves   int
+}
+
+func (m *memoryResumeStore) LoadResumableSession(context.Context, identity.JID) (*xmppconn.ResumableSession, error) {
+	return m.session, nil
+}
+func (m *memoryResumeStore) SaveResumableSession(_ context.Context, _ identity.JID, s xmppconn.ResumableSession) error {
+	m.session = &s
+	m.saves++
+	return nil
+}
+func (m *memoryResumeStore) DeleteResumableSession(context.Context, identity.JID) error {
+	m.session = nil
+	return nil
+}
+
+func TestAcknowledgementPersistsHandledCount(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	store := &memoryResumeStore{session: &xmppconn.ResumableSession{StreamID: "id", Account: account.String(), Inbound: 0}}
+	c := &connection{
+		account: account, resumeStore: store, resume: store.session,
+		smWaiters: make(map[uint64]chan struct{}), inboundSeqs: make(map[*xmppwire.Element]uint64),
+		inboundDone: make(map[uint64]bool), inboundAcked: 0,
+	}
+	el := xmppwire.New(xmppwire.NSClient, "message")
+	c.inboundSeq = 1
+	c.inboundSeqs[el] = 1
+	if err := c.Acknowledge(el); err != nil {
+		t.Fatal(err)
+	}
+	if store.session == nil || store.session.Inbound != 1 {
+		t.Fatalf("persisted session = %#v", store.session)
+	}
+	if c.inboundAcked != 1 {
+		t.Fatalf("in-memory handled count = %d", c.inboundAcked)
 	}
 }

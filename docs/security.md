@@ -16,6 +16,8 @@ XMPP passwords are stored encrypted at rest with AES-256-GCM using a key supplie
 
 The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS.
 
+XEP-0198 resumption identifiers can continue an authenticated stream without SASL, so they are encrypted with the same key and bound to the account. They are never logged and are removed on logout or server refusal. Invitation passwords are encrypted before entering the inbound spool, bound to the account and room, and cleared after acceptance or decline.
+
 ## Sender identity
 
 - Sender identity for a direct message comes from the authenticated `from` bare JID, never from message text or a requested nickname.

@@ -49,6 +49,7 @@ var (
 	_ bridgev2.IdentifierResolvingNetworkAPI = (*XMPPClient)(nil)
 	_ bridgev2.DeleteChatHandlingNetworkAPI  = (*XMPPClient)(nil)
 	_ engine.StateSink                       = (*XMPPClient)(nil)
+	_ engine.OMEMOSink                       = (*XMPPClient)(nil)
 )
 
 func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) error {
@@ -88,6 +89,7 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 	cfg := engine.Config{
 		Account:         account,
 		InviteBox:       c.box,
+		OMEMOBox:        c.omemoBox,
 		AllowRealJID:    c.Config.AllowRealJID,
 		AllowHTTP:       c.Config.AllowHTTPAttachments,
 		AutoReceipts:    c.Config.AutoReceipts,
@@ -129,6 +131,20 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 	c.results = results
 	go func() {
 		defer close(done)
+		flushCtx, stopFlush := context.WithCancel(runCtx)
+		defer stopFlush()
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-flushCtx.Done():
+					return
+				case <-ticker.C:
+					c.Engine.FlushOMEMONotice(flushCtx)
+				}
+			}
+		}()
 		resultDone := make(chan struct{})
 		go func() {
 			c.resultLoop(results)
@@ -163,6 +179,11 @@ func (c *XMPPClient) Disconnect() {
 func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
 
 func (c *XMPPClient) LogoutRemote(ctx context.Context) {
+	if c.Engine != nil && c.loggedIn.Load() {
+		unpubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		c.Engine.UnpublishOMEMO(unpubCtx)
+		cancel()
+	}
 	c.Disconnect()
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()

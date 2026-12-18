@@ -21,7 +21,7 @@ One XMPP message can arrive directly, as a carbon and from MAM. All copies carry
 | XEP-0085 chat states | typing | composing/advertising active only |
 | XEP-0461 reply | Matrix reply | target resolved through the reference table |
 
-Unsupported content creates a visible placeholder. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
+Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
 
 ## Tests
 

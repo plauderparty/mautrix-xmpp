@@ -15,3 +15,4 @@ Invariants:
 - A capability may be advertised as fully supported only when both inbound conversion and the corresponding Matrix handler exist. Inbound parsing alone is not sufficient.
 - HTML/formatting input is reduced to text until a restricted formatter is implemented. Never inject Matrix HTML into XMPP XML.
 - Use `AttemptCount`-style migration-safe tests for ID mapping, sender identity (including own messages), DM policy and pending-send behavior. Integration tests must run against bridgev2, not only pure helpers.
+- OMEMO commands only operate on accounts owned by the invoking Matrix user. Account JIDs, device fingerprints and trust state must be delivered in the bot DM, never in a bridged portal room. Automatic-disable notices are one per generation, contain no key material or ciphertext, and use a deterministic Matrix transaction ID.

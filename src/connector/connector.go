@@ -15,6 +15,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/store"
+	"maunium.net/go/mautrix/bridgev2/commands"
 )
 
 type Connector struct {
@@ -22,6 +23,7 @@ type Connector struct {
 	Config      Config
 	Store       *store.SQLStore
 	box         *security.Box
+	omemoBox    *security.Box
 	fetcher     *media.Fetcher
 	networkIcon networkIconCache
 
@@ -39,6 +41,17 @@ var (
 func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
+	if proc, ok := bridge.Commands.(*commands.Processor); ok {
+		proc.AddHandler(&commands.FullHandler{
+			Name: "omemo",
+			Func: c.commandOMEMO,
+			Help: commands.HelpMeta{
+				Section:     commands.HelpSectionGeneral,
+				Description: "Show or change per-account OMEMO state and devices",
+				Args:        "<status|enable|disable|devices|trust|verify|reject|reset> [args]",
+			},
+		})
+	}
 }
 
 func (c *Connector) Start(ctx context.Context) error {
@@ -47,6 +60,11 @@ func (c *Connector) Start(ctx context.Context) error {
 		return fmt.Errorf("load XMPP credential encryption key: %w", err)
 	}
 	c.box = box
+	omemoBox, err := c.box.Derive("omemo-v1")
+	if err != nil {
+		return fmt.Errorf("derive OMEMO encryption key: %w", err)
+	}
+	c.omemoBox = omemoBox
 	c.fetcher = media.NewFetcher(media.FetchPolicy{
 		AllowHTTP: c.Config.AllowHTTPAttachments,
 		MaxBytes:  media.DefaultMaxFileSize,

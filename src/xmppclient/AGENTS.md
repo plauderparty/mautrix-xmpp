@@ -9,5 +9,5 @@ Invariants:
 - Serve owns reading the stream. Send is allowed concurrently; the handler must not call Send because Mellium holds stream locks during the callback.
 - Ping IQ gets must be answered by writing inside the handler. Returning without a response makes Mellium send service-unavailable.
 - A handler callback must return quickly. Hand events to the engine through the channel and let backpressure block the stream.
-- Capability booleans must reflect what this implementation can speak, and must be narrowed per room. Do not claim OMEMO, MIX, HTTP upload or calls.
+- Capability booleans must reflect what this implementation can speak, and must be narrowed per room. OMEMO is implemented by the engine/connector with per-account server evidence, not advertised unconditionally by the transport; never claim MIX, HTTP upload or calls without negotiation.
 - Changes require at least credential validation tests and an integration run against Prosody or ejabberd.

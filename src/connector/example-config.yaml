@@ -1,7 +1,9 @@
 # XMPP connector configuration (nested under the network section).
 
 # Required. A base64-encoded 32-byte key, kept in a file with mode 0600.
-# The key encrypts XMPP passwords at rest and must be backed up separately.
+# The key encrypts XMPP passwords and OMEMO private state at rest and must be
+# backed up separately. OMEMO is enabled by default for every account; manage
+# it per account with the `!xmpp omemo` command rather than a config toggle.
 encryption_key_file: ./xmpp-encryption.key
 
 # Accept plain HTTP attachment URLs. Leave false unless every participant uses

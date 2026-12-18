@@ -1,0 +1,96 @@
+# OMEMO
+
+OMEMO protects conversations on the **XMPP leg** between this bridge account and
+other OMEMO-capable XMPP clients. The bridge is an OMEMO endpoint: it decrypts
+content before bridging it to Matrix, and Matrix room encryption protects the
+Matrix leg only up to the bridge. This is not end-to-end encryption between an
+XMPP user and a Matrix user.
+
+## Defaults and lifecycle
+
+OMEMO is enabled by default for every XMPP account; there is no feature flag.
+After a connection is authenticated, the bridge probes the account's PEP
+service, generates keys if needed, publishes bundles and device lists, and
+verifies the result by reading it back.
+
+If the server lacks required PEP support or publication/verification fails
+definitively, the account's OMEMO is disabled and the Matrix owner receives one
+direct notice. It stays disabled across reconnects and restarts without repeated
+notices. The user can inspect state and retry with:
+
+```text
+!xmpp omemo status [account-jid]
+!xmpp omemo enable [account-jid]
+!xmpp omemo disable [account-jid]
+```
+
+`enable` retries setup immediately when connected (or on next connection) and
+reports failure through the command response rather than a second notice.
+Disabling removes this bridge device from PEP on a best-effort basis, keeps the
+encrypted identity, and suppresses plaintext downgrade for chats that already
+used OMEMO. Logging out attempts PEP removal and then deletes local OMEMO state.
+
+Transient network timeouts never disable the account. A peer's invalid device
+list, missing bundle or failed decryption only affects that peer/message.
+
+## Protocols
+
+- **OMEMO 2** (`urn:xmpp:omemo:2`): Ed25519 identity, X3DH, Double Ratchet,
+  SCE (`urn:xmpp:sce:1`) envelope with mandatory padding and authenticated
+  sender/group recipient, AES-256-CBC + HMAC-SHA256 payload.
+- **Legacy OMEMO 0.3** (`eu.siacs.conversations.axolotl`): libsignal-compatible
+  Curve25519/XEdDSA sessions and AES-128-GCM payload. Only a plain text body is
+  protected; reactions, edits, retractions, replies and attachments are not
+  leaked outside encryption and fail visibly instead.
+
+The bridge publishes both versions. Outbound chooses OMEMO 2 when a peer lists
+any OMEMO 2 devices, otherwise legacy OMEMO when it lists legacy devices, and
+plaintext only when the peer advertises neither. Once a chat has used OMEMO it
+is sticky-encrypted and never falls back to plaintext. Scheduled key rotation
+and prekey replenishment happen during setup/refresh; a used one-time prekey is
+removed from the published bundle after successful decryption.
+
+## Trust and verification
+
+Devices are pinned on first sight but outbound content requires an explicit
+decision. Incoming messages from a newly seen device may be decrypted (so the
+user sees them) while the device remains untrusted. Identity changes and
+messages from rejected devices are blocked.
+
+```text
+!xmpp omemo devices [account-jid]
+!xmpp omemo trust  <peer-jid> <device-id> [omemo2|omemo0]
+!xmpp omemo verify <peer-jid> <device-id> [omemo2|omemo0]
+!xmpp omemo reject <peer-jid> <device-id> [omemo2|omemo0]
+!xmpp omemo reset  <peer-jid> <device-id>
+```
+
+Fingerprints are SHA-256 of the identity public key and are shown in the bot
+DM, never in a portal room. A device listed in both protocol versions with
+independent identities requires an explicit protocol argument. `reset` forgets
+a pin and session so a reinstalled device can be pinned again.
+
+## Limits
+
+- Direct chats only. Encrypted group chats are not supported; an encrypted MUC
+  message makes that room fail closed for outbound plaintext.
+- Attachments are rejected in OMEMO chats until encrypted media is implemented.
+- OMEMO 2 supports text, formatting, replies, edits, retractions and reactions
+  inside SCE content.
+- MAM/carbon duplicates are suppressed before ratchet use where identifiers are
+  available and always treated as silent duplicates by the ratchet. History
+  restore/desync recovery uses `omemo reset` for the affected device.
+- One active bridge process per account remains required. OMEMO state uses
+  optimistic revisions so a second writer cannot silently fork a ratchet.
+- Maximum 1000 skipped message keys per OMEMO 2 session, 512 devices per list,
+  200 prekeys per bundle, and strict XML/base64/protobuf size bounds.
+
+## Storage
+
+State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared` and
+`mautrix_xmpp_omemo_chats`. Identity keys, legacy keys, ratchet sessions and
+skipped keys are sealed as one account blob with AES-256-GCM under a key derived
+from `encryption_key_file`; AAD binds the ciphertext to the account JID. Prepared
+ciphertext lets retries send identical bytes. Backups need the database and
+matching key file; a mismatched key disables OMEMO instead of generating a new
+identity.

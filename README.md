@@ -12,9 +12,11 @@ The bridge has not yet been certified against a live Matrix homeserver and real 
 
 ## Security and privacy
 
-The bridge is a **trusted plaintext endpoint**. It must receive or decrypt message content to translate it. TLS protects XMPP connections and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge. OMEMO is not implemented, and encrypted XMPP messages are shown as unavailable content rather than bridging their fallback text.
+The bridge is a **trusted plaintext endpoint**. It must receive or decrypt message content to translate it. TLS protects XMPP connections and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge.
 
-XMPP passwords are encrypted at rest with AES-256-GCM using a separate key file. Back up that key securely and separately from the database—without it, saved logins cannot be restored. See [docs/security.md](docs/security.md) for the full security model.
+OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Encrypted messages never fall back to their cleartext fallback body.
+
+XMPP passwords and OMEMO private state are encrypted at rest with AES-256-GCM using a separate key file (OMEMO uses a purpose-derived subkey and account-bound AAD). Back up that key securely and separately from the database—without it, saved logins cannot be restored and OMEMO is disabled rather than regenerated. See [docs/security.md](docs/security.md) for the full security model.
 
 ## Features
 
@@ -25,12 +27,13 @@ XMPP passwords are encrypted at rest with AES-256-GCM using a separate key file.
 - Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
 - Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.
 - Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
+- OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup, one-time failure notices, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset`).
 
 MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Without them, the corresponding bridge features are unavailable or degraded.
 
 ### Not supported
 
-- OMEMO. Encrypted XMPP messages appear as placeholders, and their fallback text is never bridged.
+- OMEMO in group chats, attachments inside OMEMO chats, and edits/reactions/replies in legacy OMEMO 0.3 chats. Encrypted MUC content appears as a placeholder and such rooms fail closed for outbound content.
 - MIX.
 - Voice/video calls, polls, and disappearing messages.
 - Full cross-protocol formatting parity. Formatting is limited to a safe subset with a plain-text fallback.
@@ -132,7 +135,7 @@ Unsolicited XMPP direct messages do not create a new Matrix room unless `open_dm
 
 ## Operations
 
-- **Backups:** Back up the PostgreSQL database, bridge configuration, appservice registration, and the encryption key file. Store the key separately from the database. Without the key, saved XMPP passwords cannot be decrypted.
+- **Backups:** Back up the PostgreSQL database, bridge configuration, appservice registration, and the encryption key file. Store the key separately from the database. Without the key, saved XMPP passwords and OMEMO state cannot be decrypted.
 - **Updates:** Back up first, change the image tag or binary, then restart. Database migrations are forward-only; to roll back, restore the previous database backup and matching encryption key before running the older version. See [release operations](docs/operations/releases.md) and [upgrade policy](docs/operations/upgrades.md).
 - **Monitoring:** Watch logs for failed sends, dead-lettered outbox jobs, and repeated reconnects. A queued job stuck in the `dead` state needs operator attention. Do not manually delete pending or sending rows.
 - **Single process:** Run one bridge process for a given set of XMPP logins. Running multiple replicas opens duplicate XMPP resources and races archive cursors.

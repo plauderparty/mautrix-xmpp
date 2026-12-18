@@ -11,14 +11,12 @@ The bridge distinguishes **native**, **fallback** and **unsupported** support. C
 | XEP-0198 resumption | supported where offered | acknowledgements always; resumption resumes the same resource and skips presence/room replay |
 | capability discovery | per entity | disco#info evidence is cached with an expiry and invalidated on room changes or reconnect |
 | HTTP upload | native where advertised | XEP-0363 upload, XEP-0066 OOB attachment |
-| OMEMO | unsupported | encrypted messages show a placeholder; fallback text is never bridged |
+| OMEMO 2 / legacy 0.3 | native for direct chats | default-enabled, fail-closed, trusted-device model; see [OMEMO](../omemo/README.md) |
 | MIX | unsupported | experimental server-dependent model; use MUC |
 | calls, polls, disappearing messages | unsupported | no interoperable cross-protocol semantics |
-| OMEMO | unsupported | decryption needs a vetted library and trust UX; fallback text is never bridged |
-
 Reaction sets use XEP-0444. The bridge sends the complete set for the Matrix user, not a single additive emoji, so another XMPP client will not lose existing reactions.
 
-OMEMO, even when added later, terminates at the bridge: the bridge must decrypt content to translate it. That is link encryption to a trusted endpoint, not end-to-end encryption between Matrix and XMPP users. See [security](../../security.md).
+OMEMO terminates at the bridge: the bridge decrypts content to translate it. That is link encryption to a trusted endpoint, not end-to-end encryption between Matrix and XMPP users. See [security](../../security.md) and [OMEMO](../omemo/README.md).
 
 Adding a native feature requires:
 

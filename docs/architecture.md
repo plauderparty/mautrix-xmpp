@@ -8,7 +8,7 @@ The bridge has three layers. Each layer has a narrow contract so that protocol m
 | Account runtime | `src/engine` | Supervised reconnects, inbound spool and deduplication, per-portal outbox, archives, chat membership |
 | XMPP | `src/xmppwire`, `src/xmppclient`, `src/xmppconn` | Stanzas and XEPs, Mellium session establishment, stream acknowledgement, transport boundary |
 
-Domain rules live under `src/features`. They do not depend on `bridgev2` or on a network connection, which makes them deterministic and cheap to test.
+Domain rules live under `src/features`. They do not depend on `bridgev2` or on a network connection, which makes them deterministic and cheap to test. OMEMO's X3DH, Double Ratchet, SCE and legacy adapter live in `src/features/omemo`; PEP I/O and transactional integration live in `src/engine`, and the Matrix commands/notices live in `src/connector`.
 
 ## Identity and scope
 
@@ -70,6 +70,9 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `caps`: expiring disco#info evidence for rooms and other entities
 - `invites`: pending MUC invitations and their encrypted room passwords
 - `stream_sessions`: encrypted XEP-0198 resumption identifiers and handled counts
+- `omemo_accounts`: sealed OMEMO 2/legacy identity and ratchet state plus desired/enabled status, failure generation and one-time notice state
+- `omemo_prepared`: exact encrypted stanza bytes for an outbound job, committed atomically with ratchet advancement
+- `omemo_chats`: sticky per-chat encryption policy
 
 Outbox payloads are the source of truth for retries and must remain backwards-compatible across releases. Once a job is terminal its payload is cleared, and terminal bookkeeping rows, delivered or expired inbox rows, expired capabilities and stream sessions, stale invitations and old echo markers are removed by a periodic maintenance loop. Leaving a room, having membership ended by the room, deleting a chat or logging out removes all connector-owned rows for that conversation or account. Active queued jobs and unexpired resumption state are never removed by age. Schema changes are numbered migrations in `src/store/schema.sql`, not edits to released tables. See [operations/upgrades.md](operations/upgrades.md). History backfill is paginated through MAM; a stored MAM cursor is caught up after reconnect for chats that have been backfilled.
 

@@ -89,7 +89,7 @@ Unsolicited XMPP DMs are ignored until a portal exists unless `open_dms` is enab
 Back up:
 
 - the PostgreSQL database, including `mautrix_xmpp_outbox`, `mautrix_xmpp_seen`, `mautrix_xmpp_mucs` and the reference/cursor tables;
-- the encryption key file, separately;
+- the encryption key file, separately (it also protects OMEMO private keys and ratchet sessions; without it, OMEMO is disabled rather than regenerated);
 - the bridge configuration and appservice registration.
 
 Watch logs for failed sends, dead-lettered outbox jobs and repeated reconnects. A queued job that stays in `mautrix_xmpp_outbox` with state `dead` needs operator attention; its `last_error` is diagnostic. Terminal rows keep only bookkeeping until the automatic retention window removes them; message payloads are cleared as soon as a send is terminal. Do not manually delete pending or sending rows. The bridge runs the configured retention cleanup at startup and periodically, so recovery after a manual database operation is not required.

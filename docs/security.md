@@ -2,7 +2,7 @@
 
 ## The bridge sees plaintext
 
-Translation requires message content. If an XMPP client uses OMEMO, the bridge is an OMEMO endpoint for that account and decrypts before translating. Matrix appservice delivery or a double-puppeting client session likewise makes the content available to the bridge. Consequently:
+Translation requires message content. OMEMO 2 and legacy OMEMO 0.3 are enabled by default per XMPP account, and the bridge is an OMEMO endpoint for that account: it decrypts before translating. Matrix appservice delivery or a double-puppeting client session likewise makes the content available to the bridge. Consequently:
 
 - XMPP TLS protects the bridge-to-server hop.
 - Matrix encryption protects the Matrix side up to the bridge.
@@ -38,4 +38,6 @@ Message bodies, passwords, tokens and full stanza payloads are excluded from log
 
 ## Stored data
 
-XMPP passwords, invitation passwords and resumable stream identifiers are encrypted with the separately stored key. Message content in pending queues is deleted when its delivery reaches a terminal outcome, not merely hidden from the user. Leaving a room, having room membership ended, deleting a chat and logging out remove the connector-owned rows scoped to that room or account. Expired invitations, capabilities, stream sessions, abandoned retry state and old echo markers are removed regularly, while active queued deliveries and unexpired resumable sessions are preserved.
+XMPP passwords, invitation passwords, resumable stream identifiers and OMEMO private keys/ratchet sessions are encrypted with the separately stored key (OMEMO uses a purpose-derived subkey and account-bound AAD). OMEMO 2 and legacy OMEMO state is deleted on logout after a best-effort removal of this bridge device from PEP.
+
+OMEMO device identities are pinned on first sight, but new or changed devices cannot receive outbound content until trusted. A changed identity or a rejected device blocks encrypted traffic rather than replacing the pinned key. Failed decryption and unsupported encrypted content never expose fallback bodies or clear-text attachments. Disabling OMEMO for a chat is sticky: plaintext is not sent in a conversation that has used OMEMO. Automatic disable notices are sent once per failure generation and contain no keys, ciphertext or message content. Message content in pending queues is deleted when its delivery reaches a terminal outcome, not merely hidden from the user. Leaving a room, having room membership ended, deleting a chat and logging out remove the connector-owned rows scoped to that room or account. Expired invitations, capabilities, stream sessions, abandoned retry state and old echo markers are removed regularly, while active queued deliveries and unexpired resumable sessions are preserved.

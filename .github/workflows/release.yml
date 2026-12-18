@@ -1,9 +1,6 @@
 name: Checks and releases
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       resume:
@@ -15,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.repository) || format('checks-{0}-{1}', github.repository, github.run_id) }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -24,28 +21,19 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
-      published: ${{ steps.plan.outputs.published }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'workflow_dispatch'
       - name: Calculate release
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           RESUME: ${{ inputs.resume }}
         run: |
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            args=(plan --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --sha "$GITHUB_SHA")
-            if [ -n "$RESUME" ]; then
-              args+=(--resume "$RESUME")
-            fi
-            python3 scripts/release/release.py "${args[@]}"
-          else
-            echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            echo "version=" >> "$GITHUB_OUTPUT"
-            echo "published=false" >> "$GITHUB_OUTPUT"
+          args=(plan --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --sha "$GITHUB_SHA")
+          if [ -n "$RESUME" ]; then
+            args+=(--resume "$RESUME")
           fi
+          python3 scripts/release/release.py "${args[@]}"
 
   checks:
     needs: plan
@@ -53,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && needs.plan.outputs.commit || '' }}
+          ref: ${{ needs.plan.outputs.commit }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -65,13 +53,12 @@ jobs:
       - name: Test with race detector
         run: go test -race -coverprofile=coverage.out ./src/...
       - name: Build
-        run: go build ./src/cmd/mautrix-xmpp
+        run: go build -o /dev/null ./src/cmd/mautrix-xmpp
       - name: Test release helpers
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py'
 
   reserve:
     needs: [plan, checks]
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,7 +88,7 @@ jobs:
 
   build-linux:
     needs: reserve
-    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
+    if: needs.reserve.outputs.published != 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -140,7 +127,7 @@ jobs:
 
   image:
     needs: [reserve, build-linux]
-    if: github.event_name == 'workflow_dispatch' && needs.reserve.outputs.published != 'true'
+    if: needs.reserve.outputs.published != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

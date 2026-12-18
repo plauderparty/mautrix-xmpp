@@ -162,6 +162,9 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 		c.runMu.Unlock()
 		c.connected.Store(false)
 	}()
+	if c.Main.br.Config.PersonalFilteringSpaces {
+		go c.Main.ensurePersonalSpace(runCtx, c.UserLogin)
+	}
 }
 
 func (c *XMPPClient) Disconnect() {

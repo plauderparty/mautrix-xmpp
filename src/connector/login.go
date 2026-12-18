@@ -153,6 +153,7 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 			go client.Connect(context.Background())
 		}
 	}
+	p.conn.ensurePersonalSpace(p.conn.br.BackgroundCtx, ul)
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
 		StepID:       loginStepIDComplete,

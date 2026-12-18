@@ -712,6 +712,109 @@ func TestPasswordLoginPersistsEncryptedLoginAndStartsConnection(t *testing.T) {
 	if meta.MUCNick != "Alice" {
 		t.Fatalf("normalized MUC nick = %q", meta.MUCNick)
 	}
+	if rooms := tb.matrix.snapshotCreatedRooms(); len(rooms) != 0 {
+		t.Fatalf("disabled personal spaces still created %d rooms", len(rooms))
+	}
+}
+
+func passwordLoginForTest(tb *testBridge, mxid id.UserID, account, password, nick string) (*bridgev2.LoginStep, error) {
+	tb.t.Helper()
+	tb.connector.probeXMPPFunc = func(context.Context, string, string) error { return nil }
+	tb.connector.connectLogin = func(*XMPPClient) {}
+	user, err := tb.bridge.GetUserByMXID(tb.ctx, mxid)
+	if err != nil {
+		return nil, err
+	}
+	flow, err := tb.connector.CreateLogin(tb.ctx, user, loginFlowPassword)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := flow.Start(tb.ctx); err != nil {
+		return nil, err
+	}
+	submitter, ok := flow.(bridgev2.LoginProcessUserInput)
+	if !ok {
+		tb.t.Fatalf("login flow %T does not accept user input", flow)
+	}
+	return submitter.SubmitUserInput(tb.ctx, map[string]string{
+		"jid": account, "password": password, "muc_nick": nick,
+	})
+}
+
+func TestPasswordLoginCreatesPersonalSpaceWhenEnabled(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.PersonalFilteringSpaces = true
+	})
+	complete, err := passwordLoginForTest(tb, "@alice:test", "kalle@arkon.space", "secret", "-")
+	if err != nil {
+		t.Fatalf("password login failed: %v", err)
+	}
+	if complete == nil || complete.CompleteParams == nil || complete.CompleteParams.UserLogin == nil {
+		t.Fatalf("incomplete login step: %#v", complete)
+	}
+	login := complete.CompleteParams.UserLogin
+	if login.SpaceRoom == "" {
+		t.Fatal("login did not persist a personal filtering space")
+	}
+	rooms := tb.matrix.snapshotCreatedRooms()
+	if len(rooms) != 1 {
+		t.Fatalf("login created %d rooms, want 1", len(rooms))
+	}
+	req := rooms[0]
+	if req.Visibility != "private" {
+		t.Fatalf("space visibility = %q, want private", req.Visibility)
+	}
+	if req.Name != "XMPP (kalle@arkon.space)" {
+		t.Fatalf("space name = %q", req.Name)
+	}
+	if req.CreationContent["type"] != event.RoomTypeSpace {
+		t.Fatalf("created room type = %#v, want %q", req.CreationContent["type"], event.RoomTypeSpace)
+	}
+	if req.BeeperLocalRoomID == "" {
+		t.Fatal("space has no deterministic room ID")
+	}
+	invited := false
+	for _, userID := range req.Invite {
+		if userID == "@alice:test" {
+			invited = true
+			break
+		}
+	}
+	if !invited {
+		t.Fatalf("space invite list %v does not contain the login owner", req.Invite)
+	}
+
+	again, err := passwordLoginForTest(tb, "@alice:test", "kalle@arkon.space", "secret", "-")
+	if err != nil {
+		t.Fatalf("second login failed: %v", err)
+	}
+	if again.CompleteParams.UserLogin.SpaceRoom != login.SpaceRoom {
+		t.Fatalf("second login changed space room: got %q want %q",
+			again.CompleteParams.UserLogin.SpaceRoom, login.SpaceRoom)
+	}
+	if got := len(tb.matrix.snapshotCreatedRooms()); got != 1 {
+		t.Fatalf("second login created another room: total %d", got)
+	}
+}
+
+func TestPersonalSpaceCreationFailureDoesNotFailLogin(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.PersonalFilteringSpaces = true
+	})
+	tb.matrix.setCreateRoomError(errors.New("homeserver unavailable"))
+	complete, err := passwordLoginForTest(tb, "@alice:test", "kalle@arkon.space", "secret", "-")
+	if err != nil {
+		t.Fatalf("space creation failure rejected the login: %v", err)
+	}
+	if complete == nil || complete.CompleteParams == nil || complete.CompleteParams.UserLogin == nil {
+		t.Fatalf("incomplete login step: %#v", complete)
+	}
+	if complete.CompleteParams.UserLogin.SpaceRoom != "" {
+		t.Fatalf("failed space creation persisted room ID %q", complete.CompleteParams.UserLogin.SpaceRoom)
+	}
+	if got := len(tb.matrix.snapshotCreatedRooms()); got != 1 {
+		t.Fatalf("space creation attempts = %d, want 1", got)
+	}
 }
 
 func TestLoginCommandNicknameSentinelFlow(t *testing.T) {

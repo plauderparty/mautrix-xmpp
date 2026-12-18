@@ -58,11 +58,13 @@ type fakeMatrix struct {
 	mu   sync.Mutex
 	next int
 
-	events    []recordedMatrixEvent
-	statuses  []recordedMatrixStatus
-	uploads   map[string][]byte
-	downloads map[id.ContentURIString][]byte
-	invites   []id.UserID
+	events        []recordedMatrixEvent
+	statuses      []recordedMatrixStatus
+	uploads       map[string][]byte
+	downloads     map[id.ContentURIString][]byte
+	invites       []id.UserID
+	createdRooms  []mautrix.ReqCreateRoom
+	createRoomErr error
 }
 
 func newFakeMatrix() *fakeMatrix {
@@ -177,6 +179,18 @@ func (m *fakeMatrix) snapshotEvents() []recordedMatrixEvent {
 	return append([]recordedMatrixEvent(nil), m.events...)
 }
 
+func (m *fakeMatrix) snapshotCreatedRooms() []mautrix.ReqCreateRoom {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]mautrix.ReqCreateRoom(nil), m.createdRooms...)
+}
+
+func (m *fakeMatrix) setCreateRoomError(err error) {
+	m.mu.Lock()
+	m.createRoomErr = err
+	m.mu.Unlock()
+}
+
 func (m *fakeMatrix) snapshotStatuses() []recordedMatrixStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -276,12 +290,15 @@ func (i *fakeIntent) MuteRoom(context.Context, id.RoomID, time.Time) error      
 func (i *fakeIntent) MarkAsDM(context.Context, id.RoomID, id.UserID) error          { return nil }
 func (i *fakeIntent) MarkAsDone(context.Context, id.RoomID) error                   { return nil }
 
-func (i *fakeIntent) CreateRoom(context.Context, *mautrix.ReqCreateRoom) (id.RoomID, error) {
+func (i *fakeIntent) CreateRoom(_ context.Context, req *mautrix.ReqCreateRoom) (id.RoomID, error) {
 	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	i.matrix.createdRooms = append(i.matrix.createdRooms, *req)
+	if i.matrix.createRoomErr != nil {
+		return "", i.matrix.createRoomErr
+	}
 	i.matrix.next++
-	roomID := id.RoomID(fmt.Sprintf("!created%d:test", i.matrix.next))
-	i.matrix.mu.Unlock()
-	return roomID, nil
+	return id.RoomID(fmt.Sprintf("!created%d:test", i.matrix.next)), nil
 }
 
 func (i *fakeIntent) EnsureJoined(context.Context, id.RoomID, ...bridgev2.EnsureJoinedParams) error {
@@ -329,6 +346,11 @@ func openBridgeTestDB(t *testing.T) *dbutil.Database {
 
 func newTestBridge(t *testing.T, modify func(*Config)) *testBridge {
 	t.Helper()
+	return newTestBridgeWithOptions(t, modify, nil)
+}
+
+func newTestBridgeWithOptions(t *testing.T, modify func(*Config), modifyBridge func(*bridgeconfig.BridgeConfig)) *testBridge {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	key, err := security.GenerateKey(nil)
 	if err != nil {
@@ -349,9 +371,13 @@ func newTestBridge(t *testing.T, modify func(*Config)) *testBridge {
 		modify(&conn.Config)
 	}
 	m := newFakeMatrix()
+	bridgeCfg := &bridgeconfig.BridgeConfig{CommandPrefix: "!xmpp", PortalEventBuffer: 0}
+	if modifyBridge != nil {
+		modifyBridge(bridgeCfg)
+	}
 	br := bridgev2.NewBridge(
 		"test", openBridgeTestDB(t), zerolog.Nop(),
-		&bridgeconfig.BridgeConfig{CommandPrefix: "!xmpp", PortalEventBuffer: 0},
+		bridgeCfg,
 		m, conn, func(*bridgev2.Bridge) bridgev2.CommandProcessor { return noopCommands{} },
 	)
 	br.SetBackgroundCtx(ctx)

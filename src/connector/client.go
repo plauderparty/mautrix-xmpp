@@ -36,6 +36,10 @@ type XMPPClient struct {
 	done      chan struct{}
 	loggedIn  atomic.Bool
 	connected atomic.Bool
+
+	pendingMu sync.Mutex
+	pending   map[string]*pendingSend
+	results   chan sendResult
 }
 
 var (
@@ -50,7 +54,10 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 	if err != nil {
 		return fmt.Errorf("invalid XMPP login ID: %w", err)
 	}
-	client := &XMPPClient{Main: c, UserLogin: login, Account: account, MUCNick: account.Local}
+	client := &XMPPClient{
+		Main: c, UserLogin: login, Account: account, MUCNick: account.Local,
+		pending: make(map[string]*pendingSend),
+	}
 	login.Client = client
 
 	meta, _ := login.Metadata.(*UserLoginMetadata)
@@ -70,17 +77,19 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 	}
 	dialer := &xmppclient.Dialer{
 		Creds: xmppclient.Credentials{Account: account, Password: string(plain)},
+		Log:   login.Log,
 	}
 	for i := range plain {
 		plain[i] = 0
 	}
 	cfg := engine.Config{
-		Account:       account,
-		AllowRealJID:  c.Config.AllowRealJID,
-		AllowHTTP:     c.Config.AllowHTTPAttachments,
-		AutoReceipts:  c.Config.AutoReceipts,
-		UploadService: c.Config.UploadService,
-		MAMPageSize:   c.Config.BackfillCount,
+		Account:         account,
+		AllowRealJID:    c.Config.AllowRealJID,
+		AllowHTTP:       c.Config.AllowHTTPAttachments,
+		AutoReceipts:    c.Config.AutoReceipts,
+		UploadService:   c.Config.UploadService,
+		MAMPageSize:     c.Config.BackfillCount,
+		OutboundTimeout: c.Config.pendingTimeout(),
 		Reconnect: reliability.BackoffConfig{
 			Base:   reliability.DefaultBackoffBase,
 			Max:    reliability.DefaultBackoffMax,
@@ -112,9 +121,20 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 	c.cancel, c.done = cancel, done
 	c.runMu.Unlock()
 
+	results := make(chan sendResult, 256)
+	c.results = results
 	go func() {
 		defer close(done)
+		resultDone := make(chan struct{})
+		go func() {
+			c.resultLoop(results)
+			close(resultDone)
+		}()
 		c.Engine.Run(runCtx)
+		// Engine.Run does not return until its send workers have finished, so no
+		// sender can enqueue another result once the channel is closed.
+		close(results)
+		<-resultDone
 		c.runMu.Lock()
 		if c.done == done {
 			c.cancel, c.done = nil, nil
@@ -165,6 +185,10 @@ func (c *XMPPClient) HandleConnectionState(_ context.Context, state engine.State
 		if err != nil {
 			bs.Message = err.Error()
 		}
+	case engine.StateBadCredentials:
+		c.connected.Store(false)
+		bs.StateEvent = status.StateBadCredentials
+		bs.Message = "The XMPP server rejected the account credentials."
 	default:
 		return
 	}

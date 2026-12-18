@@ -53,7 +53,7 @@ var (
 
 func testJob(id string, account identity.JID, at time.Time) reliability.Job {
 	return reliability.Job{
-		ID: id, Account: account, Kind: "message", DedupKey: "dedup-" + id,
+		ID: id, Account: account, Kind: "message", DedupKey: "dedup-" + id, Portal: "portal-" + id,
 		Payload: []byte(`{"body":"hello"}`), State: reliability.JobQueued,
 		NextAttempt: at, CreatedAt: at, UpdatedAt: at,
 	}
@@ -278,5 +278,82 @@ func TestSQLMUCSubscriptions(t *testing.T) {
 	}
 	if list, _ := s.ListMUCs(ctx, other); len(list) != 1 {
 		t.Fatalf("other account subscription affected: %#v", list)
+	}
+}
+
+func TestSQLOutboxKeepsPortalOrderAndQuarantinesRestart(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(2000, 0).UTC()
+	first := testJob("portal-1", acct, now)
+	first.Portal = "dm:a@example.org"
+	second := testJob("portal-2", acct, now.Add(time.Second))
+	second.Portal = "dm:a@example.org"
+	other := testJob("other-1", acct, now.Add(2*time.Second))
+	other.Portal = "dm:b@example.org"
+	for _, job := range []reliability.Job{first, second, other} {
+		if err := s.Enqueue(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimed, err := s.ClaimDue(ctx, acct, now.Add(3*time.Second), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 2 {
+		t.Fatalf("claimed %d jobs, want one per portal", len(claimed))
+	}
+	for _, job := range claimed {
+		if job.ID == second.ID {
+			t.Fatal("second job overtook the first job in the same portal")
+		}
+	}
+	abandoned, err := s.AbandonUnfinished(ctx, acct, "restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(abandoned) != 3 {
+		t.Fatalf("abandoned %d jobs, want 3", len(abandoned))
+	}
+	for _, id := range []string{first.ID, second.ID, other.ID} {
+		job, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.State != reliability.JobAbandoned {
+			t.Fatalf("job %s state = %s", id, job.State)
+		}
+	}
+}
+
+func TestSQLInboxIsDurableAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(3000, 0).UTC()
+	item := reliability.InboxItem{
+		ID: "in-1", Account: acct, Portal: "dm:a@example.org",
+		Payload: []byte(`{"body":"hello"}`), NextAttempt: now, CreatedAt: now,
+	}
+	if inserted, err := s.PutInbox(ctx, item); err != nil || !inserted {
+		t.Fatalf("first insert = %v, %v", inserted, err)
+	}
+	if inserted, err := s.PutInbox(ctx, item); err != nil || inserted {
+		t.Fatalf("duplicate insert = %v, %v", inserted, err)
+	}
+	items, err := s.ListInboxDue(ctx, acct, now, 10)
+	if err != nil || len(items) != 1 || string(items[0].Payload) != string(item.Payload) {
+		t.Fatalf("list = %#v, %v", items, err)
+	}
+	if err := s.RetryInbox(ctx, item.ID, now.Add(time.Minute), "bridge unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.ListInboxDue(ctx, acct, now, 10); err != nil || len(items) != 0 {
+		t.Fatalf("retried item was immediately due: %#v, %v", items, err)
+	}
+	if err := s.DeleteInbox(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := s.ListInboxDue(ctx, acct, now.Add(2*time.Minute), 10); err != nil || len(items) != 0 {
+		t.Fatalf("deleted item returned: %#v, %v", items, err)
 	}
 }

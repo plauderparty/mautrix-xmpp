@@ -57,10 +57,10 @@ func (s *SQLStore) Enqueue(ctx context.Context, job reliability.Job) error {
 		return err
 	}
 	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_outbox
-		(id, account, kind, dedup_key, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		(id, account, kind, dedup_key, portal, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (id) DO NOTHING`,
-		job.ID, job.Account.Bare().String(), job.Kind, job.DedupKey, string(job.Payload), string(job.State), job.Attempts,
+		job.ID, job.Account.Bare().String(), job.Kind, job.DedupKey, job.Portal, string(job.Payload), string(job.State), job.Attempts,
 		timeToDB(job.NextAttempt), timeToDB(job.LeaseUntil), job.LastError, job.Receipt, timeToDB(job.CreatedAt), timeToDB(job.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("enqueue outbox job: %w", err)
@@ -72,13 +72,13 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-const outboxColumns = `id, account, kind, dedup_key, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at`
+const outboxColumns = `id, account, kind, dedup_key, portal, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at`
 
 func scanJob(row rowScanner) (reliability.Job, error) {
 	var job reliability.Job
-	var account, payload, state string
+	var account, payload, state, portal string
 	var next, lease, created, updated int64
-	err := row.Scan(&job.ID, &account, &job.Kind, &job.DedupKey, &payload, &state, &job.Attempts,
+	err := row.Scan(&job.ID, &account, &job.Kind, &job.DedupKey, &portal, &payload, &state, &job.Attempts,
 		&next, &lease, &job.LastError, &job.Receipt, &created, &updated)
 	if err != nil {
 		return job, err
@@ -87,6 +87,7 @@ func scanJob(row rowScanner) (reliability.Job, error) {
 	if err != nil {
 		return job, fmt.Errorf("outbox job has invalid account: %w", err)
 	}
+	job.Portal = portal
 	job.Payload = []byte(payload)
 	job.State = reliability.JobState(state)
 	job.NextAttempt, job.LeaseUntil = timeFromDB(next), timeFromDB(lease)
@@ -102,9 +103,19 @@ func (s *SQLStore) ClaimDue(ctx context.Context, account identity.JID, now time.
 	leaseUntil := timeToDB(now.Add(reliability.ClaimDuration))
 	var claimed []reliability.Job
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
-		query := `SELECT ` + outboxColumns + ` FROM mautrix_xmpp_outbox
-			WHERE account = $1 AND ((state = 'queued' AND next_attempt <= $2) OR (state = 'sending' AND lease_until <= $3))
-			ORDER BY next_attempt, created_at, id LIMIT $4`
+		// Only the oldest unfinished job of a portal may be claimed. This keeps
+		// per-portal order even when that job is waiting for a retry: a later
+		// message must not overtake it.
+		query := `SELECT ` + outboxColumns + ` FROM mautrix_xmpp_outbox j
+			WHERE j.account = $1 AND j.state IN ('queued', 'sending')
+			  AND NOT EXISTS (
+				SELECT 1 FROM mautrix_xmpp_outbox older
+				WHERE older.account = j.account AND older.portal = j.portal
+				  AND older.state IN ('queued', 'sending')
+				  AND (older.created_at < j.created_at OR (older.created_at = j.created_at AND older.id < j.id))
+			  )
+			  AND ((j.state = 'queued' AND j.next_attempt <= $2) OR (j.state = 'sending' AND j.lease_until <= $3))
+			ORDER BY j.created_at, j.id LIMIT $4`
 		if s.Dialect == dbutil.Postgres {
 			query += ` FOR UPDATE SKIP LOCKED`
 		}
@@ -153,6 +164,56 @@ func (s *SQLStore) ClaimDue(ctx context.Context, account identity.JID, now time.
 		return nil, fmt.Errorf("claim outbox jobs: %w", err)
 	}
 	return claimed, nil
+}
+
+// AbandonUnfinished quarantines initial sends left by another process. A new
+// process cannot complete bridgev2's in-memory pending entry for them, and
+// sending without that entry would create an unmapped remote message.
+func (s *SQLStore) AbandonUnfinished(ctx context.Context, account identity.JID, cause string) ([]reliability.Job, error) {
+	var abandoned []reliability.Job
+	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+		rows, err := s.Query(ctx, `SELECT `+outboxColumns+` FROM mautrix_xmpp_outbox
+			WHERE account = $1 AND state IN ('queued', 'sending') ORDER BY created_at, id`, account.Bare().String())
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			job, err := scanJob(rows)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan unfinished outbox job: %w", err)
+			}
+			abandoned = append(abandoned, job)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		now := timeToDB(time.Now())
+		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+			SET state = 'abandoned', last_error = $1, lease_until = 0, updated_at = $2
+			WHERE account = $3 AND state IN ('queued', 'sending')`, cause, now, account.Bare().String()); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("abandon unfinished outbox jobs: %w", err)
+	}
+	return abandoned, nil
+}
+
+// MarkUncertain terminates a job that was written without an acknowledgement.
+// Retrying it automatically could duplicate the stanza.
+func (s *SQLStore) MarkUncertain(ctx context.Context, id, cause string) error {
+	_, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+		SET state = 'uncertain', last_error = $1, lease_until = 0, updated_at = $2
+		WHERE id = $3 AND state = 'sending'`, cause, timeToDB(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("mark outbox job uncertain: %w", err)
+	}
+	return nil
 }
 
 func (s *SQLStore) Complete(ctx context.Context, id, receipt string) error {
@@ -478,4 +539,65 @@ func (s *SQLStore) ListCursors(ctx context.Context, account identity.JID) ([]rel
 		out = append(out, cursor)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLStore) PutInbox(ctx context.Context, item reliability.InboxItem) (bool, error) {
+	res, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_inbox
+		(id, account, chat, payload, attempts, next_attempt, last_error, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (id) DO NOTHING`,
+		item.ID, item.Account.Bare().String(), item.Portal, string(item.Payload), item.Attempts,
+		timeToDB(item.NextAttempt), item.LastError, timeToDB(item.CreatedAt), timeToDB(item.CreatedAt))
+	if err != nil {
+		return false, fmt.Errorf("insert inbox item: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *SQLStore) ListInboxDue(ctx context.Context, account identity.JID, now time.Time, limit int) ([]reliability.InboxItem, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.Query(ctx, `SELECT id, account, chat, payload, attempts, next_attempt, last_error, created_at
+		FROM mautrix_xmpp_inbox WHERE account = $1 AND next_attempt <= $2
+		ORDER BY created_at, id LIMIT $3`, account.Bare().String(), timeToDB(now), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list inbox items: %w", err)
+	}
+	defer rows.Close()
+	var items []reliability.InboxItem
+	for rows.Next() {
+		var item reliability.InboxItem
+		var accountID, payload string
+		var next, created int64
+		if err := rows.Scan(&item.ID, &accountID, &item.Portal, &payload, &item.Attempts, &next, &item.LastError, &created); err != nil {
+			return nil, err
+		}
+		item.Account, err = identity.ParseJID(accountID)
+		if err != nil {
+			return nil, fmt.Errorf("inbox item has invalid account: %w", err)
+		}
+		item.Payload = []byte(payload)
+		item.NextAttempt = timeFromDB(next)
+		item.CreatedAt = timeFromDB(created)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *SQLStore) RetryInbox(ctx context.Context, id string, at time.Time, cause string) error {
+	_, err := s.Exec(ctx, `UPDATE mautrix_xmpp_inbox SET attempts = attempts + 1, next_attempt = $1,
+		last_error = $2, updated_at = $3 WHERE id = $4`, timeToDB(at), cause, timeToDB(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("retry inbox item: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) DeleteInbox(ctx context.Context, id string) error {
+	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_inbox WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete inbox item: %w", err)
+	}
+	return nil
 }

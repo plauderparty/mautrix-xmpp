@@ -1,0 +1,165 @@
+package connector
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+)
+
+type pendingSend struct {
+	msg      *bridgev2.MatrixMessage
+	chat     messaging.Chat
+	ev       *messaging.Event
+	bridgeID networkid.MessageID
+	txnID    networkid.TransactionID
+	refKey   string
+}
+
+type sendResult struct {
+	event *messaging.Event
+	state reliability.JobState
+	err   error
+}
+
+func pendingKey(account string, chat messaging.Chat, originID string) string {
+	return account + "\x00" + chat.PortalID() + "\x00" + originID
+}
+
+// HandleSendResult is the single completion path for an outbound job. It does
+// not create a goroutine per message, and it never emits a remote event unless
+// the pending entry belongs to this process. A result from another process or
+// after framework expiry is reported as a Matrix message status instead.
+func (c *XMPPClient) HandleSendResult(_ context.Context, ev *messaging.Event, state reliability.JobState, cause error) {
+	if ev == nil {
+		return
+	}
+	result := sendResult{event: ev, state: state, err: cause}
+	// The engine keeps the channel alive until all send workers return, so this
+	// cannot race with Close. Blocking here provides backpressure instead of
+	// silently losing a terminal result when many portals complete together.
+	if c.results == nil {
+		c.UserLogin.Log.Error().Str("origin_id", ev.OriginID).Str("state", string(state)).Msg("XMPP send completed without a result consumer")
+		return
+	}
+	c.results <- result
+}
+
+func (c *XMPPClient) resultLoop(results <-chan sendResult) {
+	for result := range results {
+		c.processSendResult(result)
+	}
+}
+
+func (c *XMPPClient) processSendResult(result sendResult) {
+	ev := result.event
+	key := pendingKey(c.Account.Bare().String(), ev.Chat, ev.OriginID)
+	c.pendingMu.Lock()
+	pending := c.pending[key]
+	delete(c.pending, key)
+	c.pendingMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if result.state != reliability.JobSent {
+		human := "The message could not be sent to XMPP."
+		status := event.MessageStatusFail
+		if result.state == reliability.JobUncertain || result.state == reliability.JobAbandoned {
+			human = "The XMPP server did not confirm the message. Check the conversation before retrying."
+			status = event.MessageStatusRetriable
+		}
+		if pending != nil {
+			// Remove the framework entry before reporting the terminal outcome,
+			// otherwise its own timeout would emit a second status later.
+			pending.msg.RemovePending(pending.txnID)
+		}
+		c.reportMessageStatus(ctx, ev, status, event.MessageStatusNetworkError, human, result.err)
+		if pending == nil {
+			c.UserLogin.Log.Warn().Err(result.err).Str("origin_id", ev.OriginID).Str("state", string(result.state)).Msg("XMPP send failed after its pending entry was gone")
+		} else {
+			c.UserLogin.Log.Warn().Err(result.err).Str("origin_id", ev.OriginID).Str("state", string(result.state)).Msg("XMPP send failed")
+		}
+		return
+	}
+	if pending == nil {
+		// This can happen after a framework timeout. Do not synthesize a remote
+		// message without a pending entry: bridgev2 would post a second Matrix
+		// event. Updating the existing event's status is safe.
+		c.reportMessageStatus(ctx, ev, event.MessageStatusSuccess, "", "The message was accepted by the XMPP server.", nil)
+		return
+	}
+	eventMeta := simplevent.EventMeta{
+		Type: bridgev2.RemoteEventMessage, PortalKey: portalKey(c.UserLogin.ID, pending.chat),
+		Sender:    bridgev2.EventSender{IsFromMe: true, Sender: c.GetUserID(), SenderLogin: c.UserLogin.ID},
+		Timestamp: time.Now().UTC(), LogContext: func(lc zerolog.Context) zerolog.Context {
+			return lc.Str("stage", "complete_pending_xmpp_send")
+		},
+	}
+	synthetic := &simplevent.Message[*messaging.Event]{
+		EventMeta: eventMeta, ID: pending.bridgeID, TransactionID: pending.txnID, Data: pending.ev,
+		ConvertMessageFunc: func(context.Context, *bridgev2.Portal, bridgev2.MatrixAPI, *messaging.Event) (*bridgev2.ConvertedMessage, error) {
+			return nil, errors.New("pending XMPP send completed after its Matrix transaction expired")
+		},
+	}
+	c.Main.br.QueueRemoteEvent(c.UserLogin, synthetic)
+}
+
+func (c *XMPPClient) reportMessageStatus(ctx context.Context, ev *messaging.Event, msgStatus event.MessageStatus, reason event.MessageStatusReason, message string, cause error) {
+	if ev.MatrixEventID == "" {
+		return
+	}
+	portal, err := c.Main.br.GetPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
+	if err != nil || portal.MXID == "" {
+		if err != nil {
+			c.UserLogin.Log.Debug().Err(err).Msg("Cannot report XMPP send status: portal unavailable")
+		}
+		return
+	}
+	info := &bridgev2.MessageStatusEventInfo{
+		RoomID:        portal.MXID,
+		SourceEventID: id.EventID(ev.MatrixEventID),
+		EventType:     event.EventMessage,
+		MessageType:   event.MsgText,
+		Sender:        c.UserLogin.User.MXID,
+	}
+	ms := &bridgev2.MessageStatus{
+		Status: msgStatus, ErrorReason: reason, Message: message, ErrorAsMessage: false,
+	}
+	if cause != nil {
+		ms.InternalError = cause
+	}
+	c.Main.br.Matrix.SendMessageStatus(ctx, ms, info)
+}
+
+func (c *XMPPClient) removePending(key string, txnID networkid.TransactionID, msg *bridgev2.MatrixMessage) {
+	c.pendingMu.Lock()
+	delete(c.pending, key)
+	c.pendingMu.Unlock()
+	msg.RemovePending(txnID)
+}
+
+func (c *XMPPClient) registerPending(msg *bridgev2.MatrixMessage, chat messaging.Chat, ev *messaging.Event, bridgeID networkid.MessageID, txnID networkid.TransactionID) string {
+	key := pendingKey(c.Account.Bare().String(), chat, ev.OriginID)
+	pending := &pendingSend{msg: msg, chat: chat, ev: ev, bridgeID: bridgeID, txnID: txnID, refKey: ev.SenderKey()}
+	c.pendingMu.Lock()
+	c.pending[key] = pending
+	c.pendingMu.Unlock()
+	msg.AddPendingToSave(nil, txnID, func(_ bridgev2.RemoteMessage, db *database.Message) (bool, error) {
+		db.Metadata = &MessageMetadata{RemoteID: ev.OriginID, OriginID: ev.OriginID}
+		refCtx, refCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer refCancel()
+		_ = c.Main.Store.PutRef(refCtx, string(c.UserLogin.ID), chat.PortalID(), ev.OriginID, pending.refKey, string(bridgeID))
+		return true, nil
+	})
+	return key
+}

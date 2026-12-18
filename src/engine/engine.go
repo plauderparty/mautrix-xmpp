@@ -13,11 +13,11 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 )
 
 var (
 	ErrNotConnected   = errors.New("XMPP account is not connected")
-	ErrJobDead        = errors.New("outbox job exhausted its retries")
 	ErrMAMUnsupported = errors.New("the server did not complete the archive query")
 )
 
@@ -35,7 +35,6 @@ type Engine struct {
 	conn     Connection
 	rooms    map[string]*mucRoom
 	joins    map[string]chan error
-	waiters  map[string]map[chan struct{}]struct{}
 	queries  map[string]*mamQuery
 	requests map[string]chan iqResponse
 	runCtx   context.Context
@@ -45,8 +44,10 @@ type Engine struct {
 	uploadMax     int64
 	uploadChecked bool
 
-	syncMu  sync.Mutex
-	syncing map[string]struct{}
+	syncMu    sync.Mutex
+	syncing   map[string]struct{}
+	deliverMu sync.Mutex
+	started   bool
 
 	// MAM queries are serialized so a <fin> without queryid can be attributed
 	// to the sole active archive query. Some servers omit queryid on fin.
@@ -62,6 +63,15 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	if cfg.ClaimInterval <= 0 {
 		cfg.ClaimInterval = 500 * time.Millisecond
 	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = 30 * time.Second
+	}
+	if cfg.StableSession <= 0 {
+		cfg.StableSession = 30 * time.Second
+	}
+	if cfg.OutboundTimeout <= 0 {
+		cfg.OutboundTimeout = 2 * time.Minute
+	}
 	if cfg.MAMPageSize <= 0 {
 		cfg.MAMPageSize = 50
 	}
@@ -73,7 +83,6 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		wake:     make(chan struct{}, 1),
 		rooms:    make(map[string]*mucRoom),
 		joins:    make(map[string]chan error),
-		waiters:  make(map[string]map[chan struct{}]struct{}),
 		queries:  make(map[string]*mamQuery),
 		requests: make(map[string]chan iqResponse),
 		syncing:  make(map[string]struct{}),
@@ -92,12 +101,29 @@ func (e *Engine) signal() {
 func (e *Engine) Run(ctx context.Context) {
 	e.mu.Lock()
 	e.runCtx = ctx
+	firstRun := !e.started
+	e.started = true
 	e.mu.Unlock()
+	if firstRun {
+		e.abandonPreviousProcess(ctx)
+	}
 	e.loadMUCSubscriptions(ctx)
+	runCtx, stopBackground := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	background.Add(1)
+	go func() {
+		defer background.Done()
+		e.inboxLoop(runCtx)
+	}()
+	defer func() {
+		stopBackground()
+		background.Wait()
+	}()
 	attempt := 0
 	for ctx.Err() == nil {
 		if attempt > 0 {
 			delay := e.cfg.Reconnect.Delay(attempt, e.cfg.RandomFloat)
+			e.log.Debug().Int("attempt", attempt+1).Dur("delay", delay).Msg("Scheduling XMPP reconnect")
 			e.setState(ctx, StateConnecting, fmt.Errorf("reconnecting in %s", delay))
 			if !wait(ctx, delay) {
 				break
@@ -105,8 +131,18 @@ func (e *Engine) Run(ctx context.Context) {
 		} else {
 			e.setState(ctx, StateConnecting, nil)
 		}
-		conn, err := e.dialer.Dial(ctx, e.cfg.Account)
+		dialCtx, cancelDial := context.WithTimeout(ctx, e.cfg.ConnectTimeout)
+		conn, err := e.dialer.Dial(dialCtx, e.cfg.Account)
+		cancelDial()
 		if err != nil {
+			if xmppconn.IsPermanent(err) {
+				e.log.Error().Err(err).Msg("XMPP account cannot connect without operator action")
+				e.setState(ctx, StateBadCredentials, err)
+				e.mu.Lock()
+				e.runCtx = nil
+				e.mu.Unlock()
+				return
+			}
 			e.log.Warn().Err(err).Int("attempt", attempt+1).Msg("Failed to connect XMPP account")
 			attempt++
 			continue
@@ -115,17 +151,19 @@ func (e *Engine) Run(ctx context.Context) {
 			_ = conn.Close()
 			break
 		}
-		attempt = 0
+		connectedAt := e.cfg.Now()
 		e.mu.Lock()
 		e.conn = conn
 		e.mu.Unlock()
 		e.setState(ctx, StateConnected, nil)
+		e.log.Info().Int("attempt", attempt+1).Msg("Connected XMPP account")
 
 		runCtx, cancel := context.WithCancel(ctx)
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
 		// Re-send room joins before starting the outbox so queued group messages
-		// cannot overtake the presence that joins their room.
+		// cannot overtake the presence that joins their room. The per-room gate
+		// still prevents sends until status 110 confirms each join.
 		e.rejoinRooms(runCtx, conn)
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		e.startAllArchiveSyncs(runCtx)
@@ -144,14 +182,41 @@ func (e *Engine) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			break
 		}
+		if e.cfg.Now().Sub(connectedAt) >= e.cfg.StableSession {
+			attempt = 0
+		}
 		attempt++
-		e.log.Warn().Err(firstErr).Msg("XMPP connection lost")
+		e.log.Warn().Err(firstErr).Int("attempt", attempt).Dur("session_duration", e.cfg.Now().Sub(connectedAt)).Msg("XMPP connection lost")
 		e.setState(ctx, StateDisconnected, firstErr)
 	}
+	e.log.Info().Msg("Stopped XMPP account")
 	e.setState(ctx, StateDisconnected, nil)
 	e.mu.Lock()
 	e.runCtx = nil
 	e.mu.Unlock()
+}
+
+func (e *Engine) abandonPreviousProcess(ctx context.Context) {
+	recovery, ok := e.store.(reliability.OutboxRecovery)
+	if !ok {
+		return
+	}
+	jobs, err := recovery.AbandonUnfinished(ctx, e.cfg.Account, "bridge process restarted before send was accepted")
+	if err != nil {
+		e.log.Error().Err(err).Msg("Failed to quarantine unfinished XMPP sends")
+		return
+	}
+	sink, _ := e.sink.(ResultSink)
+	for i := range jobs {
+		var event messaging.Event
+		if err := json.Unmarshal(jobs[i].Payload, &event); err != nil {
+			e.log.Warn().Str("job_id", jobs[i].ID).Msg("Abandoned send has an unreadable payload")
+			continue
+		}
+		if sink != nil {
+			sink.HandleSendResult(ctx, &event, reliability.JobAbandoned, errors.New("send was not confirmed before the bridge restarted"))
+		}
+	}
 }
 
 func wait(ctx context.Context, d time.Duration) bool {
@@ -225,85 +290,11 @@ func (e *Engine) makeJob(event *messaging.Event, now time.Time) (reliability.Job
 		Account:     e.cfg.Account.Bare(),
 		Kind:        string(event.Kind),
 		DedupKey:    dedup,
+		Portal:      event.Chat.PortalID(),
 		Payload:     payload,
 		State:       reliability.JobQueued,
 		NextAttempt: now,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}, nil
-}
-
-// Wait returns once the job is sent or dead-lettered, or when ctx expires. A
-// dead-lettered job is returned with ErrJobDead wrapped in the error.
-func (e *Engine) Wait(ctx context.Context, jobID string) (reliability.Job, error) {
-	for {
-		job, err := e.store.Get(ctx, jobID)
-		if err != nil {
-			return reliability.Job{}, err
-		}
-		switch job.State {
-		case reliability.JobSent:
-			return job, nil
-		case reliability.JobDead:
-			return job, fmt.Errorf("%w: %s", ErrJobDead, job.LastError)
-		}
-		ch, err := e.subscribe(jobID)
-		if err != nil {
-			return reliability.Job{}, err
-		}
-		// Close the lost-wakeup window: the job may have completed between
-		// Get and subscribe. Re-check after subscribing so a completion either
-		// appears in the store or closes ch.
-		current, err := e.store.Get(ctx, jobID)
-		if err != nil {
-			e.unsubscribe(jobID, ch)
-			return reliability.Job{}, err
-		}
-		if current.State == reliability.JobSent {
-			e.unsubscribe(jobID, ch)
-			return current, nil
-		}
-		if current.State == reliability.JobDead {
-			e.unsubscribe(jobID, ch)
-			return current, fmt.Errorf("%w: %s", ErrJobDead, current.LastError)
-		}
-		select {
-		case <-ctx.Done():
-			e.unsubscribe(jobID, ch)
-			return current, ctx.Err()
-		case <-ch:
-		}
-	}
-}
-
-func (e *Engine) subscribe(jobID string) (chan struct{}, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	ch := make(chan struct{})
-	set := e.waiters[jobID]
-	if set == nil {
-		set = make(map[chan struct{}]struct{})
-		e.waiters[jobID] = set
-	}
-	set[ch] = struct{}{}
-	return ch, nil
-}
-
-func (e *Engine) unsubscribe(jobID string, ch chan struct{}) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delete(e.waiters[jobID], ch)
-	if len(e.waiters[jobID]) == 0 {
-		delete(e.waiters, jobID)
-	}
-}
-
-func (e *Engine) notify(jobID string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for ch := range e.waiters[jobID] {
-		close(ch)
-		delete(e.waiters[jobID], ch)
-	}
-	delete(e.waiters, jobID)
 }

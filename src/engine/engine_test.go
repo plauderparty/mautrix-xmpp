@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
@@ -247,7 +250,7 @@ func TestFailedMatrixHandoffCanBeRetried(t *testing.T) {
 	eventually(t, "retry delivery", func() bool { return sink.count() == 1 })
 }
 
-func TestOutboxDrainsAfterOfflineEnqueueAndRestart(t *testing.T) {
+func TestOutboxDrainsWhenStartedAfterEnqueue(t *testing.T) {
 	ctx := context.Background()
 	conn := newFakeConn()
 	e, _, _, store := newTestEngine(conn)
@@ -262,19 +265,11 @@ func TestOutboxDrainsAfterOfflineEnqueueAndRestart(t *testing.T) {
 	if job, _ := store.Get(ctx, jobID); job.State != reliability.JobQueued {
 		t.Fatalf("job state = %q", job.State)
 	}
-	// Simulate a process restart with the same persistent store.
-	restarted := New(e.cfg, &fakeDialer{conns: []Connection{conn}}, store, newSink(), zerolog.Nop())
-	startEngine(t, restarted)
-
-	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	job, err := restarted.Wait(waitCtx, jobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.State != reliability.JobSent || job.Attempts != 1 {
-		t.Fatalf("unexpected completed job: %#v", job)
-	}
+	startEngine(t, e)
+	eventually(t, "queued job sent", func() bool {
+		job, err := store.Get(ctx, jobID)
+		return err == nil && job.State == reliability.JobSent && job.Attempts == 1
+	})
 	select {
 	case stanza := <-conn.sent:
 		if stanza.Attr("id") != "out-1" || stanza.Child(xmppwire.NSClient, "body").Text != "queued while offline" {
@@ -284,7 +279,7 @@ func TestOutboxDrainsAfterOfflineEnqueueAndRestart(t *testing.T) {
 		t.Fatal("outbox job was not sent")
 	}
 	// Enqueuing the same origin again must not create a second job.
-	if again, err := restarted.Enqueue(ctx, event); err != nil || again != jobID {
+	if again, err := e.Enqueue(ctx, event); err != nil || again != jobID {
 		t.Fatalf("re-enqueue = %q, %v", again, err)
 	}
 }
@@ -302,15 +297,10 @@ func TestOutboxRetriesTransientSendFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	job, err := e.Wait(ctx, jobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.Attempts != 2 || job.State != reliability.JobSent {
-		t.Fatalf("job = %#v", job)
-	}
+	eventually(t, "retried job sent", func() bool {
+		job, err := e.store.Get(context.Background(), jobID)
+		return err == nil && job.State == reliability.JobSent && job.Attempts == 2
+	})
 	select {
 	case <-conn.sent:
 	default:
@@ -840,5 +830,272 @@ func TestSelfNickChangeKeepsOtherOccupants(t *testing.T) {
 	eventually(t, "new self nick", func() bool { return e.isSelfOccupant(room, "newme", "newme") })
 	if len(e.Occupants(room)) != 2 {
 		t.Fatalf("other occupants were lost on self nick change: %#v", e.Occupants(room))
+	}
+}
+
+type ackingConn struct {
+	*fakeConn
+	mu    sync.Mutex
+	acked []*xmppwire.Element
+}
+
+func (a *ackingConn) Acknowledge(stanza *xmppwire.Element) error {
+	a.mu.Lock()
+	a.acked = append(a.acked, stanza)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *ackingConn) ackCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.acked)
+}
+
+func TestInboundIsAcknowledgedOnlyAfterDurableSpool(t *testing.T) {
+	base := newFakeConn()
+	conn := &ackingConn{fakeConn: base}
+	e, _, sink, _ := newTestEngine(conn)
+	sink.fail = 1
+	startEngine(t, e)
+	conn.in <- directMessage("spool-1")
+	eventually(t, "message is acknowledged before Matrix delivery", func() bool { return conn.ackCount() == 1 })
+	// The failed sink attempt must not make the stanza replay necessary: the
+	// inbox retries it independently of the XMPP acknowledgement.
+	eventually(t, "spooled message is retried", func() bool { return sink.count() == 1 })
+	if got := conn.ackCount(); got != 1 {
+		t.Fatalf("message was acknowledged %d times", got)
+	}
+}
+
+type ambiguousConn struct {
+	*fakeConn
+	sends int
+}
+
+func (a *ambiguousConn) Send(ctx context.Context, stanza *xmppwire.Element) error {
+	a.sends++
+	if stanza.Name.Local == "message" {
+		return xmppconn.ErrAmbiguousSend
+	}
+	return a.fakeConn.Send(ctx, stanza)
+}
+
+func TestAmbiguousSendIsNotRetried(t *testing.T) {
+	conn := &ambiguousConn{fakeConn: newFakeConn()}
+	dialer := &fakeDialer{conns: []Connection{conn}}
+	store := reliability.NewMemoryStore()
+	cfg := Config{
+		Account: account, Reconnect: reliability.BackoffConfig{Base: time.Millisecond, Max: time.Millisecond},
+		ClaimInterval: time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}
+	e := New(cfg, dialer, store, newSink(), zerolog.Nop())
+	startEngine(t, e)
+	jobID, err := e.Enqueue(context.Background(), &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(peer),
+		Sender: account, OriginID: "ambiguous", Body: "once",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "ambiguous job becomes terminal", func() bool {
+		job, err := store.Get(context.Background(), jobID)
+		return err == nil && job.State == reliability.JobUncertain
+	})
+	time.Sleep(20 * time.Millisecond)
+	if conn.sends != 1 {
+		t.Fatalf("ambiguous message was sent %d times", conn.sends)
+	}
+}
+
+type blockingConn struct {
+	*fakeConn
+	blockBody string
+	started   chan struct{}
+	release   chan struct{}
+	once      sync.Once
+}
+
+func (b *blockingConn) Send(ctx context.Context, stanza *xmppwire.Element) error {
+	if body := stanza.Child(xmppwire.NSClient, "body"); body != nil && body.Text == b.blockBody {
+		b.once.Do(func() { close(b.started) })
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.closed:
+			return errors.New("closed")
+		}
+	}
+	return b.fakeConn.Send(ctx, stanza)
+}
+
+func TestOneBlockedPortalDoesNotBlockAnother(t *testing.T) {
+	conn := &blockingConn{fakeConn: newFakeConn(), blockBody: "slow", started: make(chan struct{}), release: make(chan struct{})}
+	otherPeer := identity.MustParseJID("other@example.org")
+	dialer := &fakeDialer{conns: []Connection{conn}}
+	store := reliability.NewMemoryStore()
+	e := New(Config{
+		Account: account, Reconnect: reliability.BackoffConfig{Base: time.Millisecond, Max: time.Millisecond},
+		ClaimInterval: time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}, dialer, store, newSink(), zerolog.Nop())
+	startEngine(t, e)
+	ctx := context.Background()
+	if _, err := e.Enqueue(ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(peer),
+		Sender: account, OriginID: "slow-portal", Body: "slow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-conn.started
+	if _, err := e.Enqueue(ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(otherPeer),
+		Sender: account, OriginID: "fast-portal", Body: "fast",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case stanza := <-conn.sent:
+		if stanza.Attr("id") != "fast-portal" {
+			t.Fatalf("unexpected first stanza %q", stanza.Attr("id"))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second portal was blocked by the first")
+	}
+	close(conn.release)
+}
+
+type permanentDialer struct {
+	done chan struct{}
+}
+
+func (d *permanentDialer) Dial(context.Context, identity.JID) (Connection, error) {
+	close(d.done)
+	return nil, xmppconn.Permanent("credentials", errors.New("rejected"))
+}
+
+func TestPermanentDialFailureStopsReconnect(t *testing.T) {
+	dialer := &permanentDialer{done: make(chan struct{})}
+	store := reliability.NewMemoryStore()
+	e := New(Config{Account: account}, dialer, store, newSink(), zerolog.Nop())
+	done := make(chan struct{})
+	go func() {
+		e.Run(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("permanent authentication failure kept retrying")
+	}
+}
+
+type timeoutDialer struct{}
+
+func (timeoutDialer) Dial(ctx context.Context, _ identity.JID) (Connection, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDialAttemptHasBoundedTimeout(t *testing.T) {
+	store := reliability.NewMemoryStore()
+	e := New(Config{Account: account, ConnectTimeout: 20 * time.Millisecond, Reconnect: reliability.BackoffConfig{
+		Base: time.Millisecond, Max: time.Millisecond,
+	}}, timeoutDialer{}, store, newSink(), zerolog.Nop())
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	e.Run(ctx)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("dial timeout was not bounded: %v", elapsed)
+	}
+}
+
+func TestGroupSendWaitsForConfirmedJoin(t *testing.T) {
+	room := identity.MustParseJID("room@conference.example.org")
+	conn := newFakeConn()
+	dialer := &fakeDialer{conns: []Connection{conn}}
+	store := reliability.NewMemoryStore()
+	if err := store.PutMUC(context.Background(), account, reliability.MUCSubscription{Room: room, Nick: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	e := New(Config{
+		Account: account, Reconnect: reliability.BackoffConfig{Base: time.Millisecond, Max: time.Millisecond},
+		ClaimInterval: time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}, dialer, store, newSink(), zerolog.Nop())
+	startEngine(t, e)
+	select {
+	case stanza := <-conn.sent:
+		if stanza.Name.Local != "presence" || !strings.HasPrefix(stanza.Attr("to"), room.String()+"/") {
+			t.Fatalf("expected join presence, got %s to %s", stanza.Name.Local, stanza.Attr("to"))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("join presence not sent")
+	}
+	if _, err := e.Enqueue(context.Background(), &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.GroupChat(room),
+		Sender: account, OccupantID: "occupant", OccupantNick: "me", OriginID: "before-join", Body: "must wait",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	for {
+		select {
+		case stanza := <-conn.sent:
+			if stanza.Name.Local == "message" {
+				t.Fatalf("group message sent before join confirmation: %s", stanza.Attr("id"))
+			}
+		default:
+			goto joined
+		}
+	}
+joined:
+	conn.in <- mucPresence(room.String(), "me", "", "owner", "moderator", "", "110")
+	select {
+	case stanza := <-conn.sent:
+		if stanza.Attr("id") != "before-join" {
+			t.Fatalf("unexpected stanza after join: %q", stanza.Attr("id"))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("group message was not released after join confirmation")
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestInboundLogsDoNotContainMessageBodies(t *testing.T) {
+	conn := newFakeConn()
+	var logs lockedBuffer
+	log := zerolog.New(&logs).Level(zerolog.DebugLevel)
+	store := reliability.NewMemoryStore()
+	e := New(Config{
+		Account: account, AutoReceipts: true,
+		Reconnect:     reliability.BackoffConfig{Base: time.Millisecond, Max: time.Millisecond},
+		ClaimInterval: time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}, &fakeDialer{conns: []Connection{conn}}, store, newSink(), log)
+	startEngine(t, e)
+	msg := directMessage("log-secret")
+	if body := msg.Child(xmppwire.NSClient, "body"); body != nil {
+		body.Text = "body-must-not-be-logged"
+	}
+	conn.in <- msg
+	eventually(t, "message logged", func() bool { return strings.Contains(logs.String(), "Inbound XMPP event handed to bridgev2") })
+	if strings.Contains(logs.String(), "body-must-not-be-logged") {
+		t.Fatal("message body appeared in logs")
 	}
 }

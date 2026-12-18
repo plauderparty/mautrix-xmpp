@@ -11,23 +11,13 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 )
 
-// Connection is one authenticated XMPP session. Next blocks until the next
-// top-level stanza and must unblock when ctx is cancelled or the stream dies.
-// Send and Next may be called concurrently but only one Next reader may exist.
-type Connection interface {
-	Send(ctx context.Context, stanza *xmppwire.Element) error
-	Next(ctx context.Context) (*xmppwire.Element, error)
-	Close() error
-}
-
-// Dialer establishes a fresh authenticated session for an account. It must
-// perform TLS and SASL before returning. Reconnection is the engine's job.
-type Dialer interface {
-	Dial(ctx context.Context, account identity.JID) (Connection, error)
-}
+// Connection and Dialer are aliases of the transport boundary package so the
+// engine and transport do not depend on each other.
+type Connection = xmppconn.Connection
+type Dialer = xmppconn.Dialer
 
 // Sink hands accepted events to the Matrix side. HandleEvent must durably
 // enqueue the event before returning; returning an error releases the inbound
@@ -53,6 +43,13 @@ type StateSink interface {
 	HandleConnectionState(ctx context.Context, state State, err error)
 }
 
+// ResultSink is optionally implemented by a Sink to receive the final outcome
+// of a send. It is called exactly once for sent, dead, uncertain and abandoned
+// jobs, from a single engine worker rather than a goroutine per message.
+type ResultSink interface {
+	HandleSendResult(ctx context.Context, event *messaging.Event, state reliability.JobState, err error)
+}
+
 // Store is the complete persistence contract used by the account runtime.
 type Store interface {
 	reliability.Outbox
@@ -60,14 +57,16 @@ type Store interface {
 	reliability.EchoStore
 	reliability.MUCStore
 	reliability.CursorStore
+	reliability.InboxStore
 }
 
 type State string
 
 const (
-	StateConnecting   State = "connecting"
-	StateConnected    State = "connected"
-	StateDisconnected State = "disconnected"
+	StateConnecting     State = "connecting"
+	StateConnected      State = "connected"
+	StateDisconnected   State = "disconnected"
+	StateBadCredentials State = "bad_credentials"
 )
 
 // Config contains per-account runtime policy. Zero durations receive safe
@@ -84,6 +83,9 @@ type Config struct {
 	// It exists for tests and explicitly trusted private deployments.
 	AllowPrivateHTTP bool
 	Reconnect        reliability.BackoffConfig
+	ConnectTimeout   time.Duration
+	StableSession    time.Duration
+	OutboundTimeout  time.Duration
 	ClaimInterval    time.Duration
 	MAMPageSize      int
 	Now              func() time.Time

@@ -17,7 +17,7 @@ type Config struct {
 	OpenDMs              bool     `yaml:"open_dms"`
 	AutoReceipts         bool     `yaml:"auto_receipts"`
 	EncryptionKeyFile    string   `yaml:"encryption_key_file"`
-	SendTimeout          Duration `yaml:"send_timeout"`
+	PendingTimeout       Duration `yaml:"pending_timeout"`
 	BackfillCount        int      `yaml:"backfill_count"`
 	UploadService        string   `yaml:"upload_service"`
 }
@@ -38,8 +38,17 @@ func (c *Config) Validate() error {
 	if c.EncryptionKeyFile == "" {
 		return fmt.Errorf("connector.encryption_key_file must point to a base64 32-byte key file")
 	}
-	if c.SendTimeout < 0 || c.BackfillCount < 0 {
+	if c.PendingTimeout < 0 || c.BackfillCount < 0 {
 		return fmt.Errorf("connector timing and backfill values cannot be negative")
 	}
 	return nil
+}
+
+// pendingTimeout is how long an initially queued send may remain pending. Once
+// it expires the message is reported as not accepted rather than sent later.
+func (c *Config) pendingTimeout() time.Duration {
+	if c.PendingTimeout <= 0 {
+		return 2 * time.Minute
+	}
+	return time.Duration(c.PendingTimeout)
 }

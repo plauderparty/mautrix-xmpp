@@ -223,3 +223,14 @@ func BuildIQResult(iq *Element) *Element {
 	}
 	return out
 }
+
+// BuildIQError answers an IQ get without forwarding it to the engine's request
+// table. The transport uses it to keep all written stanzas visible to stream
+// management accounting.
+func BuildIQError(req *Element, errType, condition string) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "error").SetAttr("id", req.Attr("id"))
+	errEl := New(NSClient, "error").SetAttr("type", errType)
+	errEl.Add(New("urn:ietf:params:xml:ns:xmpp-stanzas", condition))
+	iq.Add(errEl)
+	return iq
+}

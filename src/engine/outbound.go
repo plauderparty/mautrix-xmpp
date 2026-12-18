@@ -3,16 +3,28 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
+const outboxClaimBatch = 32
+
+// sendLoop dispatches one job per portal concurrently. The store guarantees
+// that only the oldest unfinished job of a portal is claimed, so a failed
+// portal never overtakes itself or blocks unrelated portals.
 func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	for {
 		select {
 		case <-ctx.Done():
@@ -20,65 +32,136 @@ func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 		case <-timer.C:
 		case <-e.wake:
 		}
-		// Drain an extra wakeup so a burst of enqueues does not cause a spin.
 		select {
 		case <-e.wake:
 		default:
 		}
-		sent, err := e.sendOne(ctx, conn)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		jobs, err := e.store.ClaimDue(ctx, e.cfg.Account, e.cfg.Now(), outboxClaimBatch)
 		if err != nil {
-			e.log.Warn().Err(err).Msg("Outbox attempt failed")
+			e.log.Warn().Err(err).Msg("Failed to claim XMPP outbox jobs")
 		}
-		if sent {
-			// Immediately look for the next due job, preserving account order.
-			timer.Reset(0)
-		} else {
-			timer.Reset(e.cfg.ClaimInterval)
+		for i := range jobs {
+			job := jobs[i]
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				e.sendClaimed(ctx, conn, job)
+			}()
 		}
+		// Polling also picks up retries and jobs whose portal was busy during
+		// the previous pass. A wake signal makes the common case immediate.
+		timer.Reset(e.cfg.ClaimInterval)
 	}
 }
 
-// sendOne claims at most one job. Account-wide serialization keeps messages
-// in one portal ordered even when one portal's send is slow or failing.
-func (e *Engine) sendOne(ctx context.Context, conn Connection) (bool, error) {
-	jobs, err := e.store.ClaimDue(ctx, e.cfg.Account, e.cfg.Now(), 1)
-	if err != nil {
-		return false, fmt.Errorf("claim outbox job: %w", err)
-	}
-	if len(jobs) == 0 {
-		return false, nil
-	}
-	job := jobs[0]
+func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliability.Job) {
 	var event messaging.Event
 	if err := json.Unmarshal(job.Payload, &event); err != nil {
-		_ = e.store.DeadLetter(ctx, job.ID, "invalid outbox payload: "+err.Error())
-		e.notify(job.ID)
-		return true, fmt.Errorf("decode job %s: %w", job.ID, err)
+		e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbox payload: %w", err))
+		return
 	}
 	event.Account = job.Account
 	event.AllowHTTPAttachments = e.cfg.AllowHTTP
+	if ctx.Err() != nil {
+		// The session ended before this worker started writing. Nothing reached
+		// the wire, so it is safe to keep the job queued for the next session.
+		e.retryJob(job, 0, "session ended before send")
+		return
+	}
+	if e.cfg.OutboundTimeout > 0 && e.cfg.Now().Sub(job.CreatedAt) > e.cfg.OutboundTimeout {
+		e.finishJob(job, &event, reliability.JobDead, errors.New("message expired before it could be sent"))
+		return
+	}
+
+	if event.Chat.Kind == messaging.ChatGroup && !e.isRoomJoined(event.Chat.Peer) {
+		e.requestJoin(ctx, conn, event.Chat.Peer)
+		e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")
+		return
+	}
 	stanza, err := xmppwire.BuildMessage(&event)
 	if err != nil {
-		_ = e.store.DeadLetter(ctx, job.ID, "invalid outbound event: "+err.Error())
-		e.notify(job.ID)
-		return true, fmt.Errorf("build job %s: %w", job.ID, err)
+		e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbound event: %w", err))
+		return
 	}
 	if err := conn.Send(ctx, stanza); err != nil {
-		delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
-		retryErr := e.store.Retry(ctx, job.ID, e.cfg.Now().Add(delay), err.Error())
-		if retryErr != nil {
-			return true, fmt.Errorf("send job %s failed (%v), and retry bookkeeping failed: %w", job.ID, err, retryErr)
+		// A write without an acknowledgement is ambiguous. Retrying it can
+		// duplicate a message if the server did process the first copy.
+		if errors.Is(err, xmppconn.ErrAmbiguousSend) || ctx.Err() != nil {
+			e.finishJob(job, &event, reliability.JobUncertain, fmt.Errorf("send outcome unknown: %w", err))
+			return
 		}
-		return true, fmt.Errorf("send job %s: %w", job.ID, err)
+		delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
+		e.log.Debug().Err(err).Str("job_id", job.ID).Dur("retry_in", delay).Msg("XMPP send failed; retrying")
+		e.retryJob(job, delay, err.Error())
+		return
 	}
-	if err := e.store.Complete(ctx, job.ID, event.OriginID); err != nil {
-		// The stanza may already be on the wire. Leaving the claim in place
-		// allows lease recovery to resend with the same origin ID.
-		return true, fmt.Errorf("record send of job %s: %w", job.ID, err)
+	e.finishJob(job, &event, reliability.JobSent, nil)
+}
+
+func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state reliability.JobState, cause error) {
+	// Bookkeeping uses a fresh context: the session context is usually already
+	// cancelled when an ambiguous send is detected, but the state change must
+	// still be recorded before reconnect or shutdown continues.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var err error
+	switch state {
+	case reliability.JobSent:
+		err = e.store.Complete(ctx, job.ID, event.OriginID)
+	case reliability.JobDead:
+		err = e.store.DeadLetter(ctx, job.ID, cause.Error())
+	case reliability.JobUncertain:
+		if uncertain, ok := e.store.(reliability.UncertainOutbox); ok {
+			err = uncertain.MarkUncertain(ctx, job.ID, cause.Error())
+		} else {
+			err = e.store.DeadLetter(ctx, job.ID, cause.Error())
+		}
 	}
-	e.notify(job.ID)
-	return true, nil
+	if err != nil {
+		e.log.Error().Err(err).Str("job_id", job.ID).Str("outcome", string(state)).Msg("Failed to record XMPP send outcome")
+		return
+	}
+	if state == reliability.JobSent {
+		e.log.Debug().Str("job_id", job.ID).Str("origin_id", event.OriginID).Msg("XMPP send accepted by the server")
+	} else {
+		e.log.Warn().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send ended without acceptance")
+	}
+	if sink, ok := e.sink.(ResultSink); ok {
+		sink.HandleSendResult(ctx, event, state, cause)
+	}
+}
+
+func (e *Engine) retryJob(job reliability.Job, delay time.Duration, cause string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := e.store.Retry(ctx, job.ID, e.cfg.Now().Add(delay), cause); err != nil {
+		e.log.Error().Err(err).Str("job_id", job.ID).Msg("Failed to reschedule XMPP send")
+	}
+}
+
+func (e *Engine) isRoomJoined(room identity.JID) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state := e.rooms[room.Bare().String()]
+	return state != nil && state.joined
+}
+
+func (e *Engine) requestJoin(ctx context.Context, conn Connection, room identity.JID) {
+	e.mu.Lock()
+	state := e.rooms[room.Bare().String()]
+	var nick string
+	if state != nil && !state.joined && e.cfg.Now().Sub(state.joinAttempt) >= 2*time.Second {
+		nick = state.nick
+		state.joinAttempt = e.cfg.Now()
+	}
+	e.mu.Unlock()
+	if nick == "" {
+		return
+	}
+	if err := conn.Send(ctx, xmppwire.BuildMUCJoin(room.Bare().String(), nick, 0)); err != nil {
+		e.log.Debug().Err(err).Str("room", room.Bare().String()).Msg("MUC join retry could not be sent")
+	}
 }

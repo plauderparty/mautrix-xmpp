@@ -25,23 +25,33 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 		switch stanza.Name.Local {
 		case "message":
 			if err := e.handleMessage(ctx, conn, stanza); err != nil {
-				// A single malformed stanza must not tear down the session.
+				if errors.Is(err, ErrStorage) {
+					return err
+				}
+				// A malformed stanza cannot become valid by replaying it. Drop it
+				// and acknowledge so it cannot poison every reconnect.
 				e.log.Warn().Err(err).Msg("Ignoring undecodable message stanza")
+				acknowledge(conn, stanza)
 			}
 		case "iq":
 			e.handleIQ(stanza)
+			acknowledge(conn, stanza)
 		case "presence":
 			e.handleMUCPresence(ctx, stanza)
 			if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok && err == nil {
 				e.handleMUCSubject(ctx, room, subject)
 			}
+			acknowledge(conn, stanza)
 		}
 	}
 }
 
 func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmppwire.Element) error {
+	// Successful paths acknowledge explicitly. The caller only acknowledges
+	// errors, so a stanza is never reported handled twice.
 	if fin, ok := xmppwire.DecodeMAMFin(stanza); ok {
 		e.completeQuery(fin)
+		acknowledge(conn, stanza)
 		return nil
 	}
 	if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok {
@@ -49,11 +59,13 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			e.handleMUCSubject(ctx, room, subject)
 		}
 		if stanza.Child("", "body") == nil && stanza.Child(xmppwire.NSClient, "body") == nil {
+			acknowledge(conn, stanza)
 			return nil
 		}
 	}
 	info, err := xmppwire.InspectMessage(stanza)
 	if errors.Is(err, xmppwire.ErrNotMessage) {
+		acknowledge(conn, stanza)
 		return nil
 	}
 	if err != nil {
@@ -71,6 +83,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		Now:          e.cfg.Now(),
 	})
 	if errors.Is(err, xmppwire.ErrNotMessage) {
+		acknowledge(conn, stanza)
 		return nil
 	}
 	if err != nil {
@@ -86,6 +99,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 	}
 	if e.captureArchiveEvent(ctx, info, event) {
+		acknowledge(conn, stanza)
 		return nil
 	}
 
@@ -95,38 +109,27 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			return fmt.Errorf("check bridge echo suppression: %w", err)
 		}
 		if suppressed {
+			acknowledge(conn, stanza)
 			return nil
 		}
 	}
 
 	event.RemoteID = assignRemoteID(event)
 
-	keys := event.DedupKeys()
-	first, err := e.store.Claim(ctx, keys, e.cfg.Now())
+	id, inserted, err := e.persistInbound(ctx, event)
 	if err != nil {
-		return fmt.Errorf("claim inbound identifiers: %w", err)
+		return err
 	}
-	if !first {
+	// The stanza is durable now. Acknowledge before doing potentially slow
+	// Matrix-side work; a later crash will replay from the inbox instead of
+	// asking the XMPP server to redeliver to a process that may have acked it.
+	acknowledge(conn, stanza)
+	if !inserted {
 		return nil
 	}
-	if err := e.sink.HandleEvent(ctx, event); err != nil {
-		if releaseErr := e.store.Release(ctx, keys); releaseErr != nil {
-			e.log.Warn().Err(releaseErr).Msg("Failed to release inbound claim")
-		}
-		return fmt.Errorf("hand event to Matrix side: %w", err)
-	}
-	if err := e.store.Commit(ctx, keys); err != nil {
-		return fmt.Errorf("commit inbound identifiers: %w", err)
-	}
-
-	// Receipts are best-effort and only meaningful for direct inbound messages.
-	if e.cfg.AutoReceipts && event.Kind == messaging.EventMessage && event.ReceiptRequested &&
-		chat.Kind == messaging.ChatDirect && event.RawID != "" && !event.Sender.Bare().EqualBare(e.cfg.Account) {
-		to := event.Sender
-		to.Resource = event.SenderResource
-		if err := conn.Send(ctx, xmppwire.BuildReceipt(to.String(), event.RawID)); err != nil {
-			e.log.Debug().Err(err).Msg("Failed to send XEP-0184 receipt")
-		}
+	if err := e.deliverEvent(ctx, event); err != nil {
+		e.log.Warn().Err(err).Str("inbox_id", id).Msg("Inbound event delivery deferred")
+		e.scheduleInboxRetry(id, 1, err)
 	}
 	return nil
 }

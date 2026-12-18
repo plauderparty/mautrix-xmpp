@@ -4,6 +4,7 @@ CREATE TABLE mautrix_xmpp_outbox (
     account      TEXT NOT NULL,
     kind         TEXT NOT NULL,
     dedup_key    TEXT NOT NULL,
+    portal       TEXT NOT NULL DEFAULT '',
     payload      TEXT NOT NULL,
     state        TEXT NOT NULL,
     attempts     BIGINT NOT NULL DEFAULT 0,
@@ -16,6 +17,7 @@ CREATE TABLE mautrix_xmpp_outbox (
 );
 
 CREATE INDEX mautrix_xmpp_outbox_due ON mautrix_xmpp_outbox (account, state, next_attempt);
+CREATE INDEX mautrix_xmpp_outbox_portal ON mautrix_xmpp_outbox (account, portal, state, next_attempt);
 
 CREATE TABLE mautrix_xmpp_seen (
     dedup_key  TEXT PRIMARY KEY,
@@ -54,3 +56,17 @@ CREATE TABLE mautrix_xmpp_cursors (
     value   TEXT NOT NULL,
     PRIMARY KEY (account, scope)
 );
+
+CREATE TABLE mautrix_xmpp_inbox (
+    id           TEXT PRIMARY KEY,
+    account      TEXT NOT NULL,
+    chat         TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    attempts     BIGINT NOT NULL DEFAULT 0,
+    next_attempt BIGINT NOT NULL,
+    last_error   TEXT NOT NULL DEFAULT '',
+    created_at   BIGINT NOT NULL,
+    updated_at   BIGINT NOT NULL
+);
+
+CREATE INDEX mautrix_xmpp_inbox_due ON mautrix_xmpp_inbox (account, next_attempt, created_at);

@@ -49,11 +49,11 @@ func TestValidateLoginInput(t *testing.T) {
 
 func TestConfigDurationAndValidation(t *testing.T) {
 	var cfg Config
-	if err := yaml.Unmarshal([]byte("send_timeout: 3s\nbackfill_count: 20\n"), &cfg); err != nil {
+	if err := yaml.Unmarshal([]byte("pending_timeout: 3s\nbackfill_count: 20\n"), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SendTimeout != Duration(3_000_000_000) {
-		t.Fatalf("send timeout = %v", cfg.SendTimeout)
+	if cfg.PendingTimeout != Duration(3_000_000_000) {
+		t.Fatalf("send timeout = %v", cfg.PendingTimeout)
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("config without an encryption key accepted")

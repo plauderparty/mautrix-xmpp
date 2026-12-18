@@ -33,9 +33,6 @@ var (
 func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
-	// Every login receives its own private Matrix space. This is the "space per
-	// XMPP account" behavior and also gives users a place to find new rooms.
-	bridge.Config.PersonalFilteringSpaces = true
 }
 
 func (c *Connector) Start(ctx context.Context) error {
@@ -78,7 +75,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "allow_real_jid")
 	helper.Copy(up.Bool, "open_dms")
 	helper.Copy(up.Bool, "auto_receipts")
-	helper.Copy(up.Str, "send_timeout")
+	helper.Copy(up.Str, "pending_timeout")
 	helper.Copy(up.Int, "backfill_count")
 }
 
@@ -89,6 +86,13 @@ func (c *Connector) ValidateConfig() error {
 func (c *Connector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 	return &bridgev2.NetworkGeneralCapabilities{
 		TypingRepeatInterval: 5 * time.Second,
+		OutgoingMessageTimeouts: &bridgev2.OutgoingTimeoutConfig{
+			CheckInterval: 5 * time.Second,
+			NoAckTimeout:  c.Config.pendingTimeout() + 30*time.Second,
+			NoAckMessage:  "The XMPP server did not confirm the message in time.",
+			NoEchoTimeout: 30 * time.Second,
+			NoEchoMessage: "The XMPP server accepted the message, but no confirmation was received.",
+		},
 		Provisioning: bridgev2.ProvisioningCapabilities{
 			ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
 				CreateDM:       true,

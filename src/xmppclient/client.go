@@ -1,6 +1,6 @@
-// Package xmppclient adapts Mellium XMPP sessions to the account engine's
-// Connection contract. It performs TLS before SASL and never falls back to
-// cleartext authentication.
+// Package xmppclient adapts a Mellium XMPP session to the account engine's
+// transport contract. TLS is mandatory before SASL, and optional protocol
+// features are used only after negotiation.
 package xmppclient
 
 import (
@@ -10,16 +10,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/rs/zerolog"
 	"mellium.im/sasl"
 	"mellium.im/xmlstream"
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+const (
+	defaultPingInterval = 60 * time.Second
+	defaultPingTimeout  = 15 * time.Second
+	defaultAckTimeout   = 30 * time.Second
+	featureTimeout      = 5 * time.Second
 )
 
 // Credentials configures one XMPP account. Password is held in memory only for
@@ -32,14 +43,37 @@ type Credentials struct {
 	TLSConfig *tls.Config
 }
 
-// Dialer implements engine.Dialer.
+// Dialer implements the engine transport contract.
 type Dialer struct {
-	Creds Credentials
+	Creds        Credentials
+	Log          zerolog.Logger
+	PingInterval time.Duration
+	PingTimeout  time.Duration
+	AckTimeout   time.Duration
 }
 
-var _ engine.Dialer = (*Dialer)(nil)
+var _ xmppconn.Dialer = (*Dialer)(nil)
 
-func (d *Dialer) Dial(ctx context.Context, account identity.JID) (engine.Connection, error) {
+func smDiscoveryFeature() xmpp.StreamFeature {
+	return xmpp.StreamFeature{
+		Name:       xml.Name{Space: xmppwire.NSStreamManagement, Local: "sm"},
+		Necessary:  xmpp.Authn,
+		Prohibited: xmpp.Ready,
+		Parse: func(_ context.Context, d *xml.Decoder, _ *xml.StartElement) (bool, interface{}, error) {
+			for {
+				token, err := d.Token()
+				if err != nil {
+					return false, nil, err
+				}
+				if end, ok := token.(xml.EndElement); ok && end.Name.Space == xmppwire.NSStreamManagement {
+					return false, nil, nil
+				}
+			}
+		},
+	}
+}
+
+func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Connection, error) {
 	if !account.Bare().EqualBare(d.Creds.Account) {
 		return nil, fmt.Errorf("dialer credential account does not match requested account")
 	}
@@ -66,8 +100,9 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (engine.Connect
 		return nil, fmt.Errorf("build XMPP JID: %w", err)
 	}
 
-	// StartTLS is negotiated before SASL. PLAIN is last and therefore only
-	// reachable inside a verified TLS stream.
+	// StartTLS is negotiated before SASL. Mellium marks the SASL feature as
+	// necessary only after a secure stream, so PLAIN is never reachable in
+	// cleartext even if a server omits StartTLS.
 	session, err := xmpp.DialClientSession(ctx, accountJID,
 		xmpp.StartTLS(tlsConfig),
 		xmpp.SASL("", d.Creds.Password,
@@ -76,91 +111,363 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (engine.Connect
 			sasl.Plain,
 		),
 		xmpp.BindResource(),
+		smDiscoveryFeature(),
 	)
 	if err != nil {
+		if isPermanentAuthError(err) {
+			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
+		}
 		return nil, fmt.Errorf("establish XMPP session: %w", err)
 	}
 
-	c := &connection{
-		session: session,
-		events:  make(chan *xmppwire.Element, 64),
-		fatal:   make(chan error, 1),
-		done:    make(chan struct{}),
+	pingInterval := d.PingInterval
+	if pingInterval <= 0 {
+		pingInterval = defaultPingInterval
 	}
-	if err := session.Send(ctx, xmppwire.NewTokenReader(xmppwire.BuildPresence(""))); err != nil {
+	pingTimeout := d.PingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultPingTimeout
+	}
+	ackTimeout := d.AckTimeout
+	if ackTimeout <= 0 {
+		ackTimeout = defaultAckTimeout
+	}
+	c := &connection{
+		session:      session,
+		log:          d.Log,
+		eventNotify:  make(chan struct{}, 1),
+		fatal:        make(chan error, 1),
+		serveEnded:   make(chan struct{}),
+		done:         make(chan struct{}),
+		ackTimeout:   ackTimeout,
+		pingInterval: pingInterval,
+		pingTimeout:  pingTimeout,
+		smEnabledCh:  make(chan error, 1),
+		control:      make(map[string]chan *xmppwire.Element),
+		smWaiters:    make(map[uint64]chan struct{}),
+		inboundSeqs:  make(map[*xmppwire.Element]uint64),
+		inboundDone:  make(map[uint64]bool),
+		pings:        make(map[string]chan struct{}),
+	}
+	// Serve owns reading the stream. Start it before enabling optional
+	// features so their responses are handled by the same state machine.
+	go c.serve()
+	if err := c.enableStreamManagement(ctx); err != nil {
+		c.closeTransport()
+		return nil, err
+	}
+	if err := c.Send(ctx, xmppwire.BuildPresence("")); err != nil {
 		c.closeTransport()
 		return nil, fmt.Errorf("send initial presence: %w", err)
 	}
-	// Carbons enable is a stream operation. The server's result is consumed by
-	// Serve and ignored; a server without carbons still bridges direct traffic.
-	if err := session.Send(ctx, xmppwire.NewTokenReader(xmppwire.BuildCarbonsEnable("enable-carbons"))); err != nil {
-		c.closeTransport()
-		return nil, fmt.Errorf("enable message carbons: %w", err)
+	// XEP-0280 requires initial presence before carbons are enabled. Failure
+	// to enable carbons is not fatal: MAM catch-up still supplies messages.
+	if err := c.requestControl(ctx, "enable-carbons", xmppwire.BuildCarbonsEnable("enable-carbons")); err != nil {
+		c.log.Debug().Err(err).Msg("Message carbons were not enabled")
+	} else {
+		c.log.Debug().Bool("carbons", true).Msg("Message carbons enabled")
 	}
-	go c.serve()
+	go c.livenessLoop()
 	return c, nil
 }
 
+func isPermanentAuthError(err error) bool {
+	if errors.Is(err, sasl.ErrAuthn) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{"not-authorized", "invalid-authzid", "invalid credentials", "authentication failed"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 type connection struct {
-	session  *xmpp.Session
-	events   chan *xmppwire.Element
-	fatal    chan error
-	done     chan struct{}
-	closeOne sync.Once
-	closed   bool
-	closeMu  sync.Mutex
+	session *xmpp.Session
+	log     zerolog.Logger
+
+	eventMu     sync.Mutex
+	eventQueue  []*xmppwire.Element
+	eventNotify chan struct{}
+	fatal       chan error
+	serveEnded  chan struct{}
+	done        chan struct{}
+	closed      atomic.Bool
+	closeOne    sync.Once
+
+	ackTimeout   time.Duration
+	pingInterval time.Duration
+	pingTimeout  time.Duration
+
+	// writeMu orders sequence assignment with the actual stream write. Stream
+	// management counts every stanza, not just messages, so handler responses
+	// must use the same counter as Send.
+	writeMu sync.Mutex
+
+	smMu         sync.Mutex
+	smEnabled    bool
+	smSent       uint64
+	smAcked      uint64
+	smWaiters    map[uint64]chan struct{}
+	smEnabledCh  chan error
+	smEnabledOne sync.Once
+
+	inboundMu    sync.Mutex
+	inboundSeq   uint64
+	inboundAcked uint64
+	inboundDone  map[uint64]bool
+	inboundSeqs  map[*xmppwire.Element]uint64
+
+	pingMu      sync.Mutex
+	pings       map[string]chan struct{}
+	lastInbound atomic.Int64
+
+	controlMu sync.Mutex
+	control   map[string]chan *xmppwire.Element
 }
 
 func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	if stanza == nil {
 		return errors.New("cannot send nil stanza")
 	}
-	c.closeMu.Lock()
-	closed := c.closed
-	c.closeMu.Unlock()
-	if closed {
+	if c.closed.Load() {
 		return errors.New("XMPP connection is closed")
 	}
-	if err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza)); err != nil {
+	c.writeMu.Lock()
+	c.smMu.Lock()
+	enabled := c.smEnabled
+	var seq uint64
+	if enabled {
+		seq = c.smSent + 1
+		c.smSent = seq
+		wait := make(chan struct{})
+		c.smWaiters[seq] = wait
+	}
+	c.smMu.Unlock()
+	err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza))
+	if err != nil {
+		if enabled {
+			c.smMu.Lock()
+			delete(c.smWaiters, seq)
+			c.smMu.Unlock()
+		}
+		c.writeMu.Unlock()
 		return fmt.Errorf("send XMPP stanza: %w", err)
 	}
-	return nil
+	if enabled {
+		// Asking for an acknowledgement avoids waiting for the server's own
+		// batching interval. It is a stream element, not a counted stanza.
+		_ = c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r")))
+	}
+	c.writeMu.Unlock()
+	if !enabled {
+		return nil
+	}
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		waitCtx, cancel = context.WithTimeout(ctx, c.ackTimeout)
+		defer cancel()
+	}
+	c.smMu.Lock()
+	wait := c.smWaiters[seq]
+	alreadyAcked := c.smAcked >= seq
+	c.smMu.Unlock()
+	if alreadyAcked {
+		return nil
+	}
+	select {
+	case <-wait:
+		return nil
+	case <-waitCtx.Done():
+		return fmt.Errorf("%w: %v", xmppconn.ErrAmbiguousSend, waitCtx.Err())
+	case <-c.done:
+		return fmt.Errorf("%w: stream closed before acknowledgement", xmppconn.ErrAmbiguousSend)
+	}
 }
 
 func (c *connection) Next(ctx context.Context) (*xmppwire.Element, error) {
-	select {
-	case stanza, ok := <-c.events:
-		if !ok {
-			select {
-			case err := <-c.fatal:
-				return nil, err
-			default:
-				return nil, io.EOF
-			}
+	for {
+		c.eventMu.Lock()
+		if len(c.eventQueue) > 0 {
+			stanza := c.eventQueue[0]
+			c.eventQueue[0] = nil
+			c.eventQueue = c.eventQueue[1:]
+			c.eventMu.Unlock()
+			return stanza, nil
 		}
-		return stanza, nil
-	case err := <-c.fatal:
-		return nil, err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.done:
+		c.eventMu.Unlock()
 		select {
+		case <-c.eventNotify:
 		case err := <-c.fatal:
 			return nil, err
-		default:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.done:
 			return nil, io.EOF
+		case <-c.serveEnded:
+			// Drain any stanza queued just before the reader stopped before
+			// reporting the stream error.
+			c.eventMu.Lock()
+			empty := len(c.eventQueue) == 0
+			c.eventMu.Unlock()
+			if empty {
+				select {
+				case err := <-c.fatal:
+					return nil, err
+				default:
+					return nil, io.EOF
+				}
+			}
 		}
+	}
+}
+
+func (c *connection) enqueueEvent(stanza *xmppwire.Element) {
+	c.eventMu.Lock()
+	c.eventQueue = append(c.eventQueue, stanza)
+	c.eventMu.Unlock()
+	select {
+	case c.eventNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (c *connection) Acknowledge(stanza *xmppwire.Element) error {
+	c.inboundMu.Lock()
+	seq, ok := c.inboundSeqs[stanza]
+	if ok {
+		delete(c.inboundSeqs, stanza)
+		c.inboundDone[seq] = true
+		for c.inboundDone[c.inboundAcked+1] {
+			c.inboundAcked++
+			delete(c.inboundDone, c.inboundAcked)
+		}
+	}
+	ack := c.inboundAcked
+	c.inboundMu.Unlock()
+	if !ok {
+		return nil
+	}
+	return c.sendAcknowledgement(ack)
+}
+
+func (c *connection) sendAcknowledgement(h uint64) error {
+	if !c.smActive() {
+		return nil
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return nil
+	}
+	el := xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return c.session.Send(ctx, xmppwire.NewTokenReader(el))
+}
+
+func (c *connection) smActive() bool {
+	c.smMu.Lock()
+	defer c.smMu.Unlock()
+	return c.smEnabled
+}
+
+func (c *connection) enableStreamManagement(ctx context.Context) error {
+	if _, ok := c.session.Feature(xmppwire.NSStreamManagement); !ok {
+		c.log.Debug().Msg("XMPP server does not advertise stream management")
+		return nil
+	}
+	c.writeMu.Lock()
+	// resume is deliberately not advertised: this implementation can track
+	// acknowledgements, but it does not yet resume a stream in a new process.
+	err := c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "enable")))
+	c.writeMu.Unlock()
+	if err != nil {
+		return fmt.Errorf("request XMPP stream management: %w", err)
+	}
+	timer := time.NewTimer(featureTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-c.smEnabledCh:
+		if err != nil {
+			// An explicit <failed/> means the server declined cleanly, so the
+			// session can continue in legacy write-accepted mode.
+			c.log.Debug().Err(err).Msg("XMPP stream management was not enabled")
+			return nil
+		}
+		c.log.Debug().Bool("stream_management", true).Msg("XMPP stream management enabled")
+		return nil
+	case <-timer.C:
+		// No response means it is unknown whether counters started. Continuing
+		// would make acknowledgement numbers unsafe.
+		return errors.New("XMPP server did not answer stream management enable")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *connection) livenessLoop() {
+	step := c.pingInterval / 2
+	if step <= 0 {
+		step = time.Millisecond
+	}
+	ticker := time.NewTicker(step)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+		}
+		last := c.lastInbound.Load()
+		if last != 0 && time.Since(time.Unix(0, last)) < c.pingInterval {
+			continue
+		}
+		if err := c.ping(); err != nil {
+			c.log.Debug().Err(err).Msg("XMPP liveness ping failed")
+			c.fail(fmt.Errorf("XMPP liveness check failed: %w", err))
+			c.closeTransport()
+			return
+		}
+	}
+}
+
+func (c *connection) ping() error {
+	id := fmt.Sprintf("mx-ping-%d", time.Now().UnixNano())
+	response := make(chan struct{})
+	c.pingMu.Lock()
+	c.pings[id] = response
+	c.pingMu.Unlock()
+	defer func() {
+		c.pingMu.Lock()
+		delete(c.pings, id)
+		c.pingMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), c.pingTimeout)
+	defer cancel()
+	ping := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	ping.Add(xmppwire.New(xmppwire.NSPing, "ping"))
+	if err := c.Send(ctx, ping); err != nil {
+		return err
+	}
+	select {
+	case <-response:
+		c.lastInbound.Store(time.Now().UnixNano())
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return io.EOF
 	}
 }
 
 func (c *connection) Close() error {
-	c.closeMu.Lock()
-	if c.closed {
-		c.closeMu.Unlock()
+	if c.closed.Swap(true) {
 		return nil
 	}
-	c.closed = true
-	c.closeMu.Unlock()
 	c.closeTransport()
 	return nil
 }
@@ -178,7 +485,7 @@ func (c *connection) closeTransport() {
 }
 
 func (c *connection) serve() {
-	defer close(c.events)
+	defer close(c.serveEnded)
 	err := c.session.Serve(xmpp.HandlerFunc(c.handle))
 	if err != nil && !errors.Is(err, io.EOF) {
 		c.fail(err)
@@ -193,27 +500,211 @@ func (c *connection) fail(err error) {
 }
 
 func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+	if start.Name.Space == xmppwire.NSStreamManagement {
+		return c.handleStreamManagement(reader, start)
+	}
 	dec := xml.NewTokenDecoder(reader)
 	el, err := xmppwire.ParseElement(dec, *start)
 	if err != nil {
 		c.fail(err)
 		return err
 	}
-	// Mellium requires an IQ get to be answered from inside the handler,
-	// otherwise Serve writes a service-unavailable error. Answer pings here so
-	// the response is ordered with the request and not sent twice.
-	if el.Name.Local == "iq" && el.Attr("type") == "get" && el.Child(xmppwire.NSPing, "ping") != nil {
-		return writeTokens(reader, xmppwire.BuildIQResult(el))
-	}
-	// IQ results and errors must reach the engine so RequestIQ callers can
-	// complete. Unknown result IDs are ignored there. IQ gets other than ping
-	// are left for Serve to reject with service-unavailable.
-	select {
-	case c.events <- el:
+	c.lastInbound.Store(time.Now().UnixNano())
+
+	if isStanza(el.Name.Local) {
+		seq := c.nextInboundSequence(el)
+		if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
+			if ch := c.takeControl(el.Attr("id")); ch != nil {
+				ch <- el
+				c.markInboundHandled(seq)
+				return nil
+			}
+		}
+		// IQ results for our liveness pings are consumed here and never reach
+		// the account engine. All IQ gets, including unknown ones, are answered
+		// here so Serve does not write an uncounted automatic error.
+		if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
+			if ch := c.takePing(el.Attr("id")); ch != nil {
+				close(ch)
+				c.markInboundHandled(seq)
+				return nil
+			}
+		}
+		if el.Name.Local == "iq" && el.Attr("type") == "get" {
+			if el.Child(xmppwire.NSPing, "ping") != nil {
+				if err := c.writeStanza(reader, xmppwire.BuildIQResult(el)); err != nil {
+					return err
+				}
+			} else if err := c.writeStanza(reader, xmppwire.BuildIQError(el, "cancel", "service-unavailable")); err != nil {
+				return err
+			}
+			c.markInboundHandled(seq)
+			return nil
+		}
+		if c.closed.Load() {
+			return io.EOF
+		}
+		c.enqueueEvent(el)
+		if el.Name.Local != "message" {
+			c.markInboundHandled(seq)
+		}
 		return nil
+	}
+	if c.closed.Load() {
+		return io.EOF
+	}
+	c.enqueueEvent(el)
+	return nil
+}
+
+func isStanza(local string) bool {
+	return local == "message" || local == "presence" || local == "iq"
+}
+
+func (c *connection) nextInboundSequence(el *xmppwire.Element) uint64 {
+	c.inboundMu.Lock()
+	defer c.inboundMu.Unlock()
+	c.inboundSeq++
+	c.inboundSeqs[el] = c.inboundSeq
+	return c.inboundSeq
+}
+
+func (c *connection) markInboundHandled(seq uint64) {
+	c.inboundMu.Lock()
+	c.inboundDone[seq] = true
+	for c.inboundDone[c.inboundAcked+1] {
+		c.inboundAcked++
+		delete(c.inboundDone, c.inboundAcked)
+	}
+	c.inboundMu.Unlock()
+}
+
+func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+	switch start.Name.Local {
+	case "enabled", "resumed":
+		c.smMu.Lock()
+		c.smEnabled = true
+		c.smMu.Unlock()
+		c.smEnabledOne.Do(func() { c.smEnabledCh <- nil })
+		return c.skipElement(reader, start)
+	case "failed":
+		c.smMu.Lock()
+		c.smEnabled = false
+		c.smMu.Unlock()
+		err := errors.New("stream management failed")
+		c.smEnabledOne.Do(func() { c.smEnabledCh <- err })
+		return c.skipElement(reader, start)
+	case "a":
+		var h uint64
+		if raw := start.Attr; len(raw) > 0 {
+			for _, attr := range raw {
+				if attr.Name.Local == "h" {
+					_, _ = fmt.Sscan(attr.Value, &h)
+				}
+			}
+		}
+		c.applyOutboundAck(h)
+		return c.skipElement(reader, start)
+	case "r":
+		c.inboundMu.Lock()
+		h := c.inboundAcked
+		c.inboundMu.Unlock()
+		c.writeMu.Lock()
+		err := writeTokens(reader, xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h)))
+		c.writeMu.Unlock()
+		return err
+	default:
+		return c.skipElement(reader, start)
+	}
+}
+
+func (c *connection) requestControl(ctx context.Context, id string, stanza *xmppwire.Element) error {
+	ch := make(chan *xmppwire.Element, 1)
+	c.controlMu.Lock()
+	c.control[id] = ch
+	c.controlMu.Unlock()
+	defer func() {
+		c.controlMu.Lock()
+		delete(c.control, id)
+		c.controlMu.Unlock()
+	}()
+	if err := c.Send(ctx, stanza); err != nil {
+		return err
+	}
+	timer := time.NewTimer(featureTimeout)
+	defer timer.Stop()
+	select {
+	case response := <-ch:
+		if response.Attr("type") == "error" {
+			return errors.New("server returned an IQ error")
+		}
+		return nil
+	case <-timer.C:
+		return errors.New("server did not answer the request")
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-c.done:
 		return io.EOF
 	}
+}
+
+func (c *connection) takeControl(id string) chan *xmppwire.Element {
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
+	ch := c.control[id]
+	delete(c.control, id)
+	return ch
+}
+
+// applyOutboundAck records a server acknowledgement. Sequence numbers are
+// cumulative: acknowledging 5 also accepts every lower stanza, and a delayed
+// lower acknowledgement must never move the high-water mark backwards.
+func (c *connection) applyOutboundAck(h uint64) {
+	c.smMu.Lock()
+	defer c.smMu.Unlock()
+	if h > c.smAcked {
+		c.smAcked = h
+	}
+	for seq, wait := range c.smWaiters {
+		if seq <= c.smAcked {
+			close(wait)
+			delete(c.smWaiters, seq)
+		}
+	}
+}
+
+func (c *connection) skipElement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+	for {
+		token, err := reader.Token()
+		if err != nil {
+			return err
+		}
+		if end, ok := token.(xml.EndElement); ok && end.Name == start.Name {
+			return nil
+		}
+	}
+}
+
+func (c *connection) writeStanza(writer xmlstream.TokenWriter, el *xmppwire.Element) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.smMu.Lock()
+	if c.smEnabled {
+		c.smSent++
+	}
+	c.smMu.Unlock()
+	return writeTokens(writer, el)
+}
+
+func (c *connection) takePing(id string) chan struct{} {
+	if !strings.HasPrefix(id, "mx-ping-") {
+		return nil
+	}
+	c.pingMu.Lock()
+	defer c.pingMu.Unlock()
+	ch := c.pings[id]
+	delete(c.pings, id)
+	return ch
 }
 
 func writeTokens(writer xmlstream.TokenWriter, el *xmppwire.Element) error {

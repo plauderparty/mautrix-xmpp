@@ -14,7 +14,7 @@ var testAccount = identity.MustParseJID("me@example.com")
 func newJob(id string, at time.Time) Job {
 	return Job{
 		ID: id, Account: identity.MustParseJID("me@example.com"), Kind: "message",
-		DedupKey: "origin-" + id, Payload: []byte(`{"body":"hi"}`),
+		DedupKey: "origin-" + id, Portal: "portal-" + id, Payload: []byte(`{"body":"hi"}`),
 		State: JobQueued, NextAttempt: at, CreatedAt: at, UpdatedAt: at,
 	}
 }

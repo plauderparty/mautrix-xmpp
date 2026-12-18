@@ -20,9 +20,9 @@ open_dms: false
 # that request one.
 auto_receipts: true
 
-# How long a Matrix send waits for the XMPP write before becoming pending.
-# The durable outbox still delivers it after this timeout.
-send_timeout: 3s
+# How long an initial send may remain pending. After this it is reported as
+# failed instead of being sent later without a Matrix message mapping.
+pending_timeout: 2m
 
 # Number of MAM messages to request per history page. Zero disables automatic
 # backfill. MAM must be supported by the account or room server.

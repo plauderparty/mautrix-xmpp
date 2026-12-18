@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -14,14 +15,15 @@ import (
 )
 
 type mucRoom struct {
-	room       identity.JID
-	nick       string
-	selfID     string
-	selfNick   string
-	subject    string
-	joined     bool
-	everJoined bool
-	occupants  map[string]groups.Occupant
+	room        identity.JID
+	nick        string
+	selfID      string
+	selfNick    string
+	subject     string
+	joined      bool
+	everJoined  bool
+	joinAttempt time.Time
+	occupants   map[string]groups.Occupant
 }
 
 // JoinMUC makes the room desired and waits until the server confirms the
@@ -130,7 +132,10 @@ func (e *Engine) rejoinRooms(ctx context.Context, conn Connection) {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = conn.Send(ctx, xmppwire.BuildMUCJoin(state.room.String(), state.nick, 0))
+		state.joinAttempt = e.cfg.Now()
+		if err := conn.Send(ctx, xmppwire.BuildMUCJoin(state.room.String(), state.nick, 0)); err != nil {
+			e.log.Debug().Err(err).Str("room", state.room.String()).Msg("Failed to send MUC join presence")
+		}
 	}
 }
 

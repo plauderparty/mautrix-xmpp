@@ -27,6 +27,7 @@ type MemoryStore struct {
 	origins map[string]struct{}
 	mucs    map[string]MUCSubscription
 	cursors map[string]string
+	inbox   map[string]InboxItem
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -36,15 +37,18 @@ func NewMemoryStore() *MemoryStore {
 		origins: make(map[string]struct{}),
 		mucs:    make(map[string]MUCSubscription),
 		cursors: make(map[string]string),
+		inbox:   make(map[string]InboxItem),
 	}
 }
 
 var (
-	_ Outbox      = (*MemoryStore)(nil)
-	_ Deduper     = (*MemoryStore)(nil)
-	_ EchoStore   = (*MemoryStore)(nil)
-	_ MUCStore    = (*MemoryStore)(nil)
-	_ CursorStore = (*MemoryStore)(nil)
+	_ Outbox          = (*MemoryStore)(nil)
+	_ Deduper         = (*MemoryStore)(nil)
+	_ EchoStore       = (*MemoryStore)(nil)
+	_ MUCStore        = (*MemoryStore)(nil)
+	_ CursorStore     = (*MemoryStore)(nil)
+	_ InboxStore      = (*MemoryStore)(nil)
+	_ UncertainOutbox = (*MemoryStore)(nil)
 )
 
 func echoKey(account identity.JID, chat, originID string) string {
@@ -88,11 +92,18 @@ func (m *MemoryStore) ClaimDue(_ context.Context, account identity.JID, now time
 	if limit <= 0 {
 		return nil, nil
 	}
-	candidates := make([]Job, 0)
+	oldest := make(map[string]Job)
 	for _, job := range m.jobs {
-		if !job.Account.Bare().EqualBare(account.Bare()) {
+		if !job.Account.Bare().EqualBare(account.Bare()) || (job.State != JobQueued && job.State != JobSending) {
 			continue
 		}
+		current, ok := oldest[job.Portal]
+		if !ok || job.CreatedAt.Before(current.CreatedAt) || (job.CreatedAt.Equal(current.CreatedAt) && job.ID < current.ID) {
+			oldest[job.Portal] = job
+		}
+	}
+	candidates := make([]Job, 0, len(oldest))
+	for _, job := range oldest {
 		due := (job.State == JobQueued && !job.NextAttempt.After(now)) ||
 			(job.State == JobSending && !job.LeaseUntil.After(now))
 		if due {
@@ -101,9 +112,6 @@ func (m *MemoryStore) ClaimDue(_ context.Context, account identity.JID, now time
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		if !a.NextAttempt.Equal(b.NextAttempt) {
-			return a.NextAttempt.Before(b.NextAttempt)
-		}
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.Before(b.CreatedAt)
 		}
@@ -314,4 +322,75 @@ func (m *MemoryStore) ListCursors(_ context.Context, account identity.JID) ([]Cu
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Scope < out[j].Scope })
 	return out, nil
+}
+
+func (m *MemoryStore) PutInbox(_ context.Context, item InboxItem) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.inbox[item.ID]; exists {
+		return false, nil
+	}
+	item.Payload = append([]byte(nil), item.Payload...)
+	m.inbox[item.ID] = item
+	return true, nil
+}
+
+func (m *MemoryStore) ListInboxDue(_ context.Context, account identity.JID, now time.Time, limit int) ([]InboxItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var items []InboxItem
+	for _, item := range m.inbox {
+		if item.Account.Bare().EqualBare(account.Bare()) && !item.NextAttempt.After(now) {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.Before(items[j].CreatedAt)
+		}
+		return items[i].ID < items[j].ID
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func (m *MemoryStore) RetryInbox(_ context.Context, id string, at time.Time, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.inbox[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	item.Attempts++
+	item.NextAttempt = at
+	item.LastError = cause
+	m.inbox[id] = item
+	return nil
+}
+
+func (m *MemoryStore) DeleteInbox(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.inbox, id)
+	return nil
+}
+
+func (m *MemoryStore) MarkUncertain(_ context.Context, id, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.State != JobSending {
+		return ErrJobFinished
+	}
+	job.State = JobUncertain
+	job.LastError = cause
+	job.LeaseUntil = time.Time{}
+	job.UpdatedAt = time.Now()
+	m.jobs[id] = job
+	return nil
 }

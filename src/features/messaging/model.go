@@ -78,6 +78,11 @@ type Event struct {
 	Account identity.JID `json:"account"`
 	Chat    Chat         `json:"chat"`
 
+	// MatrixEventID is set only on outbound intents created from a Matrix
+	// event. It lets a later failure status refer to the original event without
+	// persisting any Matrix client data in the XMPP protocol.
+	MatrixEventID string `json:"matrix_event_id,omitempty"`
+
 	// RemoteID is optional on inbound events and is set by the runtime after
 	// selecting a stable identifier. It is always set on outbound events.
 	RemoteID string `json:"remote_id,omitempty"`
@@ -115,8 +120,9 @@ type Event struct {
 	IsCarbon    bool     `json:"is_carbon,omitempty"`
 	IsMAM       bool     `json:"is_mam,omitempty"`
 	// FromSelf marks a group message sent by the bridge account from another
-	// XMPP client. It is derived by the runtime, never from stanza attributes.
-	FromSelf bool `json:"-"`
+	// XMPP client. It is derived by the runtime from presence state, never from
+	// stanza attributes, and is persisted only in the bridge's inbound spool.
+	FromSelf bool `json:"from_self,omitempty"`
 
 	// AllowHTTPAttachments is a validation policy supplied at the trust
 	// boundary (engine config). It is not trusted from decoded payloads.

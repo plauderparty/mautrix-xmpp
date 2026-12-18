@@ -13,10 +13,12 @@ import (
 type JobState string
 
 const (
-	JobQueued  JobState = "queued"
-	JobSending JobState = "sending"
-	JobSent    JobState = "sent"
-	JobDead    JobState = "dead"
+	JobQueued    JobState = "queued"
+	JobSending   JobState = "sending"
+	JobSent      JobState = "sent"
+	JobDead      JobState = "dead"
+	JobUncertain JobState = "uncertain"
+	JobAbandoned JobState = "abandoned"
 )
 
 var (
@@ -32,6 +34,7 @@ type Job struct {
 	Account     identity.JID `json:"account"`
 	Kind        string       `json:"kind"`
 	DedupKey    string       `json:"dedup_key"`
+	Portal      string       `json:"portal,omitempty"`
 	Payload     []byte       `json:"payload"`
 	State       JobState     `json:"state"`
 	Attempts    int          `json:"attempts"`
@@ -73,6 +76,19 @@ type Outbox interface {
 	// DeadLetter stops retrying a job after a permanent failure.
 	DeadLetter(ctx context.Context, id, cause string) error
 	Get(ctx context.Context, id string) (Job, error)
+}
+
+// OutboxRecovery is implemented by stores that can quarantine work left by a
+// previous process. Initial sends are never resumed after a restart because
+// bridgev2 has no durable pending entry with which to link their result.
+type OutboxRecovery interface {
+	AbandonUnfinished(ctx context.Context, account identity.JID, cause string) ([]Job, error)
+}
+
+// UncertainOutbox is implemented by stores that retain the terminal outcome of
+// a send that may have reached the server. Retrying it automatically is unsafe.
+type UncertainOutbox interface {
+	MarkUncertain(ctx context.Context, id, cause string) error
 }
 
 // Deduper implements a two-phase inbound claim. The runtime claims an event's

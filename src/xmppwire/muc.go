@@ -3,6 +3,7 @@ package xmppwire
 import (
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -105,4 +106,82 @@ func DecodeMUCSubject(el *Element) (identity.JID, string, bool, error) {
 		return identity.JID{}, "", true, errors.New("MUC subject has an invalid sender")
 	}
 	return from.Bare(), subject.Text, true, nil
+}
+
+// MUCInvite is a mediated invitation to a room. The password is kept only
+// until the bridge can encrypt it for storage and is never put in event text.
+type MUCInvite struct {
+	Room     identity.JID
+	Inviter  identity.JID
+	Invitee  identity.JID
+	Reason   string
+	Password string
+	Direct   bool
+}
+
+// DecodeMUCInvite recognises an invitation addressed to the account. Direct
+// invitations are accepted only when the sender names the room explicitly;
+// the room is never inferred from an unverified display name.
+func DecodeMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error) {
+	if el == nil || el.Name.Local != "message" {
+		return nil, false, nil
+	}
+	x := el.Child(NSMUCUser, "x")
+	if x == nil {
+		return nil, false, nil
+	}
+	invite := x.Child(NSMUCUser, "invite")
+	if invite == nil {
+		return nil, false, nil
+	}
+	from, err := identity.ParseJID(el.Attr("from"))
+	if err != nil || from.Local == "" {
+		return nil, true, errors.New("MUC invitation has an invalid sender")
+	}
+	room := from.Bare()
+	if !from.IsBare() {
+		return nil, true, errors.New("mediated MUC invitation must come from the room")
+	}
+	inviterRaw := invite.Attr("from")
+	inviter, err := identity.ParseJID(inviterRaw)
+	if err != nil || inviter.Local == "" {
+		return nil, true, errors.New("MUC invitation has an invalid inviter")
+	}
+	out := &MUCInvite{Room: room, Inviter: inviter.Bare()}
+	if toRaw := invite.Attr("to"); toRaw != "" {
+		invitee, err := identity.ParseJID(toRaw)
+		if err != nil || !invitee.Bare().EqualBare(account.Bare()) {
+			return nil, true, errors.New("MUC invitation is addressed to another account")
+		}
+		out.Invitee = invitee.Bare()
+	}
+	if reason := invite.Child(NSMUCUser, "reason"); reason != nil {
+		out.Reason = strings.TrimSpace(reason.Text)
+		if len(out.Reason) > 1024 {
+			out.Reason = out.Reason[:1024]
+		}
+	}
+	if password := x.Child(NSMUCUser, "password"); password != nil {
+		out.Password = password.Text
+		if len(out.Password) > 1024 {
+			return nil, true, errors.New("MUC invitation password is too long")
+		}
+	}
+	return out, true, nil
+}
+
+// BuildMUCDecline declines a mediated invitation without joining the room.
+func BuildMUCDecline(room, inviter, reason string) *Element {
+	msg := New(NSClient, "message").SetAttr("to", room).SetAttr("type", "normal")
+	x := New(NSMUCUser, "x")
+	decline := New(NSMUCUser, "decline")
+	if inviter != "" {
+		decline.SetAttr("to", inviter)
+	}
+	if reason != "" {
+		decline.Add(WithText(NSMUCUser, "reason", reason))
+	}
+	x.Add(decline)
+	msg.Add(x)
+	return msg
 }

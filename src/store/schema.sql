@@ -70,3 +70,29 @@ CREATE TABLE mautrix_xmpp_inbox (
 );
 
 CREATE INDEX mautrix_xmpp_inbox_due ON mautrix_xmpp_inbox (account, next_attempt, created_at);
+
+CREATE TABLE mautrix_xmpp_caps (
+    account    TEXT NOT NULL,
+    entity     TEXT NOT NULL,
+    snapshot   TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    PRIMARY KEY (account, entity)
+);
+
+CREATE TABLE mautrix_xmpp_invites (
+    login      TEXT NOT NULL,
+    room       TEXT NOT NULL,
+    inviter    TEXT NOT NULL,
+    password   TEXT NOT NULL DEFAULT '',
+    remote_id  TEXT NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (login, room)
+);
+
+CREATE TABLE mautrix_xmpp_stream_sessions (
+    login      TEXT PRIMARY KEY,
+    sealed     TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);

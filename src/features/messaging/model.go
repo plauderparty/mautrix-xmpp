@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 )
@@ -22,6 +24,9 @@ type ChatKind string
 const (
 	ChatDirect ChatKind = "direct"
 	ChatGroup  ChatKind = "group"
+	// ChatPM is a private conversation with one occupancy of a MUC. Peer is
+	// the room and Occupant identifies the room-scoped participant.
+	ChatPM ChatKind = "pm"
 )
 
 type EventKind string
@@ -35,13 +40,15 @@ const (
 	EventReadMarker EventKind = "read_marker"
 	EventTyping     EventKind = "typing"
 	EventSubject    EventKind = "subject"
+	EventInvite     EventKind = "invite"
 )
 
 // Chat identifies a conversation within one XMPP account. Peer is a bare user
 // JID for a direct chat and a bare room JID for a group chat.
 type Chat struct {
-	Kind ChatKind     `json:"kind"`
-	Peer identity.JID `json:"peer"`
+	Kind       ChatKind     `json:"kind"`
+	Peer       identity.JID `json:"peer"`
+	OccupantID string       `json:"occupant_id,omitempty"`
 }
 
 func DirectChat(peer identity.JID) Chat {
@@ -56,16 +63,32 @@ func (c Chat) Valid() bool {
 	if c.Peer.IsZero() || c.Peer.Local == "" || !c.Peer.IsBare() {
 		return false
 	}
-	return c.Kind == ChatDirect || c.Kind == ChatGroup
+	switch c.Kind {
+	case ChatDirect, ChatGroup:
+		return c.OccupantID == ""
+	case ChatPM:
+		return c.OccupantID != "" && len(c.OccupantID) <= 512
+	default:
+		return false
+	}
+}
+
+// PrivateChat identifies a room-scoped private conversation with an occupant.
+func PrivateChat(room identity.JID, occupantID string) Chat {
+	return Chat{Kind: ChatPM, Peer: room.Bare(), OccupantID: occupantID}
 }
 
 // PortalID is stable for the lifetime of the chat and is never reused for a
 // different kind of conversation.
 func (c Chat) PortalID() string {
-	if c.Kind == ChatGroup {
+	switch c.Kind {
+	case ChatGroup:
 		return "muc:" + c.Peer.Bare().String()
+	case ChatPM:
+		return "pm:" + c.Peer.Bare().String() + "/" + url.PathEscape(c.OccupantID)
+	default:
+		return "dm:" + c.Peer.Bare().String()
 	}
-	return "dm:" + c.Peer.Bare().String()
 }
 
 type StanzaID struct {
@@ -99,10 +122,18 @@ type Event struct {
 	OccupantID       string        `json:"occupant_id,omitempty"`
 	OccupantNick     string        `json:"occupant_nick,omitempty"`
 	DisclosedRealJID *identity.JID `json:"disclosed_real_jid,omitempty"`
+	Inviter          identity.JID  `json:"inviter,omitempty"`
+	InviteReason     string        `json:"invite_reason,omitempty"`
+	// InvitePassword is always sealed before the event is persisted.
+	InvitePassword string `json:"invite_password,omitempty"`
+	// DeliveryTarget is resolved from the live MUC roster immediately before a
+	// private message is built. It is not part of the portal identity.
+	DeliveryTarget identity.JID `json:"delivery_target,omitempty"`
 
-	Timestamp   time.Time          `json:"timestamp"`
-	Body        string             `json:"body,omitempty"`
-	Attachments []media.Attachment `json:"attachments,omitempty"`
+	Timestamp   time.Time            `json:"timestamp"`
+	Body        string               `json:"body,omitempty"`
+	Formatting  *formatting.Document `json:"formatting,omitempty"`
+	Attachments []media.Attachment   `json:"attachments,omitempty"`
 
 	ReplyTo          string   `json:"reply_to,omitempty"`
 	Replaces         string   `json:"replaces,omitempty"`
@@ -139,8 +170,14 @@ func (e *Event) Validate() error {
 	if len(e.Body) > MaxBodyBytes || !utf8.ValidString(e.Body) {
 		return fmt.Errorf("body is invalid or exceeds %d bytes", MaxBodyBytes)
 	}
-	if e.Chat.Kind == ChatGroup && e.Kind != EventReceipt {
-		if e.OccupantID == "" && e.Sender.IsZero() {
+	if err := e.Formatting.Validate(); err != nil {
+		return err
+	}
+	if (e.Chat.Kind == ChatGroup || e.Chat.Kind == ChatPM) && e.Kind != EventReceipt && e.Kind != EventInvite {
+		if e.Chat.Kind == ChatPM && e.Chat.Peer.IsZero() {
+			return errors.New("private message requires a room")
+		}
+		if e.OccupantID == "" && e.Sender.IsZero() && (e.Chat.Kind != ChatPM || e.Kind != EventMessage) {
 			return errors.New("group event requires an occupant or sender")
 		}
 	}
@@ -185,6 +222,13 @@ func (e *Event) Validate() error {
 	case EventSubject:
 		if e.Chat.Kind != ChatGroup {
 			return errors.New("subject is only valid in a group chat")
+		}
+	case EventInvite:
+		if e.Chat.Kind != ChatGroup || e.Inviter.IsZero() || !e.Inviter.IsBare() {
+			return errors.New("invitation requires a room and an inviter")
+		}
+		if len(e.InviteReason) > 1024 || len(e.InvitePassword) > 4096 {
+			return errors.New("invitation metadata is too long")
 		}
 	default:
 		return fmt.Errorf("unknown event kind %q", e.Kind)

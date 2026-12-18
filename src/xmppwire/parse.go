@@ -1,11 +1,15 @@
 package xmppwire
 
 import (
+	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -185,12 +189,15 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()
 	}
-	if opts.Chat.Kind == messaging.ChatGroup {
+	if opts.Chat.Kind == messaging.ChatGroup || opts.Chat.Kind == messaging.ChatPM {
 		if !from.Bare().EqualBare(opts.Chat.Peer) {
 			return nil, fmt.Errorf("group message from %s does not belong to room %s", from, opts.Chat.Peer)
 		}
 		event.OccupantID = from.Resource
 		event.OccupantNick = from.Resource
+		if opts.Chat.Kind == messaging.ChatPM {
+			event.OccupantID = opts.Chat.OccupantID
+		}
 		if x := inner.Child(NSMUCUser, "x"); x != nil {
 			if item := x.Child(NSMUCUser, "item"); item != nil {
 				if id := item.Attr("id"); id != "" {
@@ -199,7 +206,7 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 				if nick := item.Attr("nick"); nick != "" {
 					event.OccupantNick = nick
 				}
-				if opts.AllowRealJID && item.Attr("jid") != "" {
+				if opts.Chat.Kind == messaging.ChatGroup && opts.AllowRealJID && item.Attr("jid") != "" {
 					if real, err := identity.ParseJID(item.Attr("jid")); err == nil {
 						bare := real.Bare()
 						event.DisclosedRealJID = &bare
@@ -265,6 +272,11 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 	default:
 		event.Kind = messaging.EventMessage
 		event.Body = body
+	}
+	if !encrypted && (event.Kind == messaging.EventMessage || event.Kind == messaging.EventEdit) {
+		if doc := decodeXHTML(inner); doc != nil {
+			event.Formatting = doc
+		}
 	}
 
 	if fallback != nil && event.Kind != messaging.EventMessage {
@@ -363,6 +375,75 @@ func encryptedName(el *Element) string {
 	return "encrypted:unknown-namespace"
 }
 
+// decodeXHTML extracts the XHTML-IM body as a bounded sanitized document. The
+// ordinary body remains authoritative for clients that do not render markup.
+func decodeXHTML(msg *Element) *formatting.Document {
+	htmlPart := msg.Child(NSXHTMLIM, "html")
+	if htmlPart == nil {
+		return nil
+	}
+	body := htmlPart.Child(NSXHTML, "body")
+	if body == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, part := range body.Parts {
+		if part.Element != nil {
+			writeXHTMLPart(&buf, part.Element, 0)
+		} else if part.Text != "" {
+			_ = xml.EscapeText(&buf, []byte(part.Text))
+		}
+	}
+	if buf.Len() == 0 || buf.Len() > formatting.MaxSourceBytes {
+		return nil
+	}
+	doc, err := formatting.Parse("<body>" + buf.String() + "</body>")
+	if err != nil {
+		return nil
+	}
+	return doc
+}
+
+func writeXHTMLPart(buf *bytes.Buffer, el *Element, depth int) {
+	if depth > formatting.MaxDepth || buf.Len() > formatting.MaxSourceBytes {
+		return
+	}
+	name := strings.ToLower(el.Name.Local)
+	if name == "body" || el.Name.Space != NSXHTML {
+		// Unknown namespaces are unwrapped; their text can still be shown.
+		writeXHTMLParts(buf, el.Parts, el.Text, depth)
+		return
+	}
+	buf.WriteByte('<')
+	buf.WriteString(name)
+	if name == "a" {
+		if href := el.Attr("href"); href != "" {
+			buf.WriteString(` href="`)
+			_ = xml.EscapeText(buf, []byte(href))
+			buf.WriteByte('"')
+		}
+	}
+	buf.WriteByte('>')
+	writeXHTMLParts(buf, el.Parts, el.Text, depth)
+	buf.WriteString("</")
+	buf.WriteString(name)
+	buf.WriteByte('>')
+}
+
+func writeXHTMLParts(buf *bytes.Buffer, parts []Part, fallback string, depth int) {
+	if len(parts) == 0 {
+		_ = xml.EscapeText(buf, []byte(fallback))
+		return
+	}
+	for _, part := range parts {
+		if part.Element != nil {
+			writeXHTMLPart(buf, part.Element, depth+1)
+		} else {
+			_ = xml.EscapeText(buf, []byte(part.Text))
+		}
+	}
+}
+
 func dedupeStrings(in []string) []string {
 	seen := make(map[string]struct{}, len(in))
 	out := in[:0]
@@ -403,4 +484,30 @@ func DecodeMAMFin(el *Element) (*MAMFin, bool) {
 		}
 	}
 	return out, true
+}
+
+// DecodeDiscoFeatures returns the feature variables from a disco#info IQ
+// result. Unknown and duplicate entries are ignored, and the set is bounded.
+func DecodeDiscoFeatures(iq *Element) []capabilities.Feature {
+	if iq == nil {
+		return nil
+	}
+	query := iq.Child(NSDiscoInfo, "query")
+	if query == nil {
+		return nil
+	}
+	seen := make(map[capabilities.Feature]struct{})
+	out := make([]capabilities.Feature, 0, 16)
+	for _, feature := range query.ChildrenNamed(NSDiscoInfo, "feature") {
+		value := capabilities.Feature(strings.TrimSpace(feature.Attr("var")))
+		if value == "" || len(value) > 256 || len(out) >= 256 {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
 }

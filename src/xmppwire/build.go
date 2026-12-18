@@ -1,10 +1,12 @@
 package xmppwire
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
@@ -21,10 +23,19 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 		return nil, errors.New("outbound event requires an origin ID")
 	}
 	msg := New(NSClient, "message")
-	msg.SetAttr("to", event.Chat.Peer.String())
-	msg.SetAttr("type", "chat")
-	if event.Chat.Kind == messaging.ChatGroup {
+	switch event.Chat.Kind {
+	case messaging.ChatPM:
+		if event.DeliveryTarget.IsZero() || !event.DeliveryTarget.Bare().EqualBare(event.Chat.Peer) || event.DeliveryTarget.Resource == "" {
+			return nil, errors.New("private message requires a current room occupant target")
+		}
+		msg.SetAttr("to", event.DeliveryTarget.String())
+		msg.SetAttr("type", "chat")
+	case messaging.ChatGroup:
+		msg.SetAttr("to", event.Chat.Peer.String())
 		msg.SetAttr("type", "groupchat")
+	default:
+		msg.SetAttr("to", event.Chat.Peer.String())
+		msg.SetAttr("type", "chat")
 	}
 	stanzaID := event.OriginID
 	if stanzaID == "" {
@@ -38,6 +49,7 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 		if event.Body != "" {
 			msg.Add(WithText(NSClient, "body", event.Body))
 		}
+		addXHTML(msg, event.Formatting)
 		if event.ReplyTo != "" {
 			reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
 			// In a direct chat the peer is the target author. In an anonymous
@@ -68,6 +80,7 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 			return nil, errors.New("edit requires a body")
 		}
 		msg.Add(WithText(NSClient, "body", event.Body))
+		addXHTML(msg, event.Formatting)
 		msg.Add(New(NSCorrection, "replace").SetAttr("id", event.Replaces))
 		msg.Add(New(NSFallback, "fallback").SetAttr("for", NSCorrection))
 	case messaging.EventRetraction:
@@ -98,6 +111,34 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 		return nil, fmt.Errorf("unsupported outbound event kind %q", event.Kind)
 	}
 	return msg, nil
+}
+
+// addXHTML adds an XHTML-IM representation next to the complete plain body.
+// Parsing the generated fragment back into elements means the builder never
+// re-emits an input tree and leaves XML escaping to the encoder.
+func addXHTML(msg *Element, doc *formatting.Document) {
+	if doc == nil || len(doc.Blocks) == 0 {
+		return
+	}
+	fragment := formatting.RenderXHTML(doc)
+	if fragment == "" {
+		return
+	}
+	dec := xml.NewDecoder(strings.NewReader("<body xmlns='" + NSXHTML + "'>" + fragment + "</body>"))
+	tok, err := dec.Token()
+	if err != nil {
+		return
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok {
+		return
+	}
+	body, err := ParseElement(dec, start)
+	if err != nil || body == nil {
+		return
+	}
+	htmlEl := New(NSXHTMLIM, "html").Add(body)
+	msg.Add(htmlEl)
 }
 
 // BuildMAMQueryPage supports both directions. before == nil means no RSM
@@ -168,9 +209,18 @@ func BuildCarbonsEnable(id string) *Element {
 
 // BuildMUCJoin sends the presence that joins a room under a nick.
 func BuildMUCJoin(room, nick string, historyMax int) *Element {
+	return BuildMUCJoinWithPassword(room, nick, historyMax, "")
+}
+
+// BuildMUCJoinWithPassword joins a password-protected room. The password is
+// sent only in the join presence and is never added to the subscription store.
+func BuildMUCJoinWithPassword(room, nick string, historyMax int, password string) *Element {
 	presence := New(NSClient, "presence")
 	presence.SetAttr("to", room+"/"+nick)
 	x := New(NSMUC, "x")
+	if password != "" {
+		x.Add(WithText(NSMUC, "password", password))
+	}
 	if historyMax >= 0 {
 		history := New(NSMUC, "history").SetAttr("maxchars", "0")
 		if historyMax == 0 {

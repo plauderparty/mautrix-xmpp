@@ -26,6 +26,15 @@ type Element struct {
 	Attrs    []xml.Attr
 	Children []*Element
 	Text     string
+	// Parts preserves mixed character and child content in document order.
+	// It is populated by ParseElement and left empty for constructed elements.
+	Parts []Part
+}
+
+// Part is one piece of mixed element content: either text or a child element.
+type Part struct {
+	Text    string
+	Element *Element
 }
 
 func (e *Element) Attr(local string) string {
@@ -93,11 +102,13 @@ func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, budget *i
 				return nil, err
 			}
 			el.Children = append(el.Children, child)
+			el.Parts = append(el.Parts, Part{Element: child})
 		case xml.CharData:
 			if err := spend(budget, len(t)); err != nil {
 				return nil, err
 			}
 			text.Write(t)
+			el.Parts = append(el.Parts, Part{Text: string(t)})
 		case xml.EndElement:
 			el.Text = text.String()
 			return el, nil

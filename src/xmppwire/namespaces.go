@@ -25,11 +25,14 @@ const (
 	NSMUCUser          = "http://jabber.org/protocol/muc#user"
 	NSDiscoInfo        = "http://jabber.org/protocol/disco#info"
 	NSDiscoItems       = "http://jabber.org/protocol/disco#items"
+	NSVCard            = "vcard-temp"
 	NSDataForm         = "jabber:x:data"
 	NSOOB              = "jabber:x:oob"
 	NSFileShare        = "urn:xmpp:sfs:0"
 	NSHTTPUpload       = "urn:xmpp:http:upload:0"
 	NSStreamManagement = "urn:xmpp:sm:3"
+	NSXHTMLIM          = "http://jabber.org/protocol/xhtml-im"
+	NSXHTML            = "http://www.w3.org/1999/xhtml"
 )
 
 func New(space, local string) *Element {

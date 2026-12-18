@@ -33,7 +33,13 @@ type SQLStore struct {
 	*dbutil.Database
 }
 
-var _ engine.Store = (*SQLStore)(nil)
+var (
+	_ engine.Store               = (*SQLStore)(nil)
+	_ reliability.ScopedDeduper  = (*SQLStore)(nil)
+	_ reliability.PortalCleanup  = (*SQLStore)(nil)
+	_ reliability.AccountCleanup = (*SQLStore)(nil)
+	_ reliability.ExpiredCleanup = (*SQLStore)(nil)
+)
 
 func New(db *dbutil.Database, log zerolog.Logger) *SQLStore {
 	db = db.Child("mautrix_xmpp_version", upgradeTable, dbutil.ZeroLogger(log))
@@ -194,7 +200,7 @@ func (s *SQLStore) AbandonUnfinished(ctx context.Context, account identity.JID, 
 		_ = rows.Close()
 		now := timeToDB(time.Now())
 		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
-			SET state = 'abandoned', last_error = $1, lease_until = 0, updated_at = $2
+			SET state = 'abandoned', payload = '', last_error = $1, lease_until = 0, updated_at = $2
 			WHERE account = $3 AND state IN ('queued', 'sending')`, cause, now, account.Bare().String()); err != nil {
 			return err
 		}
@@ -210,7 +216,7 @@ func (s *SQLStore) AbandonUnfinished(ctx context.Context, account identity.JID, 
 // Retrying it automatically could duplicate the stanza.
 func (s *SQLStore) MarkUncertain(ctx context.Context, id, cause string) error {
 	_, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
-		SET state = 'uncertain', last_error = $1, lease_until = 0, updated_at = $2
+		SET state = 'uncertain', payload = '', last_error = $1, lease_until = 0, updated_at = $2
 		WHERE id = $3 AND state = 'sending'`, cause, timeToDB(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("mark outbox job uncertain: %w", err)
@@ -220,7 +226,7 @@ func (s *SQLStore) MarkUncertain(ctx context.Context, id, cause string) error {
 
 func (s *SQLStore) Complete(ctx context.Context, id, receipt string) error {
 	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
-		SET state = 'sent', receipt = $1, last_error = '', lease_until = 0, updated_at = $2
+		SET state = 'sent', payload = '', receipt = $1, last_error = '', lease_until = 0, updated_at = $2
 		WHERE id = $3 AND state = 'sending'`, receipt, timeToDB(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("complete outbox job: %w", err)
@@ -259,7 +265,7 @@ func (s *SQLStore) Retry(ctx context.Context, id string, at time.Time, cause str
 
 func (s *SQLStore) DeadLetter(ctx context.Context, id, cause string) error {
 	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
-		SET state = 'dead', last_error = $1, lease_until = 0, updated_at = $2
+		SET state = 'dead', payload = '', last_error = $1, lease_until = 0, updated_at = $2
 		WHERE id = $3 AND state IN ('queued', 'sending')`, cause, timeToDB(time.Now()), id)
 	if err != nil {
 		return fmt.Errorf("dead-letter outbox job: %w", err)
@@ -317,6 +323,14 @@ func placeholders(n int) string {
 }
 
 func (s *SQLStore) Claim(ctx context.Context, keys []string, now time.Time) (bool, error) {
+	return s.claim(ctx, "", "", keys, now)
+}
+
+func (s *SQLStore) ClaimScoped(ctx context.Context, account identity.JID, portal string, keys []string, now time.Time) (bool, error) {
+	return s.claim(ctx, account.Bare().String(), portal, keys, now)
+}
+
+func (s *SQLStore) claim(ctx context.Context, account, portal string, keys []string, now time.Time) (bool, error) {
 	keys = uniqueNonEmpty(keys)
 	if len(keys) == 0 {
 		return true, nil
@@ -350,9 +364,12 @@ func (s *SQLStore) Claim(ctx context.Context, keys []string, now time.Time) (boo
 		_ = rows.Close()
 		nowNanos := timeToDB(now)
 		for _, key := range keys {
-			if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at) VALUES ($1, 1, $2)
-				ON CONFLICT (dedup_key) DO UPDATE SET state = 1, updated_at = excluded.updated_at WHERE mautrix_xmpp_seen.state <> 2`,
-				key, nowNanos); err != nil {
+			if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at, account, portal)
+				VALUES ($1, 1, $2, $3, $4)
+				ON CONFLICT (dedup_key) DO UPDATE SET
+					state = 1, updated_at = excluded.updated_at, account = excluded.account, portal = excluded.portal
+				WHERE mautrix_xmpp_seen.state <> 2`,
+				key, nowNanos, account, portal); err != nil {
 				return err
 			}
 		}
@@ -366,14 +383,25 @@ func (s *SQLStore) Claim(ctx context.Context, keys []string, now time.Time) (boo
 }
 
 func (s *SQLStore) Commit(ctx context.Context, keys []string) error {
+	return s.commit(ctx, "", "", keys)
+}
+
+func (s *SQLStore) CommitScoped(ctx context.Context, account identity.JID, portal string, keys []string) error {
+	return s.commit(ctx, account.Bare().String(), portal, keys)
+}
+
+func (s *SQLStore) commit(ctx context.Context, account, portal string, keys []string) error {
 	keys = uniqueNonEmpty(keys)
 	if len(keys) == 0 {
 		return nil
 	}
 	now := timeToDB(time.Now())
 	for _, key := range keys {
-		if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at) VALUES ($1, 2, $2)
-			ON CONFLICT (dedup_key) DO UPDATE SET state = 2, updated_at = excluded.updated_at`, key, now); err != nil {
+		if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at, account, portal)
+			VALUES ($1, 2, $2, $3, $4)
+			ON CONFLICT (dedup_key) DO UPDATE SET
+				state = 2, updated_at = excluded.updated_at, account = excluded.account, portal = excluded.portal`,
+			key, now, account, portal); err != nil {
 			return fmt.Errorf("commit inbound identifiers: %w", err)
 		}
 	}
@@ -690,6 +718,10 @@ func (s *SQLStore) GetInvite(ctx context.Context, login string, room identity.JI
 	if err != nil {
 		return nil, fmt.Errorf("load pending invitation: %w", err)
 	}
+	if !timeFromDB(updated).IsZero() && time.Since(timeFromDB(updated)) > reliability.InviteRetention {
+		_ = s.DeleteInvite(ctx, login, room)
+		return nil, nil
+	}
 	inv.Room, err = identity.ParseJID(roomRaw)
 	if err != nil {
 		return nil, err
@@ -743,6 +775,124 @@ func (s *SQLStore) DeleteStreamSession(ctx context.Context, login string) error 
 	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_stream_sessions WHERE login = $1`, login)
 	if err != nil {
 		return fmt.Errorf("delete resumable stream session: %w", err)
+	}
+	return nil
+}
+
+type cleanupStatement struct {
+	query string
+	args  []any
+}
+
+// DeletePortalData removes connector-owned rows for a conversation that was
+// left or deleted. Active queue rows for that conversation are canceled too:
+// they no longer have a destination to which they could be delivered.
+func (s *SQLStore) DeletePortalData(ctx context.Context, account identity.JID, portal string) error {
+	if account.IsZero() || portal == "" {
+		return nil
+	}
+	accountID := account.Bare().String()
+	room := ""
+	if strings.HasPrefix(portal, "muc:") {
+		room = strings.TrimPrefix(portal, "muc:")
+	}
+	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+		queries := []cleanupStatement{
+			{`DELETE FROM mautrix_xmpp_outbox WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_inbox WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_seen WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_refs WHERE login = $1 AND chat = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_cursors WHERE account = $1 AND scope = $2`, []any{accountID, "mam:" + portal}},
+		}
+		if room != "" {
+			queries = append(queries,
+				cleanupStatement{`DELETE FROM mautrix_xmpp_mucs WHERE account = $1 AND room = $2`, []any{accountID, room}},
+				cleanupStatement{`DELETE FROM mautrix_xmpp_invites WHERE login = $1 AND room = $2`, []any{accountID, room}},
+				cleanupStatement{`DELETE FROM mautrix_xmpp_caps WHERE account = $1 AND entity = $2`, []any{accountID, room}},
+			)
+		}
+		for _, item := range queries {
+			if _, err := s.Exec(ctx, item.query, item.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("delete portal data: %w", err)
+	}
+	return nil
+}
+
+// DeleteAccountData removes all connector-owned rows for an account. It is used
+// after the engine has stopped, when the user logs out or the login is removed.
+func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) error {
+	if account.IsZero() {
+		return nil
+	}
+	accountID := account.Bare().String()
+	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+		for _, query := range []string{
+			`DELETE FROM mautrix_xmpp_outbox WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_inbox WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_seen WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_mucs WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_refs WHERE login = $1`,
+			`DELETE FROM mautrix_xmpp_cursors WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_caps WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_invites WHERE login = $1`,
+			`DELETE FROM mautrix_xmpp_stream_sessions WHERE login = $1`,
+		} {
+			if _, err := s.Exec(ctx, query, accountID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("delete account data: %w", err)
+	}
+	return nil
+}
+
+// CleanupExpired removes rows whose own expiry or terminal retention window
+// has passed. It runs repeatedly and must be safe alongside active workers.
+func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
+	nowNanos := timeToDB(now)
+	cutoff := func(d time.Duration) int64 { return timeToDB(now.Add(-d)) }
+	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+			SET state = 'dead', payload = '', lease_until = 0, updated_at = $1,
+				last_error = CASE WHEN last_error = '' THEN 'expired before delivery' ELSE last_error END
+			WHERE state = 'queued' AND created_at < $2`, nowNanos, cutoff(reliability.QueuedOutboxRetention)); err != nil {
+			return err
+		}
+		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+			SET state = 'abandoned', payload = '', lease_until = 0, updated_at = $1,
+				last_error = CASE WHEN last_error = '' THEN 'send lease expired' ELSE last_error END
+			WHERE state = 'sending' AND lease_until < $2`, nowNanos, cutoff(reliability.StaleSendingRetention)); err != nil {
+			return err
+		}
+		statements := []cleanupStatement{
+			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
+			{`DELETE FROM mautrix_xmpp_inbox WHERE created_at < $1`, []any{cutoff(reliability.InboxRetention)}},
+			{`DELETE FROM mautrix_xmpp_invites WHERE updated_at < $1`, []any{cutoff(reliability.InviteRetention)}},
+			{`DELETE FROM mautrix_xmpp_caps WHERE expires_at <= $1`, []any{nowNanos}},
+			{`DELETE FROM mautrix_xmpp_stream_sessions WHERE expires_at <= $1`, []any{nowNanos}},
+			{`DELETE FROM mautrix_xmpp_seen WHERE state = 1 AND updated_at < $1`, []any{cutoff(reliability.UncommittedClaimRetention)}},
+			{`DELETE FROM mautrix_xmpp_bridge_origins WHERE created_at < $1`, []any{cutoff(reliability.BridgeOriginRetention)}},
+		}
+		for _, item := range statements {
+			if _, err := s.Exec(ctx, item.query, item.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("clean expired connector data: %w", err)
 	}
 	return nil
 }

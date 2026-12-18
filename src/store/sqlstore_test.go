@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"go.mau.fi/util/dbutil"
 	_ "modernc.org/sqlite"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
@@ -393,5 +395,293 @@ func TestPendingInviteAndStreamSessionStorage(t *testing.T) {
 	}
 	if sealed, _, _ := s.LoadStreamSession(ctx, acct.String(), time.Now().UTC()); sealed != "" {
 		t.Fatal("deleted session returned")
+	}
+}
+
+func countRows(t *testing.T, s *SQLStore, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := s.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	return n
+}
+
+func TestSQLPortalCleanupIsScopedAndComplete(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	portal, otherPortal := "muc:room@example.com", "dm:peer@example.org"
+	room := identity.MustParseJID("room@example.com")
+	otherRoom := identity.MustParseJID("other@example.com")
+
+	for _, id := range []string{"p", "o"} {
+		p := portal
+		if id == "o" {
+			p = otherPortal
+		}
+		if err := s.Enqueue(ctx, testJob("job-"+id, acct, now)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET portal = $1 WHERE id = $2`, p, "job-"+id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutInbox(ctx, reliability.InboxItem{
+			ID: "inbox-" + id, Account: acct, Portal: p, Payload: []byte("x"), CreatedAt: now, NextAttempt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ClaimScoped(ctx, acct, p, []string{"key-" + id}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CommitScoped(ctx, acct, p, []string{"key-" + id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkBridgeOrigin(ctx, acct, p, "origin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutRef(ctx, acct.String(), p, "raw", "sender", "bridge"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetCursor(ctx, acct, "mam:"+p, "cursor"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PutMUC(ctx, acct, reliability.MUCSubscription{Room: room, Nick: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMUC(ctx, acct, reliability.MUCSubscription{Room: otherRoom, Nick: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveInvite(ctx, PendingInvite{Login: acct.String(), Room: room, Inviter: identity.MustParseJID("inviter@example.org"), Password: "sealed"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, entity := range []string{room.String(), otherRoom.String()} {
+		if err := s.SaveCapabilities(ctx, acct, capabilities.Set{Entity: entity, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.DeletePortalData(ctx, acct, portal); err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		query string
+		args  []any
+		want  int
+	}{
+		{`SELECT count(*) FROM mautrix_xmpp_outbox WHERE id = 'job-p'`, nil, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_outbox WHERE id = 'job-o'`, nil, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-p'`, nil, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-o'`, nil, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'key-p'`, nil, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'key-o'`, nil, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = $1`, []any{portal}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = $1`, []any{otherPortal}, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_refs WHERE chat = $1`, []any{portal}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_refs WHERE chat = $1`, []any{otherPortal}, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_cursors WHERE scope = $1`, []any{"mam:" + portal}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_cursors WHERE scope = $1`, []any{"mam:" + otherPortal}, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_mucs WHERE room = $1`, []any{room.String()}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_mucs WHERE room = $1`, []any{otherRoom.String()}, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_invites WHERE room = $1`, []any{room.String()}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_caps WHERE entity = $1`, []any{room.String()}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_caps WHERE entity = $1`, []any{otherRoom.String()}, 1},
+	}
+	for _, check := range checks {
+		if got := countRows(t, s, check.query, check.args...); got != check.want {
+			t.Errorf("%s: got %d, want %d", check.query, got, check.want)
+		}
+	}
+}
+
+func TestSQLAccountCleanupRemovesOnlyThatAccount(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	for i, a := range []identity.JID{acct, other} {
+		portal := "dm:peer@example.org"
+		if err := s.Enqueue(ctx, testJob(fmt.Sprintf("job-%d", i), a, now)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutInbox(ctx, reliability.InboxItem{ID: fmt.Sprintf("inbox-%d", i), Account: a, Portal: portal, Payload: []byte("x"), CreatedAt: now, NextAttempt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ClaimScoped(ctx, a, portal, []string{fmt.Sprintf("key-%d", i)}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkBridgeOrigin(ctx, a, portal, "origin"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutRef(ctx, a.String(), portal, "raw", "sender", "bridge"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetCursor(ctx, a, "mam:"+portal, "cursor"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutMUC(ctx, a, reliability.MUCSubscription{Room: identity.MustParseJID("room@example.com"), Nick: "me"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveInvite(ctx, PendingInvite{Login: a.String(), Room: identity.MustParseJID("room@example.com"), Inviter: identity.MustParseJID("inviter@example.org")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveCapabilities(ctx, a, capabilities.Set{Entity: "entity", ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveStreamSession(ctx, a.String(), "sealed", now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteAccountData(ctx, acct); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{
+		"mautrix_xmpp_outbox", "mautrix_xmpp_inbox", "mautrix_xmpp_seen", "mautrix_xmpp_bridge_origins",
+		"mautrix_xmpp_refs", "mautrix_xmpp_cursors", "mautrix_xmpp_mucs", "mautrix_xmpp_invites",
+		"mautrix_xmpp_caps", "mautrix_xmpp_stream_sessions",
+	} {
+		column := "account"
+		if table == "mautrix_xmpp_refs" || table == "mautrix_xmpp_invites" || table == "mautrix_xmpp_stream_sessions" {
+			column = "login"
+		}
+		if got := countRows(t, s, `SELECT count(*) FROM `+table+` WHERE `+column+` = $1`, acct.String()); got != 0 {
+			t.Errorf("%s retained %d rows for deleted account", table, got)
+		}
+		if got := countRows(t, s, `SELECT count(*) FROM `+table+` WHERE `+column+` = $1`, other.String()); got != 1 {
+			t.Errorf("%s other-account rows = %d, want 1", table, got)
+		}
+	}
+}
+
+func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	base := time.Now().UTC().Add(200 * 24 * time.Hour)
+	old := base.Add(-120 * 24 * time.Hour)
+
+	if err := s.Enqueue(ctx, testJob("queued-old", acct, old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET next_attempt = $1 WHERE id = 'queued-old'`, timeToDB(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Enqueue(ctx, testJob("queued-fresh", acct, base.Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Enqueue(ctx, testJob("terminal-old", acct, old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimDue(ctx, acct, old, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Complete(ctx, "terminal-old", "receipt"); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.Get(ctx, "terminal-old")
+	if err != nil || string(job.Payload) != "" {
+		t.Fatalf("terminal payload was retained: %#v, %v", job, err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET updated_at = $1 WHERE id = $2`, timeToDB(old), "terminal-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Enqueue(ctx, testJob("sending-stale", acct, old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimDue(ctx, acct, old, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET lease_until = $1 WHERE id = $2`, timeToDB(base.Add(-2*24*time.Hour)), "sending-stale"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, item := range []reliability.InboxItem{
+		{ID: "inbox-old", Account: acct, Portal: "dm:p", Payload: []byte("secret"), CreatedAt: old, NextAttempt: old},
+		{ID: "inbox-fresh", Account: acct, Portal: "dm:p", Payload: []byte("keep"), CreatedAt: base.Add(-time.Hour), NextAttempt: base.Add(-time.Hour)},
+	} {
+		if _, err := s.PutInbox(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	room := identity.MustParseJID("room@example.com")
+	if err := s.SaveInvite(ctx, PendingInvite{Login: acct.String(), Room: room, Inviter: identity.MustParseJID("inviter@example.org"), Password: "sealed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_invites SET updated_at = $1 WHERE room = $2`, timeToDB(old), room.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCapabilities(ctx, acct, capabilities.Set{Entity: "old", ExpiresAt: base.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCapabilities(ctx, acct, capabilities.Set{Entity: "fresh", ExpiresAt: base.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStreamSession(ctx, acct.String(), "sealed", base.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStreamSession(ctx, other.String(), "sealed", base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Claim(ctx, []string{"pending-old"}, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimScoped(ctx, acct, "dm:active", []string{"committed-active"}, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitScoped(ctx, acct, "dm:active", []string{"committed-active"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_seen SET updated_at = $1`, timeToDB(old)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkBridgeOrigin(ctx, acct, "dm:p", "old-origin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_bridge_origins SET created_at = $1`, timeToDB(old)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CleanupExpired(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	checkJob := func(id, state string) {
+		got, err := s.Get(ctx, id)
+		if err != nil && !errors.Is(err, reliability.ErrJobNotFound) {
+			t.Fatal(err)
+		}
+		if state == "gone" {
+			if !errors.Is(err, reliability.ErrJobNotFound) {
+				t.Fatalf("%s was not deleted: %#v", id, got)
+			}
+			return
+		}
+		if err != nil || string(got.State) != state || (state != "queued" && len(got.Payload) != 0) {
+			t.Fatalf("%s = %#v, %v", id, got, err)
+		}
+	}
+	checkJob("queued-old", "dead")
+	checkJob("queued-fresh", "queued")
+	checkJob("terminal-old", "gone")
+	checkJob("sending-stale", "abandoned")
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-old'`) != 0 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-fresh'`) != 1 {
+		t.Fatal("inbox retention did not delete only old rows")
+	}
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_invites`) != 0 {
+		t.Fatal("expired invitation retained")
+	}
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_caps WHERE entity = 'old'`) != 0 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_caps WHERE entity = 'fresh'`) != 1 {
+		t.Fatal("capability expiry cleanup was incorrect")
+	}
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_stream_sessions WHERE login = $1`, acct.String()) != 0 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_stream_sessions WHERE login = $1`, other.String()) != 1 {
+		t.Fatal("stream-session expiry cleanup was incorrect")
+	}
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'pending-old'`) != 0 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'committed-active'`) != 1 {
+		t.Fatal("dedup expiry cleanup was incorrect")
+	}
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins`) != 0 {
+		t.Fatal("old echo markers were retained")
 	}
 }

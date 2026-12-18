@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -46,6 +47,7 @@ var (
 	_ bridgev2.NetworkAPI                    = (*XMPPClient)(nil)
 	_ bridgev2.NetworkAPIWithUserID          = (*XMPPClient)(nil)
 	_ bridgev2.IdentifierResolvingNetworkAPI = (*XMPPClient)(nil)
+	_ bridgev2.DeleteChatHandlingNetworkAPI  = (*XMPPClient)(nil)
 	_ engine.StateSink                       = (*XMPPClient)(nil)
 )
 
@@ -162,10 +164,44 @@ func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
 
 func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 	c.Disconnect()
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if c.Engine != nil {
+		if err := c.Engine.PurgeAccount(cleanupCtx); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete XMPP account data during logout")
+		}
+	} else if c.Main != nil && c.Main.Store != nil {
+		if err := c.Main.Store.DeleteAccountData(cleanupCtx, c.Account.Bare()); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete XMPP account data during logout")
+		}
+	}
 	if c.Main != nil && c.Main.Store != nil {
-		_ = c.Main.Store.DeleteStreamSession(ctx, c.Account.Bare().String())
+		_ = c.Main.Store.DeleteStreamSession(cleanupCtx, c.Account.Bare().String())
 	}
 	c.loggedIn.Store(false)
+}
+
+func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.MatrixDeleteChat) error {
+	if msg == nil || msg.Portal == nil {
+		return nil
+	}
+	chat, err := parsePortalID(msg.Portal.ID)
+	if err != nil {
+		return fmt.Errorf("invalid XMPP portal for deletion: %w", err)
+	}
+	if c.Engine == nil {
+		return nil
+	}
+	if chat.Kind == messaging.ChatGroup && c.loggedIn.Load() {
+		if err := c.Engine.LeaveMUC(ctx, chat.Peer); err != nil {
+			return fmt.Errorf("leave XMPP room: %w", err)
+		}
+		return nil
+	}
+	if err := c.Engine.DeletePortalData(ctx, chat); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *XMPPClient) IsThisUser(_ context.Context, userID networkid.UserID) bool {

@@ -12,6 +12,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/store"
 )
@@ -50,7 +51,31 @@ func (c *Connector) Start(ctx context.Context) error {
 		return fmt.Errorf("upgrade XMPP connector schema: %w", err)
 	}
 	c.ensureNetworkIcon(ctx)
+	if cleaner, ok := any(c.Store).(reliability.ExpiredCleanup); ok {
+		go c.maintenanceLoop(ctx, cleaner)
+	}
 	return nil
+}
+
+func (c *Connector) maintenanceLoop(ctx context.Context, cleaner reliability.ExpiredCleanup) {
+	run := func() {
+		cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := cleaner.CleanupExpired(cleanupCtx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+			c.br.Log.Warn().Err(err).Msg("Failed to clean expired XMPP connector data")
+		}
+	}
+	run()
+	ticker := time.NewTicker(reliability.MaintenanceInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
 }
 
 func (c *Connector) GetName() bridgev2.BridgeName {

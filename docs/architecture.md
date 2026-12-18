@@ -71,7 +71,7 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `invites`: pending MUC invitations and their encrypted room passwords
 - `stream_sessions`: encrypted XEP-0198 resumption identifiers and handled counts
 
-Outbox payloads are the source of truth for retries and must remain backwards-compatible across releases. Schema changes are numbered migrations in `src/store/schema.sql`, not edits to released tables. See [operations/upgrades.md](operations/upgrades.md). History backfill is paginated through MAM; a stored MAM cursor is caught up after reconnect for chats that have been backfilled.
+Outbox payloads are the source of truth for retries and must remain backwards-compatible across releases. Once a job is terminal its payload is cleared, and terminal bookkeeping rows, delivered or expired inbox rows, expired capabilities and stream sessions, stale invitations and old echo markers are removed by a periodic maintenance loop. Leaving a room, having membership ended by the room, deleting a chat or logging out removes all connector-owned rows for that conversation or account. Active queued jobs and unexpired resumption state are never removed by age. Schema changes are numbered migrations in `src/store/schema.sql`, not edits to released tables. See [operations/upgrades.md](operations/upgrades.md). History backfill is paginated through MAM; a stored MAM cursor is caught up after reconnect for chats that have been backfilled.
 
 ## Deliberate limits
 

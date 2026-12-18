@@ -810,6 +810,48 @@ func TestOwnGroupMessageFromAnotherClientIsMarkedFromSelf(t *testing.T) {
 	}
 }
 
+func TestSelfUnavailableForgetsSubscription(t *testing.T) {
+	conn := newFakeConn()
+	e, _, _, store := newTestEngine(conn)
+	room := identity.MustParseJID("room@conference.example.org")
+	startEngine(t, e)
+	eventually(t, "connection", func() bool { return e.connection() != nil })
+	go func() { _ = e.JoinMUC(context.Background(), room, "me") }()
+	eventually(t, "join presence", func() bool {
+		select {
+		case stanza := <-conn.sent:
+			return stanza.Name.Local == "presence"
+		default:
+			return false
+		}
+	})
+	conn.in <- mucPresence(room.String(), "me", "", "owner", "moderator", "", "110")
+	eventually(t, "joined", func() bool { return e.Joined(room) })
+	conn.in <- mucPresence(room.String(), "me", "unavailable", "member", "participant", "", "110")
+	eventually(t, "subscription removed", func() bool {
+		subs, err := store.ListMUCs(context.Background(), account)
+		return err == nil && len(subs) == 0 && !e.Joined(room)
+	})
+}
+
+func TestExpiredInboxEventIsDropped(t *testing.T) {
+	conn := newFakeConn()
+	e, _, sink, store := newTestEngine(conn)
+	sink.fail = 10
+	created := time.Now().Add(-2 * reliability.InboxRetryMaxAge)
+	if _, err := store.PutInbox(context.Background(), reliability.InboxItem{
+		ID: "old-inbox", Account: account, Portal: "dm:peer@example.org", Payload: []byte(`{}`),
+		CreatedAt: created, NextAttempt: created,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startEngine(t, e)
+	eventually(t, "expired inbox removed", func() bool {
+		items, err := store.ListInboxDue(context.Background(), account, time.Now(), 10)
+		return err == nil && len(items) == 0
+	})
+}
+
 func TestSelfNickChangeKeepsOtherOccupants(t *testing.T) {
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)

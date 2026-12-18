@@ -18,12 +18,18 @@ CREATE TABLE mautrix_xmpp_outbox (
 
 CREATE INDEX mautrix_xmpp_outbox_due ON mautrix_xmpp_outbox (account, state, next_attempt);
 CREATE INDEX mautrix_xmpp_outbox_portal ON mautrix_xmpp_outbox (account, portal, state, next_attempt);
+CREATE INDEX mautrix_xmpp_outbox_terminal ON mautrix_xmpp_outbox (state, updated_at);
+CREATE INDEX mautrix_xmpp_outbox_account ON mautrix_xmpp_outbox (account);
 
 CREATE TABLE mautrix_xmpp_seen (
     dedup_key  TEXT PRIMARY KEY,
     state      SMALLINT NOT NULL,
-    updated_at BIGINT NOT NULL
+    updated_at BIGINT NOT NULL,
+    account    TEXT NOT NULL DEFAULT '',
+    portal     TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX mautrix_xmpp_seen_scope ON mautrix_xmpp_seen (account, portal);
+CREATE INDEX mautrix_xmpp_seen_updated ON mautrix_xmpp_seen (updated_at);
 
 CREATE TABLE mautrix_xmpp_bridge_origins (
     account    TEXT NOT NULL,
@@ -32,6 +38,7 @@ CREATE TABLE mautrix_xmpp_bridge_origins (
     created_at BIGINT NOT NULL,
     PRIMARY KEY (account, chat, origin_id)
 );
+CREATE INDEX mautrix_xmpp_bridge_origins_created ON mautrix_xmpp_bridge_origins (created_at);
 
 CREATE TABLE mautrix_xmpp_mucs (
     account TEXT NOT NULL,
@@ -70,6 +77,7 @@ CREATE TABLE mautrix_xmpp_inbox (
 );
 
 CREATE INDEX mautrix_xmpp_inbox_due ON mautrix_xmpp_inbox (account, next_attempt, created_at);
+CREATE INDEX mautrix_xmpp_inbox_chat ON mautrix_xmpp_inbox (account, chat);
 
 CREATE TABLE mautrix_xmpp_caps (
     account    TEXT NOT NULL,
@@ -78,6 +86,7 @@ CREATE TABLE mautrix_xmpp_caps (
     expires_at BIGINT NOT NULL,
     PRIMARY KEY (account, entity)
 );
+CREATE INDEX mautrix_xmpp_caps_expiry ON mautrix_xmpp_caps (expires_at);
 
 CREATE TABLE mautrix_xmpp_invites (
     login      TEXT NOT NULL,
@@ -89,6 +98,7 @@ CREATE TABLE mautrix_xmpp_invites (
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (login, room)
 );
+CREATE INDEX mautrix_xmpp_invites_updated ON mautrix_xmpp_invites (updated_at);
 
 CREATE TABLE mautrix_xmpp_stream_sessions (
     login      TEXT PRIMARY KEY,
@@ -96,3 +106,4 @@ CREATE TABLE mautrix_xmpp_stream_sessions (
     expires_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
 );
+CREATE INDEX mautrix_xmpp_stream_sessions_expiry ON mautrix_xmpp_stream_sessions (expires_at);

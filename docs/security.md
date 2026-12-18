@@ -36,3 +36,6 @@ File URLs are validated and restricted to configured schemes; the bridge does no
 
 Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. URL paths, credentials, query strings and fragments are removed from transport errors before they are logged or returned. Debug logging can enable identifiers and error text. Operational metrics contain counts and latencies, not content.
 
+## Stored data
+
+XMPP passwords, invitation passwords and resumable stream identifiers are encrypted with the separately stored key. Message content in pending queues is deleted when its delivery reaches a terminal outcome, not merely hidden from the user. Leaving a room, having room membership ended, deleting a chat and logging out remove the connector-owned rows scoped to that room or account. Expired invitations, capabilities, stream sessions, abandoned retry state and old echo markers are removed regularly, while active queued deliveries and unexpired resumable sessions are preserved.

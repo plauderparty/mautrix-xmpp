@@ -48,7 +48,13 @@ func (e *Engine) deliverEvent(ctx context.Context, event *messaging.Event) error
 	e.deliverMu.Lock()
 	defer e.deliverMu.Unlock()
 	keys := event.DedupKeys()
-	first, err := e.store.Claim(ctx, keys, e.cfg.Now())
+	var first bool
+	var err error
+	if scoped, ok := e.store.(reliability.ScopedDeduper); ok {
+		first, err = scoped.ClaimScoped(ctx, event.Account, event.Chat.PortalID(), keys, e.cfg.Now())
+	} else {
+		first, err = e.store.Claim(ctx, keys, e.cfg.Now())
+	}
 	if err != nil {
 		return fmt.Errorf("claim inbound identifiers: %w", err)
 	}
@@ -61,7 +67,12 @@ func (e *Engine) deliverEvent(ctx context.Context, event *messaging.Event) error
 		}
 		return fmt.Errorf("hand event to Matrix side: %w", err)
 	}
-	if err := e.store.Commit(ctx, keys); err != nil {
+	if scoped, ok := e.store.(reliability.ScopedDeduper); ok {
+		err = scoped.CommitScoped(ctx, event.Account, event.Chat.PortalID(), keys)
+	} else {
+		err = e.store.Commit(ctx, keys)
+	}
+	if err != nil {
 		return fmt.Errorf("commit inbound identifiers: %w", err)
 	}
 	e.log.Debug().Str("portal", event.Chat.PortalID()).Str("remote_id", event.RemoteID).Msg("Inbound XMPP event handed to bridgev2")
@@ -120,8 +131,16 @@ func (e *Engine) inboxLoop(ctx context.Context) {
 			event.Account = item.Account
 			event.AllowHTTPAttachments = e.cfg.AllowHTTP
 			if err := e.deliverEvent(ctx, &event); err != nil {
-				e.log.Warn().Err(err).Str("inbox_id", item.ID).Int("attempts", item.Attempts+1).Msg("Inbound event delivery failed; retrying")
-				e.scheduleInboxRetry(item.ID, item.Attempts+1, err)
+				attempts := item.Attempts + 1
+				if attempts >= reliability.InboxMaxAttempts || e.cfg.Now().Sub(item.CreatedAt) >= reliability.InboxRetryMaxAge {
+					e.log.Error().Err(err).Str("inbox_id", item.ID).Int("attempts", attempts).Msg("Dropping inbound event after delivery retries expired")
+					if deleteErr := e.store.DeleteInbox(ctx, item.ID); deleteErr != nil {
+						e.log.Warn().Err(deleteErr).Str("inbox_id", item.ID).Msg("Failed to delete expired inbound event")
+					}
+					continue
+				}
+				e.log.Warn().Err(err).Str("inbox_id", item.ID).Int("attempts", attempts).Msg("Inbound event delivery failed; retrying")
+				e.scheduleInboxRetry(item.ID, attempts, err)
 				continue
 			}
 			if err := e.store.DeleteInbox(ctx, item.ID); err != nil {

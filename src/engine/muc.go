@@ -193,6 +193,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			state.joined = false
 		}
 		e.mu.Unlock()
+		e.forgetMUC(ctx, state.room)
 		if waiter != nil {
 			waiter <- errors.New(decoded.Reason)
 		}
@@ -213,8 +214,17 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			state.selfID, state.selfNick = "", ""
 			old := state.occupants
 			state.occupants = make(map[string]groups.Occupant)
+			waiter := e.joins[key]
+			delete(e.joins, key)
+			// The room ended our membership (leave, kick or ban). Forget the
+			// desired subscription so reconnect does not rejoin it silently.
+			delete(e.rooms, key)
 			e.mu.Unlock()
 			e.emitLeftOccupants(ctx, state.room, old)
+			e.forgetMUC(ctx, state.room)
+			if waiter != nil {
+				waiter <- errors.New("room membership ended")
+			}
 			return
 		}
 		self := decoded.Occupant
@@ -347,16 +357,64 @@ func (e *Engine) DeclineMUC(ctx context.Context, room, inviter identity.JID, rea
 
 // LeaveMUC removes a room from the desired set and sends unavailable presence.
 func (e *Engine) LeaveMUC(ctx context.Context, room identity.JID) error {
+	room = room.Bare()
 	e.mu.Lock()
-	state := e.rooms[room.Bare().String()]
-	delete(e.rooms, room.Bare().String())
+	nick := ""
+	if state := e.rooms[room.String()]; state != nil {
+		nick = state.nick
+	}
+	delete(e.rooms, room.String())
+	delete(e.joins, room.String())
 	e.mu.Unlock()
-	_ = e.store.DeleteMUC(ctx, e.cfg.Account, room.Bare())
-	if state == nil || state.nick == "" {
+	e.forgetMUC(ctx, room)
+	if nick == "" {
 		return nil
 	}
 	if conn := e.connection(); conn != nil {
-		return conn.Send(ctx, xmppwire.BuildMUCLeave(room.Bare().String(), state.nick))
+		return conn.Send(ctx, xmppwire.BuildMUCLeave(room.String(), nick))
+	}
+	return nil
+}
+
+func (e *Engine) forgetMUC(ctx context.Context, room identity.JID) {
+	if err := e.store.DeleteMUC(ctx, e.cfg.Account, room.Bare()); err != nil {
+		e.log.Warn().Err(err).Str("room", room.String()).Msg("Failed to delete MUC subscription")
+	}
+	e.deletePortalData(ctx, messaging.GroupChat(room).PortalID())
+}
+
+func (e *Engine) deletePortalData(ctx context.Context, portal string) {
+	cleanup, ok := e.store.(reliability.PortalCleanup)
+	if !ok {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := cleanup.DeletePortalData(cleanupCtx, e.cfg.Account, portal); err != nil {
+		e.log.Warn().Err(err).Str("portal", portal).Msg("Failed to delete conversation data")
+	}
+}
+
+// DeletePortalData removes connector-owned state for a deleted conversation.
+func (e *Engine) DeletePortalData(ctx context.Context, chat messaging.Chat) error {
+	cleanup, ok := e.store.(reliability.PortalCleanup)
+	if !ok {
+		return nil
+	}
+	if err := cleanup.DeletePortalData(ctx, e.cfg.Account, chat.PortalID()); err != nil {
+		return fmt.Errorf("delete conversation data: %w", err)
+	}
+	return nil
+}
+
+// PurgeAccount removes connector-owned state after the account has stopped.
+func (e *Engine) PurgeAccount(ctx context.Context) error {
+	cleanup, ok := e.store.(reliability.AccountCleanup)
+	if !ok {
+		return nil
+	}
+	if err := cleanup.DeleteAccountData(ctx, e.cfg.Account); err != nil {
+		return fmt.Errorf("delete account data: %w", err)
 	}
 	return nil
 }
@@ -402,8 +460,6 @@ func (e *Engine) Subject(room identity.JID) string {
 	return ""
 }
 
-// isSelfOccupant reports whether a group message came from the account's own
-// confirmed room occupant ID, for example from the user's other XMPP client.
 func hasMUCStatusCode(codes []int, want int) bool {
 	for _, code := range codes {
 		if code == want {
@@ -413,6 +469,8 @@ func hasMUCStatusCode(codes []int, want int) bool {
 	return false
 }
 
+// isSelfOccupant reports whether a group message came from the account's own
+// confirmed room occupant ID, for example from the user's other XMPP client.
 func (e *Engine) isSelfOccupant(room identity.JID, occupantID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

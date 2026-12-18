@@ -92,6 +92,6 @@ Back up:
 - the encryption key file, separately;
 - the bridge configuration and appservice registration.
 
-Watch logs for failed sends, dead-lettered outbox jobs and repeated reconnects. A queued job that stays in `mautrix_xmpp_outbox` with state `dead` needs operator attention; its `last_error` is diagnostic. Do not delete pending or sending rows during maintenance.
+Watch logs for failed sends, dead-lettered outbox jobs and repeated reconnects. A queued job that stays in `mautrix_xmpp_outbox` with state `dead` needs operator attention; its `last_error` is diagnostic. Terminal rows keep only bookkeeping until the automatic retention window removes them; message payloads are cleared as soon as a send is terminal. Do not manually delete pending or sending rows. The bridge runs the configured retention cleanup at startup and periodically, so recovery after a manual database operation is not required.
 
 Health/status and provisioning endpoints are provided by `bridgev2`; expose the appservice listener only to the homeserver or trusted reverse proxy. The provisioning API can add accounts and start chats and must be authenticated by the homeserver/appservice token.

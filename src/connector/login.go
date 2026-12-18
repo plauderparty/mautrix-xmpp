@@ -116,7 +116,11 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	if p.conn.box == nil {
 		return nil, errors.New("credential encryption is not initialized")
 	}
-	if err := p.conn.probeXMPP(ctx, account.String(), password); err != nil {
+	probe := p.conn.probeXMPP
+	if p.conn.probeXMPPFunc != nil {
+		probe = p.conn.probeXMPPFunc
+	}
+	if err := probe(ctx, account.String(), password); err != nil {
 		if p.conn.br != nil {
 			p.conn.br.Log.Warn().Err(err).Str("account", account.String()).Msg("XMPP login probe failed")
 		}
@@ -147,7 +151,11 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	}
 	client, ok := ul.Client.(*XMPPClient)
 	if ok {
-		go client.Connect(context.Background())
+		if p.conn.connectLogin != nil {
+			p.conn.connectLogin(client)
+		} else {
+			go client.Connect(context.Background())
+		}
 	}
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,

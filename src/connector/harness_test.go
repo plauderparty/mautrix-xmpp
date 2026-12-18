@@ -1,0 +1,495 @@
+package connector
+
+import (
+	"context"
+	"crypto/sha1"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/dbutil"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/bridgeconfig"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type recordedMatrixEvent struct {
+	RoomID   id.RoomID
+	Sender   id.UserID
+	Type     event.Type
+	StateKey string
+	Content  json.RawMessage
+	TxnID    string
+}
+
+type recordedMatrixStatus struct {
+	RoomID        id.RoomID
+	SourceEventID id.EventID
+	Status        event.MessageStatus
+	Reason        event.MessageStatusReason
+	Message       string
+}
+
+type fakeMatrix struct {
+	mu   sync.Mutex
+	next int
+
+	events    []recordedMatrixEvent
+	statuses  []recordedMatrixStatus
+	uploads   map[string][]byte
+	downloads map[id.ContentURIString][]byte
+	invites   []id.UserID
+}
+
+func newFakeMatrix() *fakeMatrix {
+	return &fakeMatrix{uploads: make(map[string][]byte), downloads: make(map[id.ContentURIString][]byte)}
+}
+
+func (m *fakeMatrix) Init(*bridgev2.Bridge)       {}
+func (m *fakeMatrix) Start(context.Context) error { return nil }
+func (m *fakeMatrix) PreStop()                    {}
+func (m *fakeMatrix) Stop()                       {}
+
+func (m *fakeMatrix) GetCapabilities() *bridgev2.MatrixCapabilities {
+	return &bridgev2.MatrixCapabilities{}
+}
+
+func (m *fakeMatrix) FormatGhostMXID(userID networkid.UserID) id.UserID {
+	if userID == "" {
+		return ""
+	}
+	return id.UserID("@ghost_" + base64.RawURLEncoding.EncodeToString([]byte(userID)) + ":test")
+}
+
+func (m *fakeMatrix) ParseGhostMXID(userID id.UserID) (networkid.UserID, bool) {
+	raw := string(userID)
+	if !strings.HasPrefix(raw, "@ghost_") || !strings.HasSuffix(raw, ":test") {
+		return "", false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(raw, "@ghost_"), ":test"))
+	if err != nil {
+		return "", false
+	}
+	return networkid.UserID(decoded), true
+}
+
+func (m *fakeMatrix) GhostIntent(userID networkid.UserID) bridgev2.MatrixAPI {
+	return &fakeIntent{matrix: m, mxid: m.FormatGhostMXID(userID)}
+}
+
+func (m *fakeMatrix) NewUserIntent(_ context.Context, userID id.UserID, token string) (bridgev2.MatrixAPI, string, error) {
+	return &fakeIntent{matrix: m, mxid: userID}, token, nil
+}
+
+func (m *fakeMatrix) BotIntent() bridgev2.MatrixAPI {
+	return &fakeIntent{matrix: m, mxid: id.UserID("@xmppbot:test")}
+}
+
+func (m *fakeMatrix) SendBridgeStatus(context.Context, *status.BridgeState) error { return nil }
+
+func (m *fakeMatrix) SendMessageStatus(_ context.Context, status *bridgev2.MessageStatus, evt *bridgev2.MessageStatusEventInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := recordedMatrixStatus{Status: status.Status, Reason: status.ErrorReason, Message: status.Message}
+	if evt != nil {
+		rec.RoomID = evt.RoomID
+		rec.SourceEventID = evt.SourceEventID
+	}
+	m.statuses = append(m.statuses, rec)
+}
+
+func (m *fakeMatrix) GenerateContentURI(_ context.Context, mediaID networkid.MediaID) (id.ContentURIString, error) {
+	return id.ContentURIString("mxc://test/content/" + base64.RawURLEncoding.EncodeToString([]byte(mediaID))), nil
+}
+
+func (m *fakeMatrix) ParseContentURI(_ context.Context, uri id.ContentURIString) (networkid.MediaID, error) {
+	const prefix = "mxc://test/content/"
+	if !strings.HasPrefix(string(uri), prefix) {
+		return networkid.MediaID(""), errors.New("unknown content URI")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(string(uri), prefix))
+	return networkid.MediaID(decoded), err
+}
+
+func (m *fakeMatrix) GetPowerLevels(context.Context, id.RoomID) (*event.PowerLevelsEventContent, error) {
+	return &event.PowerLevelsEventContent{UsersDefault: 0, EventsDefault: 0}, nil
+}
+
+func (m *fakeMatrix) GetMembers(context.Context, id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
+	return map[id.UserID]*event.MemberEventContent{}, nil
+}
+
+func (m *fakeMatrix) GetMemberInfo(context.Context, id.RoomID, id.UserID) (*event.MemberEventContent, error) {
+	return nil, nil
+}
+
+func (m *fakeMatrix) BatchSend(context.Context, id.RoomID, *mautrix.ReqBeeperBatchSend, []*bridgev2.MatrixSendExtra) (*mautrix.RespBeeperBatchSend, error) {
+	return nil, errors.New("batch send not supported")
+}
+
+func (m *fakeMatrix) GenerateDeterministicRoomID(key networkid.PortalKey) id.RoomID {
+	return id.RoomID("!room_" + hashForTest(string(key.Receiver)+"\x00"+string(key.ID)) + ":test")
+}
+
+func (m *fakeMatrix) GenerateDeterministicEventID(roomID id.RoomID, key networkid.PortalKey, messageID networkid.MessageID, partID networkid.PartID) id.EventID {
+	return id.EventID("$event_" + hashForTest(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", roomID, key.Receiver, key.ID, messageID, partID)) + ":test")
+}
+
+func (m *fakeMatrix) GenerateReactionEventID(roomID id.RoomID, target *database.Message, sender networkid.UserID, emojiID networkid.EmojiID) id.EventID {
+	return id.EventID("$reaction_" + hashForTest(fmt.Sprintf("%s\x00%s\x00%s\x00%s", roomID, target.ID, sender, emojiID)) + ":test")
+}
+
+func (m *fakeMatrix) ServerName() string { return "test" }
+
+func (m *fakeMatrix) recordEvent(evt recordedMatrixEvent) {
+	m.mu.Lock()
+	m.events = append(m.events, evt)
+	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) snapshotEvents() []recordedMatrixEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]recordedMatrixEvent(nil), m.events...)
+}
+
+func (m *fakeMatrix) snapshotStatuses() []recordedMatrixStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]recordedMatrixStatus(nil), m.statuses...)
+}
+
+func (m *fakeMatrix) contentJSON(content *event.Content) json.RawMessage {
+	if content == nil {
+		return nil
+	}
+	raw, err := json.Marshal(content)
+	if err != nil {
+		raw, _ = json.Marshal(content.Raw)
+	}
+	return raw
+}
+
+type fakeIntent struct {
+	matrix *fakeMatrix
+	mxid   id.UserID
+}
+
+func (i *fakeIntent) GetMXID() id.UserID   { return i.mxid }
+func (i *fakeIntent) IsDoublePuppet() bool { return false }
+
+func (i *fakeIntent) nextEventID() id.EventID {
+	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	i.matrix.next++
+	return id.EventID(fmt.Sprintf("$event%d:test", i.matrix.next))
+}
+
+func (i *fakeIntent) SendMessage(_ context.Context, roomID id.RoomID, eventType event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
+	id := i.nextEventID()
+	rec := recordedMatrixEvent{RoomID: roomID, Sender: i.mxid, Type: eventType, Content: i.matrix.contentJSON(content)}
+	if extra != nil {
+		rec.TxnID = extra.TransactionID
+	}
+	i.matrix.recordEvent(rec)
+	return &mautrix.RespSendEvent{EventID: id}, nil
+}
+
+func (i *fakeIntent) SendState(_ context.Context, roomID id.RoomID, eventType event.Type, stateKey string, content *event.Content, _ time.Time) (*mautrix.RespSendEvent, error) {
+	id := i.nextEventID()
+	i.matrix.recordEvent(recordedMatrixEvent{
+		RoomID: roomID, Sender: i.mxid, Type: eventType, StateKey: stateKey, Content: i.matrix.contentJSON(content),
+	})
+	return &mautrix.RespSendEvent{EventID: id}, nil
+}
+
+func (i *fakeIntent) MarkRead(context.Context, id.RoomID, id.EventID, time.Time) error { return nil }
+func (i *fakeIntent) MarkUnread(context.Context, id.RoomID, bool) error                { return nil }
+func (i *fakeIntent) MarkTyping(context.Context, id.RoomID, bridgev2.TypingType, time.Duration) error {
+	return nil
+}
+
+func (i *fakeIntent) DownloadMedia(_ context.Context, uri id.ContentURIString, _ *event.EncryptedFileInfo) ([]byte, error) {
+	i.matrix.mu.Lock()
+	data, ok := i.matrix.downloads[uri]
+	i.matrix.mu.Unlock()
+	if !ok {
+		return nil, errors.New("download not found")
+	}
+	return append([]byte(nil), data...), nil
+}
+
+func (i *fakeIntent) DownloadMediaToFile(context.Context, id.ContentURIString, *event.EncryptedFileInfo, bool, func(*os.File) error) error {
+	return errors.New("download not supported")
+}
+
+func (i *fakeIntent) UploadMedia(_ context.Context, _ id.RoomID, data []byte, fileName, _ string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	i.matrix.mu.Lock()
+	i.matrix.next++
+	uri := id.ContentURIString(fmt.Sprintf("mxc://test/upload%d", i.matrix.next))
+	i.matrix.uploads[string(uri)] = append([]byte(nil), data...)
+	i.matrix.mu.Unlock()
+	return uri, nil, nil
+}
+
+func (i *fakeIntent) UploadMediaStream(context.Context, id.RoomID, int64, bool, bridgev2.FileStreamCallback) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	return "", nil, errors.New("stream upload not supported")
+}
+
+func (i *fakeIntent) SetDisplayName(context.Context, string) error            { return nil }
+func (i *fakeIntent) SetAvatarURL(context.Context, id.ContentURIString) error { return nil }
+func (i *fakeIntent) SetExtraProfileMeta(context.Context, any) error          { return nil }
+func (i *fakeIntent) SetProfile(context.Context, any) error                   { return nil }
+func (i *fakeIntent) DeleteRoom(context.Context, id.RoomID, bool) error       { return nil }
+func (i *fakeIntent) EnsureInvited(_ context.Context, _ id.RoomID, userID id.UserID) error {
+	i.matrix.mu.Lock()
+	i.matrix.invites = append(i.matrix.invites, userID)
+	i.matrix.mu.Unlock()
+	return nil
+}
+func (i *fakeIntent) TagRoom(context.Context, id.RoomID, event.RoomTag, bool) error { return nil }
+func (i *fakeIntent) MuteRoom(context.Context, id.RoomID, time.Time) error          { return nil }
+func (i *fakeIntent) MarkAsDM(context.Context, id.RoomID, id.UserID) error          { return nil }
+func (i *fakeIntent) MarkAsDone(context.Context, id.RoomID) error                   { return nil }
+
+func (i *fakeIntent) CreateRoom(context.Context, *mautrix.ReqCreateRoom) (id.RoomID, error) {
+	i.matrix.mu.Lock()
+	i.matrix.next++
+	roomID := id.RoomID(fmt.Sprintf("!created%d:test", i.matrix.next))
+	i.matrix.mu.Unlock()
+	return roomID, nil
+}
+
+func (i *fakeIntent) EnsureJoined(context.Context, id.RoomID, ...bridgev2.EnsureJoinedParams) error {
+	return nil
+}
+
+func (i *fakeIntent) GetEvent(context.Context, id.RoomID, id.EventID) (*event.Event, error) {
+	return nil, mautrix.MNotFound
+}
+
+func hashForTest(value string) string {
+	sum := sha1.Sum([]byte(value))
+	return hex.EncodeToString(sum[:12])
+}
+
+type noopCommands struct{}
+
+func (noopCommands) Handle(context.Context, id.RoomID, id.EventID, *bridgev2.User, string, id.EventID) {
+}
+
+type testBridge struct {
+	t         *testing.T
+	bridge    *bridgev2.Bridge
+	connector *Connector
+	matrix    *fakeMatrix
+	ctx       context.Context
+}
+
+func openBridgeTestDB(t *testing.T) *dbutil.Database {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "bridge.db")
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	db, err := dbutil.NewWithDB(raw, "sqlite")
+	if err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func newTestBridge(t *testing.T, modify func(*Config)) *testBridge {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	key, err := security.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "xmpp.key")
+	if err := os.WriteFile(keyPath, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := &Connector{Config: Config{
+		EncryptionKeyFile: keyPath,
+		AllowRealJID:      true,
+		AutoReceipts:      true,
+		BackfillCount:     20,
+		PendingTimeout:    Duration(2 * time.Second),
+	}}
+	if modify != nil {
+		modify(&conn.Config)
+	}
+	m := newFakeMatrix()
+	br := bridgev2.NewBridge(
+		"test", openBridgeTestDB(t), zerolog.Nop(),
+		&bridgeconfig.BridgeConfig{CommandPrefix: "!xmpp", PortalEventBuffer: 0},
+		m, conn, func(*bridgev2.Bridge) bridgev2.CommandProcessor { return noopCommands{} },
+	)
+	br.SetBackgroundCtx(ctx)
+	if err := br.DB.Upgrade(ctx); err != nil {
+		cancel()
+		t.Fatalf("framework schema upgrade failed: %v", err)
+	}
+	if err := conn.Start(ctx); err != nil {
+		cancel()
+		t.Fatalf("connector Start failed: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+	})
+	return &testBridge{t: t, bridge: br, connector: conn, matrix: m, ctx: ctx}
+}
+
+func (tb *testBridge) createLogin(mxid id.UserID, account string, password string, nick string) *XMPPClient {
+	tb.t.Helper()
+	user, err := tb.bridge.GetUserByMXID(tb.ctx, mxid)
+	if err != nil {
+		tb.t.Fatal(err)
+	}
+	jid, err := parseChatJID(account)
+	if err != nil {
+		tb.t.Fatal(err)
+	}
+	sealed, err := tb.connector.box.Seal([]byte(password), loginAAD(jid))
+	if err != nil {
+		tb.t.Fatal(err)
+	}
+	ul, err := user.NewLogin(tb.ctx, &database.UserLogin{
+		ID:         networkid.UserLoginID(identity.AccountID(jid)),
+		RemoteName: jid.String(),
+		Metadata:   &UserLoginMetadata{Password: sealed, MUCNick: nick},
+	}, nil)
+	if err != nil {
+		tb.t.Fatalf("NewLogin failed: %v", err)
+	}
+	client, ok := ul.Client.(*XMPPClient)
+	if !ok {
+		tb.t.Fatalf("login client = %T, want *XMPPClient", ul.Client)
+	}
+	return client
+}
+
+type testEngineDialer struct {
+	mu   sync.Mutex
+	conn *testEngineConnection
+}
+
+func (d *testEngineDialer) Dial(context.Context, identity.JID) (xmppconn.Connection, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn == nil || d.conn.isClosed() {
+		return nil, errors.New("test connection is closed")
+	}
+	return d.conn, nil
+}
+
+type testEngineConnection struct {
+	mu       sync.Mutex
+	sent     []*xmppwire.Element
+	inbound  chan *xmppwire.Element
+	closed   chan struct{}
+	closeOne sync.Once
+	onSend   func(*xmppwire.Element)
+}
+
+func newTestEngineConnection() *testEngineConnection {
+	return &testEngineConnection{closed: make(chan struct{}), inbound: make(chan *xmppwire.Element, 32)}
+}
+
+func (c *testEngineConnection) enqueue(el *xmppwire.Element) {
+	select {
+	case c.inbound <- el:
+	case <-c.closed:
+	}
+}
+
+func (c *testEngineConnection) setSendHook(hook func(*xmppwire.Element)) {
+	c.mu.Lock()
+	c.onSend = hook
+	c.mu.Unlock()
+}
+
+func (c *testEngineConnection) Send(_ context.Context, stanza *xmppwire.Element) error {
+	if c.isClosed() {
+		return errors.New("connection is closed")
+	}
+	c.mu.Lock()
+	c.sent = append(c.sent, stanza)
+	hook := c.onSend
+	c.mu.Unlock()
+	if hook != nil {
+		hook(stanza)
+	}
+	return nil
+}
+
+func (c *testEngineConnection) Next(ctx context.Context) (*xmppwire.Element, error) {
+	select {
+	case el := <-c.inbound:
+		return el, nil
+	case <-c.closed:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *testEngineConnection) Close() error {
+	c.closeOne.Do(func() { close(c.closed) })
+	return nil
+}
+
+func (c *testEngineConnection) isClosed() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *testEngineConnection) snapshot() []*xmppwire.Element {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*xmppwire.Element(nil), c.sent...)
+}
+
+func (tb *testBridge) replaceEngineWithTestConnection(client *XMPPClient) *testEngineConnection {
+	tb.t.Helper()
+	conn := newTestEngineConnection()
+	client.Engine = engine.New(engine.Config{
+		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
+		AutoReceipts: tb.connector.Config.AutoReceipts, OutboundTimeout: 2 * time.Second,
+		MAMPageSize: tb.connector.Config.BackfillCount,
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
+	return conn
+}

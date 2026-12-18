@@ -24,6 +24,11 @@ type Connector struct {
 	box         *security.Box
 	fetcher     *media.Fetcher
 	networkIcon networkIconCache
+
+	// Unused in production; tests replace these narrow seams to avoid network
+	// access while exercising login state transitions.
+	probeXMPPFunc func(context.Context, string, string) error
+	connectLogin  func(*XMPPClient)
 }
 
 var (

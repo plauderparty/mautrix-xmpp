@@ -317,6 +317,40 @@ func TestLiveSessionFallsBackWhenResumptionIsNotAdvertised(t *testing.T) {
 	}
 }
 
+func TestLiveSessionFallsBackAfterDirectTLSResumptionUnavailable(t *testing.T) {
+	cfg := defaultPeerConfig()
+	cfg.directTLS = true
+	cfg.omitPreAuthSM = true
+	srv := newScriptedXMPPServer(t, cfg)
+	account := identity.MustParseJID("me@example.com")
+	store := &memoryResumeStore{session: &xmppconn.ResumableSession{
+		StreamID: "stale-direct-stream", Account: account.String(), Inbound: 1, ExpiresAt: time.Now().Add(time.Minute),
+	}}
+	dialer := srv.dialer("secret")
+	dialer.Store = store
+	dialer.PingInterval = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := dialer.Dial(ctx, account)
+	if err != nil {
+		t.Fatalf("direct-TLS fallback failed: %v", err)
+	}
+	defer conn.Close()
+	if conn.(xmppconn.ResumableConnection).Resumed() {
+		t.Fatal("fresh direct-TLS fallback was reported as resumed")
+	}
+	if srv.connectionCount() < 2 {
+		t.Fatalf("connections = %d, want an unavailable resume plus a fresh session", srv.connectionCount())
+	}
+	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
+		t.Fatalf("fresh direct-TLS fallback authentication = %v", methods)
+	}
+	if store.session == nil || store.session.StreamID == "stale-direct-stream" {
+		t.Fatalf("fresh direct-TLS resumable session was not stored: %#v", store.session)
+	}
+}
+
 func TestLiveSessionContinuesWithoutStreamManagement(t *testing.T) {
 	for _, tc := range []struct {
 		name string

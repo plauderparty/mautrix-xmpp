@@ -24,7 +24,6 @@ type resumeOutcome struct {
 	attempted  bool
 	resumed    bool
 	failed     bool
-	secure     bool
 	advertised bool
 	serverH    uint64
 	streamID   string

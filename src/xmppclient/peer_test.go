@@ -41,6 +41,7 @@ type peerConfig struct {
 	username      string
 	password      string
 	offerStartTLS bool
+	directTLS     bool
 	offerSM       bool
 	omitPreAuthSM bool
 	failSMEnable  bool
@@ -208,47 +209,61 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 		pc.close()
 	}()
 
-	// Plain stream and StartTLS.
-	dec := xml.NewDecoder(raw)
-	if err := s.expectStreamHeader(dec); err != nil {
-		return
-	}
-	if !s.cfg.offerStartTLS {
-		_ = pc.writeString(s.streamHeader(randomID()) + s.features(`<mechanisms xmlns='`+testNamespaceSASL+`'><mechanism>PLAIN</mechanism></mechanisms>`))
-		// A client that refuses cleartext credentials must close without
-		// sending an authentication element. Record it if it does not.
-		if node, err := readPeerNode(dec); err == nil && node.XMLName.Local == "auth" {
-			s.mu.Lock()
-			s.authMethods = append(s.authMethods, node.attr("mechanism"))
-			s.signalLocked()
-			s.mu.Unlock()
+	var dec *xml.Decoder
+	if s.cfg.directTLS {
+		tlsConn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12})
+		if err := tlsConn.Handshake(); err != nil {
+			return
 		}
-		return
-	}
-	if err := pc.writeString(s.streamHeader(randomID()) + s.features(`<starttls xmlns='`+testNamespaceTLS+`'><required/></starttls>`)); err != nil {
-		return
-	}
-	node, err := readPeerNode(dec)
-	if err != nil || node.XMLName.Local != "starttls" {
-		return
-	}
-	s.mu.Lock()
-	s.startTLSSeen = true
-	s.signalLocked()
-	s.mu.Unlock()
-	if err := pc.writeString(`<proceed xmlns='` + testNamespaceTLS + `'/>`); err != nil {
-		return
-	}
+		raw = tlsConn
+		pc.conn = tlsConn
+		dec = xml.NewDecoder(tlsConn)
+		if err := s.expectStreamHeader(dec); err != nil {
+			return
+		}
+	} else {
+		// Plain stream and StartTLS.
+		dec = xml.NewDecoder(raw)
+		if err := s.expectStreamHeader(dec); err != nil {
+			return
+		}
+		if !s.cfg.offerStartTLS {
+			_ = pc.writeString(s.streamHeader(randomID()) + s.features(`<mechanisms xmlns='`+testNamespaceSASL+`'><mechanism>PLAIN</mechanism></mechanisms>`))
+			// A client that refuses cleartext credentials must close without
+			// sending an authentication element. Record it if it does not.
+			if node, err := readPeerNode(dec); err == nil && node.XMLName.Local == "auth" {
+				s.mu.Lock()
+				s.authMethods = append(s.authMethods, node.attr("mechanism"))
+				s.signalLocked()
+				s.mu.Unlock()
+			}
+			return
+		}
+		if err := pc.writeString(s.streamHeader(randomID()) + s.features(`<starttls xmlns='`+testNamespaceTLS+`'><required/></starttls>`)); err != nil {
+			return
+		}
+		node, err := readPeerNode(dec)
+		if err != nil || node.XMLName.Local != "starttls" {
+			return
+		}
+		s.mu.Lock()
+		s.startTLSSeen = true
+		s.signalLocked()
+		s.mu.Unlock()
+		if err := pc.writeString(`<proceed xmlns='` + testNamespaceTLS + `'/>`); err != nil {
+			return
+		}
 
-	tlsConn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12})
-	if err := tlsConn.Handshake(); err != nil {
-		return
-	}
-	raw = tlsConn
-	pc.conn = tlsConn
-	dec = xml.NewDecoder(tlsConn)
-	if err := s.expectStreamHeader(dec); err != nil {
-		return
+		tlsConn := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12})
+		if err := tlsConn.Handshake(); err != nil {
+			return
+		}
+		raw = tlsConn
+		pc.conn = tlsConn
+		dec = xml.NewDecoder(tlsConn)
+		if err := s.expectStreamHeader(dec); err != nil {
+			return
+		}
 	}
 
 	var featureOrder []string
@@ -261,7 +276,7 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 		return
 	}
 
-	node, err = readPeerNode(dec)
+	node, err := readPeerNode(dec)
 	if err != nil {
 		return
 	}
@@ -623,8 +638,22 @@ func (s *scriptedXMPPServer) dialer(password string) *Dialer {
 			},
 		},
 		dialSession: func(ctx context.Context, location, origin jid.JID, state xmpp.SessionState, negotiate xmpp.Negotiator) (*xmpp.Session, error) {
-			var d net.Dialer
-			conn, err := d.DialContext(ctx, "tcp", s.listener.Addr().String())
+			var conn net.Conn
+			var err error
+			if s.cfg.directTLS {
+				tlsDialer := &tls.Dialer{
+					NetDialer: &net.Dialer{},
+					Config: &tls.Config{
+						RootCAs:    s.roots,
+						ServerName: s.cfg.domain,
+						MinVersion: tls.VersionTLS12,
+					},
+				}
+				conn, err = tlsDialer.DialContext(ctx, "tcp", s.listener.Addr().String())
+			} else {
+				var d net.Dialer
+				conn, err = d.DialContext(ctx, "tcp", s.listener.Addr().String())
+			}
 			if err != nil {
 				return nil, err
 			}

@@ -139,7 +139,6 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	startTLS.Negotiate = func(ctx context.Context, session *xmpp.Session, data interface{}) (xmpp.SessionState, io.ReadWriter, error) {
 		mask, rw, err := negotiateStartTLS(ctx, session, data)
 		if err == nil && mask&xmpp.Secure == xmpp.Secure {
-			outcome.secure = true
 			// A pre-TLS SM advertisement does not permit pre-auth resumption.
 			outcome.advertised = false
 		}
@@ -165,7 +164,7 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
 		}
-		if saved != nil && outcome.secure && !outcome.advertised &&
+		if saved != nil && !outcome.advertised &&
 			strings.Contains(err.Error(), "features advertised out of order") {
 			return nil, fmt.Errorf("%w: %v", errStreamResumeUnavailable, err)
 		}

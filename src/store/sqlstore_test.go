@@ -341,6 +341,47 @@ func TestSeenStorageKeyMigrationPreservesDedupState(t *testing.T) {
 	if first, err := s.Claim(ctx, []string{committed}, now); err != nil || first {
 		t.Fatalf("migrated committed key dedup failed: first=%v err=%v", first, err)
 	}
+	for _, table := range []string{"mautrix_xmpp_omemo_accounts", "mautrix_xmpp_omemo_prepared", "mautrix_xmpp_omemo_chats"} {
+		exists, err := s.TableExists(ctx, table)
+		if err != nil || !exists {
+			t.Fatalf("upgrade from v1 did not create %s: exists=%v err=%v", table, exists, err)
+		}
+	}
+}
+
+func TestSchemaV3RepairsV2DatabaseMissingOMEMOTables(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store-v2.db")
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	db, err := dbutil.NewWithDB(raw, "sqlite")
+	if err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (2, 2)`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, zerolog.Nop())
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("upgrade broken v2 database: %v", err)
+	}
+	for _, table := range []string{"mautrix_xmpp_omemo_accounts", "mautrix_xmpp_omemo_prepared", "mautrix_xmpp_omemo_chats"} {
+		exists, err := s.TableExists(ctx, table)
+		if err != nil || !exists {
+			t.Fatalf("v2 repair did not create %s: exists=%v err=%v", table, exists, err)
+		}
+	}
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("repeat upgrade failed: %v", err)
+	}
 }
 
 func TestSQLMessageReferences(t *testing.T) {

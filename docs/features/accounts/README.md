@@ -12,6 +12,8 @@ Two Matrix users cannot own the same XMPP JID. A login conflict is rejected rath
 
 `bridgev2`'s personal filtering space is enabled by the connector. Every login therefore has a private space containing the portals that account is in. Users can find each account under its own space, and removing a room from the space does not unbridge it.
 
+The connector embeds the XMPP PNG at build time and uploads it through the appservice bot during startup. New spaces use that uploaded `mxc://` URI as their avatar; when the embedded image changes, existing personal spaces are updated as well.
+
 ## Double puppeting
 
 - **XMPP side:** the bridge is logged in as the XMPP account. Messages sent from the user's other XMPP clients arrive through carbons or the archive and appear in Matrix as the Matrix user. Messages sent from Matrix go out from that XMPP account.

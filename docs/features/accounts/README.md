@@ -1,6 +1,6 @@
 # Accounts, login and double puppeting
 
-A Matrix user logs in one or more XMPP accounts through the bridge's standard login UI. The login flow is a single form: bare JID and password. Credentials are proven by a real TLS/SASL connection before the login is saved.
+A Matrix user logs in one or more XMPP accounts through the bridge's standard login UI. The login flow is a single form: bare JID, group-chat nickname, and password. Enter `-` as the nickname to use the JID localpart. Credentials are proven by a real TLS/SASL connection before the login is saved.
 
 ## Multiple accounts
 

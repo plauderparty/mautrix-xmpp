@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/bridgeconfig"
+	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
@@ -661,6 +663,24 @@ func TestPasswordLoginPersistsEncryptedLoginAndStartsConnection(t *testing.T) {
 	if start.Type != bridgev2.LoginStepTypeUserInput || start.StepID != loginStepIDPassword || start.UserInputParams == nil {
 		t.Fatalf("start step = %#v", start)
 	}
+	var nickField *bridgev2.LoginInputDataField
+	for i := range start.UserInputParams.Fields {
+		if start.UserInputParams.Fields[i].ID == "muc_nick" {
+			nickField = &start.UserInputParams.Fields[i]
+		}
+	}
+	if nickField == nil || nickField.Optional || nickField.Validate == nil {
+		t.Fatalf("nickname field = %#v, want required field with validator", nickField)
+	}
+	if got, err := nickField.Validate(" - "); err != nil || got != "-" {
+		t.Fatalf("nickname field dash validation = %q, %v", got, err)
+	}
+	if _, err := nickField.Validate("   "); err == nil {
+		t.Fatal("nickname field accepted blank input")
+	}
+	if _, err := nickField.Validate("bad nick"); err == nil {
+		t.Fatal("nickname field accepted internal whitespace")
+	}
 	flow.Cancel()
 
 	input := map[string]string{"jid": " Me@Example.com ", "password": "login-secret", "muc_nick": " Alice "}
@@ -694,6 +714,111 @@ func TestPasswordLoginPersistsEncryptedLoginAndStartsConnection(t *testing.T) {
 	}
 }
 
+func TestLoginCommandNicknameSentinelFlow(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	tb.bridge.Commands = commands.NewProcessor(tb.bridge)
+	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.Permissions = bridgeconfig.PermissionLevelUser
+	user.ManagementRoom = "!management:test"
+
+	var probedAccount, probedPassword string
+	tb.connector.probeXMPPFunc = func(_ context.Context, account, password string) error {
+		probedAccount, probedPassword = account, password
+		return nil
+	}
+	started := false
+	tb.connector.connectLogin = func(*XMPPClient) { started = true }
+
+	eventCounter := 0
+	send := func(message string) {
+		t.Helper()
+		eventCounter++
+		tb.bridge.Commands.Handle(
+			tb.ctx,
+			"!management:test",
+			id.EventID(fmt.Sprintf("$login%d:test", eventCounter)),
+			user,
+			message,
+			"",
+		)
+	}
+	notices := func() []string {
+		var bodies []string
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type != event.EventMessage {
+				continue
+			}
+			var content event.MessageEventContent
+			if err := json.Unmarshal(evt.Content, &content); err != nil {
+				t.Fatalf("decode bot notice %s: %v", evt.Content, err)
+			}
+			bodies = append(bodies, content.Body)
+		}
+		return bodies
+	}
+	lastNotice := func() string {
+		t.Helper()
+		bodies := notices()
+		if len(bodies) == 0 {
+			t.Fatal("bridge bot sent no notice")
+		}
+		return bodies[len(bodies)-1]
+	}
+
+	send("login")
+	if got := lastNotice(); !strings.Contains(got, "Please enter your XMPP address") {
+		t.Fatalf("initial login prompt = %q", got)
+	}
+
+	send("kalle@arkon.space")
+	nickPrompt := lastNotice()
+	if !strings.Contains(nickPrompt, "Group chat nickname") ||
+		!strings.Contains(nickPrompt, "Enter `-` to use the JID localpart.") ||
+		strings.Contains(strings.ToLower(nickPrompt), "skip") {
+		t.Fatalf("nickname prompt = %q", nickPrompt)
+	}
+
+	send("bad nick")
+	if got := lastNotice(); !strings.Contains(got, "Invalid value:") {
+		t.Fatalf("invalid nickname reply = %q", got)
+	}
+
+	send("-")
+	if got := lastNotice(); !strings.Contains(got, "Please enter your Password") {
+		t.Fatalf("password prompt after dash = %q", got)
+	}
+
+	send("secret")
+	for _, notice := range notices() {
+		if strings.Contains(notice, "Unknown command") {
+			t.Fatalf("login flow produced unknown-command reply: %q", notice)
+		}
+	}
+	if got := lastNotice(); !strings.Contains(got, "XMPP account connected: kalle@arkon.space") {
+		t.Fatalf("completion notice = %q", got)
+	}
+	if probedAccount != "kalle@arkon.space" || probedPassword != "secret" {
+		t.Fatalf("probe got account=%q password=%q", probedAccount, probedPassword)
+	}
+	if !started {
+		t.Fatal("successful login did not start the new XMPP client")
+	}
+	login, err := tb.bridge.GetExistingUserLoginByID(tb.ctx, networkid.UserLoginID("kalle@arkon.space"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login == nil {
+		t.Fatal("successful login was not saved")
+	}
+	meta, ok := login.Metadata.(*UserLoginMetadata)
+	if !ok || meta.MUCNick != "kalle" {
+		t.Fatalf("stored MUC nick = %#v, want default localpart", login.Metadata)
+	}
+}
+
 func TestPasswordLoginProbeFailureIsSanitizedAndDoesNotSaveLogin(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
@@ -711,7 +836,9 @@ func TestPasswordLoginProbeFailureIsSanitizedAndDoesNotSaveLogin(t *testing.T) {
 	if !ok {
 		t.Fatal("login flow does not accept user input")
 	}
-	_, err = submitter.SubmitUserInput(tb.ctx, map[string]string{"jid": "alice@example.com", "password": "secret-password"})
+	_, err = submitter.SubmitUserInput(tb.ctx, map[string]string{
+		"jid": "alice@example.com", "password": "secret-password", "muc_nick": "-",
+	})
 	if err == nil {
 		t.Fatal("failed authentication probe accepted the login")
 	}
@@ -727,7 +854,7 @@ func TestPasswordLoginProbeFailureIsSanitizedAndDoesNotSaveLogin(t *testing.T) {
 	}
 }
 
-func TestPasswordLoginRejectsInvalidInputAndNickBeforeProbe(t *testing.T) {
+func TestPasswordLoginRejectsInvalidInputBeforeProbe(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -748,9 +875,15 @@ func TestPasswordLoginRejectsInvalidInputAndNickBeforeProbe(t *testing.T) {
 	}
 	for _, input := range []map[string]string{
 		{},
-		{"jid": "alice@example.com", "password": ""},
-		{"jid": "alice@example.com/resource", "password": "secret"},
-		{"jid": "alice@example.com", "password": strings.Repeat("x", 4097)},
+		{"jid": "alice@example.com", "password": "secret"},
+		{"jid": "alice@example.com", "password": "", "muc_nick": "-"},
+		{"jid": "alice@example.com/resource", "password": "secret", "muc_nick": "-"},
+		{"jid": "alice@example.com", "password": strings.Repeat("x", 4097), "muc_nick": "-"},
+		{"jid": "alice@example.com", "password": "secret", "muc_nick": ""},
+		{"jid": "alice@example.com", "password": "secret", "muc_nick": "   "},
+		{"jid": "alice@example.com", "password": "secret", "muc_nick": "bad nick"},
+		{"jid": "alice@example.com", "password": "secret", "muc_nick": "bad/nick"},
+		{"jid": "alice@example.com", "password": "secret", "muc_nick": strings.Repeat("x", 65)},
 	} {
 		if _, err := submitter.SubmitUserInput(tb.ctx, input); err == nil {
 			t.Fatalf("invalid input %v was accepted", input)
@@ -760,21 +893,14 @@ func TestPasswordLoginRejectsInvalidInputAndNickBeforeProbe(t *testing.T) {
 		t.Fatalf("probe called %d times for invalid input", probeCalls)
 	}
 
-	// A full-width space passes the strip step only if the field is otherwise
-	// empty; a nickname containing internal whitespace must still fail before
-	// the encrypted login is created.
-	if _, err := submitter.SubmitUserInput(tb.ctx, map[string]string{
-		"jid": "alice@example.com", "password": "secret", "muc_nick": "bad nick",
-	}); err == nil {
-		t.Fatal("nickname with whitespace was accepted")
-	}
-	if probeCalls != 1 {
-		t.Fatalf("probe calls = %d, want 1 (nick validation happens after probe)", probeCalls)
-	}
-
 	tb.connector.box = nil
-	if _, err := submitter.SubmitUserInput(tb.ctx, map[string]string{"jid": "alice@example.com", "password": "secret"}); err == nil {
+	if _, err := submitter.SubmitUserInput(tb.ctx, map[string]string{
+		"jid": "alice@example.com", "password": "secret", "muc_nick": "-",
+	}); err == nil {
 		t.Fatal("login succeeded without credential encryption")
+	}
+	if probeCalls != 0 {
+		t.Fatalf("probe called %d times without credential encryption", probeCalls)
 	}
 }
 

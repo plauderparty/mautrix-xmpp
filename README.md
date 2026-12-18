@@ -125,7 +125,7 @@ Full deployment instructions, including homeserver registration details, are in 
 ## Connect an XMPP account
 
 1. Message the bridge bot in Matrix and choose the XMPP account login option.
-2. Enter the bare JID, password, and optional MUC nickname. The bridge verifies the credentials over TLS/SASL before saving the encrypted password.
+2. Enter the bare JID, a group-chat nickname (or `-` to use the JID localpart), and the password. The bridge verifies the credentials over TLS/SASL before saving the encrypted password.
 3. Start a direct chat from the bridge bot with `!xmpp start-chat <jid>`.
 4. Join a MUC room with `!xmpp start-chat muc:<room>@<service>`, or create one with `!xmpp start-chat muc-new:<room>@<service>`.
 

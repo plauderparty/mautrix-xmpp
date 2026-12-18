@@ -77,7 +77,7 @@ Start the bridge. On first start it runs `bridgev2` migrations and the connector
 ## 3. Log in and bridge chats
 
 1. Message the bridge bot and use the login command to choose “XMPP account”.
-2. Enter the bare JID, password and optional MUC nickname. The bridge proves the credentials over TLS/SASL before saving the encrypted password.
+2. Enter the bare JID, group-chat nickname (or `-` to use the JID localpart), and password. The bridge proves the credentials over TLS/SASL before saving the encrypted password.
 3. Use the standard start-chat command for a direct chat: `!xmpp start-chat <jid>`.
 4. Join a group room: `!xmpp start-chat muc:<room>@<service>`. Prefix with the XMPP login ID when the user has more than one account.
 5. Each login gets a private space in the user's Matrix client. Portals are account-scoped and are added to that space.

@@ -26,7 +26,7 @@ func (c *Connector) GetLoginFlows() []bridgev2.LoginFlow {
 	return []bridgev2.LoginFlow{{
 		ID:          loginFlowPassword,
 		Name:        l10n.Unlocalized("XMPP account"),
-		Description: l10n.Unlocalized("Log in with the JID and password of an XMPP account"),
+		Description: l10n.Unlocalized("Log in with the JID, nickname and password of an XMPP account"),
 	}}
 }
 
@@ -45,20 +45,16 @@ type passwordLogin struct {
 var _ bridgev2.LoginProcessUserInput = (*passwordLogin)(nil)
 
 func (p *passwordLogin) Start(_ context.Context) (*bridgev2.LoginStep, error) {
-	return passwordStep(""), nil
+	return passwordStep(), nil
 }
 
 func (p *passwordLogin) Cancel() {}
 
-func passwordStep(errorText string) *bridgev2.LoginStep {
-	instructions := "Enter the JID and password of the XMPP account to connect. The bridge will use this account to send and receive messages as you."
-	if errorText != "" {
-		instructions = errorText + "\n\n" + instructions
-	}
+func passwordStep() *bridgev2.LoginStep {
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       loginStepIDPassword,
-		Instructions: l10n.Unlocalized(instructions),
+		Instructions: l10n.Unlocalized("Enter the JID, group chat nickname and password of the XMPP account to connect. The bridge will use this account to send and receive messages as you."),
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
@@ -72,9 +68,9 @@ func passwordStep(errorText string) *bridgev2.LoginStep {
 					Type:        bridgev2.LoginInputFieldTypeUsername,
 					ID:          "muc_nick",
 					Name:        l10n.Unlocalized("Group chat nickname"),
-					Description: l10n.Unlocalized("Optional nickname used in XMPP MUC rooms. Defaults to the JID localpart."),
+					Description: l10n.Unlocalized("Nickname used in XMPP MUC rooms. Enter `-` to use the JID localpart."),
 					Placeholder: l10n.Unlocalized("alice"),
-					Optional:    true,
+					Validate:    validateLoginMUCNickField,
 				},
 				{
 					Type:        bridgev2.LoginInputFieldTypePassword,
@@ -111,6 +107,10 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	if err != nil {
 		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", err.Error()))
 	}
+	mucNick, err := resolveLoginMUCNick(input["muc_nick"], account)
+	if err != nil {
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", err.Error()))
+	}
 	// Clear the password from the request map as soon as it has been copied.
 	input["password"] = ""
 	if p.conn.box == nil {
@@ -127,10 +127,6 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 		// Do not return the underlying error verbatim: servers sometimes echo
 		// the attempted username and clients may display the text to others.
 		return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage("XMPP authentication failed"))
-	}
-	mucNick, err := normalizeMUCNick(input["muc_nick"], account)
-	if err != nil {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", err.Error()))
 	}
 	sealed, err := p.conn.box.Seal([]byte(password), loginAAD(account))
 	if err != nil {
@@ -168,18 +164,47 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	}, nil
 }
 
+func validateLoginMUCNickField(input string) (string, error) {
+	nick := strings.TrimSpace(input)
+	if nick == "" {
+		return "", errors.New("enter a nickname or - to use the JID localpart")
+	}
+	if nick == "-" {
+		return nick, nil
+	}
+	if err := checkMUCNick(nick); err != nil {
+		return "", err
+	}
+	return nick, nil
+}
+
+func resolveLoginMUCNick(input string, account identity.JID) (string, error) {
+	nick, err := validateLoginMUCNickField(input)
+	if err != nil || nick != "-" {
+		return nick, err
+	}
+	return normalizeMUCNick("", account)
+}
+
 func normalizeMUCNick(input string, account identity.JID) (string, error) {
 	nick := strings.TrimSpace(input)
 	if nick == "" {
 		nick = account.Local
 	}
+	if err := checkMUCNick(nick); err != nil {
+		return "", err
+	}
+	return nick, nil
+}
+
+func checkMUCNick(nick string) error {
 	if nick == "" || len(nick) > 64 {
-		return "", errors.New("nickname must be between 1 and 64 characters")
+		return errors.New("nickname must be between 1 and 64 characters")
 	}
 	for _, r := range nick {
 		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' {
-			return "", errors.New("nickname cannot contain spaces, slashes or control characters")
+			return errors.New("nickname cannot contain spaces, slashes or control characters")
 		}
 	}
-	return nick, nil
+	return nil
 }

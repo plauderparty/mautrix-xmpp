@@ -49,6 +49,31 @@ func TestValidateLoginInput(t *testing.T) {
 	}
 }
 
+func TestResolveLoginMUCNick(t *testing.T) {
+	account := identity.MustParseJID("alice@example.org")
+	for input, want := range map[string]string{
+		"-":       "alice",
+		" - ":     "alice",
+		" Alice ": "Alice",
+		"skip":    "skip",
+	} {
+		if got, err := resolveLoginMUCNick(input, account); err != nil || got != want {
+			t.Errorf("resolveLoginMUCNick(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{
+		"",
+		"   ",
+		"bad nick",
+		"bad/nick",
+		strings.Repeat("x", 65),
+	} {
+		if got, err := resolveLoginMUCNick(input, account); err == nil {
+			t.Errorf("resolveLoginMUCNick(%q) accepted as %q", input, got)
+		}
+	}
+}
+
 func TestConfigDurationAndValidation(t *testing.T) {
 	var cfg Config
 	if err := yaml.Unmarshal([]byte("pending_timeout: 3s\nbackfill_count: 20\n"), &cfg); err != nil {

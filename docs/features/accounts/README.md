@@ -10,7 +10,7 @@ Two Matrix users cannot own the same XMPP JID. A login conflict is rejected rath
 
 ## Private space per account
 
-`bridgev2`'s personal filtering space is enabled by the connector. Every login therefore has a private space containing the portals that account is in. Users can find each account under its own space, and removing a room from the space does not unbridge it.
+Personal filtering spaces are a bridge-level setting, not a connector side effect. When enabled in the bridge configuration, every login has a private space containing the portals that account is in. Users can find each account under its own space, and removing a room from the space does not unbridge it.
 
 The connector embeds the XMPP PNG at build time and uploads it through the appservice bot during startup. New spaces use that uploaded `mxc://` URI as their avatar; when the embedded image changes, existing personal spaces are updated as well.
 
@@ -21,7 +21,7 @@ The connector embeds the XMPP PNG at build time and uploads it through the appse
 
 Messages sent by the bridge are tagged with a bridge origin ID before sending. The engine suppresses their MUC reflections and archive copies so they are not echoed as new Matrix messages. A message sent from another XMPP client has no such marker and is mirrored normally. The bridge also records the XMPP stanza ID for every bridged message so replies, edits, reactions and retractions can address the original message.
 
-A send that timed out in the Matrix request is marked pending and completed in the background when the XMPP write succeeds. If the bridge process restarts while that send is still pending, the durable outbox still delivers it and echo suppression prevents a duplicate, but `bridgev2`'s in-memory pending mapping is gone. The original Matrix event then has no remote-ID reference, so later edits or replies targeting that specific event may not bridge. Delivery itself is not lost.
+A Matrix send becomes pending while the server is accepting it and is completed through `bridgev2` once stream management or the server's write acknowledgement confirms it. Reconnects within the same process can continue the send, but a process restart does not replay an unconfirmed initial send: the pending mapping no longer exists, so the original Matrix event is marked failed or uncertain and the user can retry it explicitly. This avoids both unmapped remote messages and duplicate sends.
 
 ## Security
 

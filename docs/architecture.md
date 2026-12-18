@@ -5,8 +5,8 @@ The bridge has three layers. Each layer has a narrow contract so that protocol m
 | Layer | Location | Responsibility |
 | --- | --- | --- |
 | Matrix integration | `src/connector` | `bridgev2` connector, login flow, Matrix conversions, spaces, capabilities |
-| Account runtime | `src/runtime` | Reconnects, inbound deduplication, durable outbox, archives, chat membership |
-| XMPP | `src/xmppwire`, `src/xmppclient` | Stanzas and XEPs, Mellium session establishment, transport |
+| Account runtime | `src/engine` | Supervised reconnects, inbound spool and deduplication, per-portal outbox, archives, chat membership |
+| XMPP | `src/xmppwire`, `src/xmppclient`, `src/xmppconn` | Stanzas and XEPs, Mellium session establishment, stream acknowledgement, transport boundary |
 
 Domain rules live under `src/features`. They do not depend on `bridgev2` or on a network connection, which makes them deterministic and cheap to test.
 
@@ -32,12 +32,15 @@ The bridge must not reveal a real JID that the MUC hides.
 
 A message can arrive directly, through a carbon, through MAM, or through more than one of these. It is delivered to Matrix at most once. The runtime tests all of a stanza's stable identifiers against the dedup store, and records every identifier as one event.
 
-The other direction uses a durable outbox:
+The other direction uses a durable outbox while the bridge process is alive:
 
-1. The connector persists an intent with a bridge-generated origin ID and returns a pending Matrix response.
-2. A connection worker sends the stanza.
-3. Only after the transport accepts the write is the outbox row marked sent and the pending Matrix event completed. This is a write acknowledgement, not a server persistence guarantee.
-4. A crash before step 3 causes a resend with the same origin ID. A crash after sending but before marking may cause a duplicate in another XMPP client if that client does not deduplicate origin IDs. No protocol can make the remote side exactly-once without its cooperation. The bridge itself never duplicates the Matrix event or the bridge's own outbox.
+1. The connector registers bridgev2's pending transaction and persists an intent with a bridge-generated origin ID.
+2. A per-portal worker sends the stanza. Portals do not share a queue, so one room waiting for a join cannot block another conversation.
+3. With XEP-0198, the transport waits until the server acknowledgement covers the stanza. Without it, the only available result is that the stream accepted the write; this degraded mode is logged and exposed separately in diagnostics.
+4. A stream-management replay is allowed only for a stanza the server has not acknowledged. An ambiguous write is never blindly retried. A stanza error after acknowledgement is reported as a delivery failure.
+5. A process restart does not replay an initial send that was waiting for acceptance. bridgev2's pending entry is process-local, so sending after a restart would create an unmapped remote message or invite a duplicate. The original Matrix event is given a failure/uncertain status and remains available for the user to retry.
+
+No protocol can make the remote side exactly-once without its cooperation. The bridge never posts a second Matrix event to compensate for an uncertain XMPP send.
 
 Identifiers have different roles:
 
@@ -57,7 +60,8 @@ There is one connection loop and one outbox worker per login. Messages within a 
 
 `bridgev2` owns users, logins, portals, ghosts and bridged message metadata. The connector adds a child database with its own `mautrix_xmpp_version` upgrade table, managed through `dbutil.Upgrade` like other mautrix bridges. Its tables are:
 
-- `outbox`: durable sends and delivery state
+- `outbox`: sends awaiting server acceptance and their per-portal order
+- `inbox`: decoded inbound events persisted before their XMPP stanza is acknowledged
 - `seen`: two-phase inbound identifier claims
 - `bridge_origins`: bridge-sent origin IDs suppressed as echoes
 - `mucs`: desired room memberships across restarts

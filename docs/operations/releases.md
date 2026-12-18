@@ -1,12 +1,12 @@
 # Releases
 
-Releases are created only by manually running the **Checks and releases** workflow on `main`. Pull requests and ordinary pushes run tests but never publish binaries or images.
+Releases are created only by manually running the **Checks and releases** workflow on `main`. Pushes and pull requests do not start GitHub Actions, so run the local checks before committing; see [Development](../../README.md#development).
 
 ## Creating a release
 
 1. Confirm the intended commit is on `main`.
 2. Open **Actions → Checks and releases → Run workflow**, choose `main`, leave `resume` empty, and run it.
-3. The workflow runs the normal checks on that commit. It then allocates the next version, reserves its tag, builds the binaries and image, and publishes them.
+3. The workflow runs the checks (formatting, vet, race tests, source build and release helper tests) on that commit. It then allocates the next version, reserves its tag, builds the binaries and image, and publishes them.
 
 Versions use `YY.MM.N`: the two-digit year and zero-padded UTC month, followed by a build number starting at `1` each month. For example, the first release in December 2026 is `26.12.1`, the next is `26.12.2`, and January starts at `27.01.1`.
 

@@ -152,11 +152,14 @@ Unsolicited XMPP direct messages do not create a new Matrix room unless `open_dm
 
 ## Development
 
-Go 1.27 is required. Run the test suite with:
+Go 1.27 and Python 3 are required. GitHub Actions only run when a release is started manually, so run the checks locally before committing:
 
 ```sh
-go test -race ./src/...
+git config core.hooksPath .githooks
+./scripts/check.sh
 ```
+
+The check script runs formatting, `go vet`, the test suite with the race detector, a source build, and the release helper tests. The pre-commit hook runs the same script; `git commit --no-verify` bypasses it when necessary.
 
 See [docs/architecture.md](docs/architecture.md) and the per-feature guides in [docs/features/README.md](docs/features/README.md) for implementation details.
 

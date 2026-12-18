@@ -4,12 +4,10 @@
   "dependencyDashboard": true,
   "packageRules": [
     {
-      "description": "mautrix-go is v0.x: every minor release may break APIs. Update and test it, but never merge it without review.",
+      "description": "mautrix/go upgrades are handled weekly by .github/workflows/mautrix-upgrade.yml, which opens a PR with verification details. Disable Renovate for this module to avoid duplicate PRs.",
       "matchManagers": ["gomod"],
       "matchPackageNames": ["maunium.net/go/mautrix"],
-      "separateMinorPatch": true,
-      "automerge": false,
-      "labels": ["dependencies", "framework-upgrade"]
+      "enabled": false
     },
     {
       "description": "Group the small, low-risk development tooling updates.",

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
@@ -184,6 +186,160 @@ func TestSQLDedupEchoAndCursors(t *testing.T) {
 	value, ok, err := s.GetCursor(ctx, acct, "mam:dm:peer@example.com")
 	if err != nil || !ok || value != "page-3" {
 		t.Fatalf("cursor = %q, %v, %v", value, ok, err)
+	}
+}
+
+func TestSQLDedupKeysUsePortableStorageEncoding(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(1000, 0).UTC()
+	nulKeys := []string{
+		"kalle@arkon.space\x00dm:peer@example.com\x00message\x00origin:peer@example.com/phone:origin-1",
+		"kalle@arkon.space\x00dm:peer@example.com\x00message\x00stanza:example.com:sid-1",
+	}
+	// The in-memory key is intentionally not valid for PostgreSQL TEXT.
+	if _, err := s.Claim(ctx, nulKeys, now); err != nil {
+		t.Fatalf("claim NUL dedup keys: %v", err)
+	}
+	rows, err := s.Query(ctx, `SELECT dedup_key FROM mautrix_xmpp_seen ORDER BY dedup_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var stored []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != len(nulKeys) {
+		t.Fatalf("stored %d keys, want %d", len(stored), len(nulKeys))
+	}
+	for _, key := range stored {
+		if strings.ContainsRune(key, '\x00') || !utf8.ValidString(key) {
+			t.Fatalf("stored dedup key is not PostgreSQL-safe UTF-8: %q", key)
+		}
+	}
+	if seen, err := s.HasSeen(ctx, nulKeys); err != nil || seen {
+		t.Fatalf("pending keys reported as seen: seen=%v err=%v", seen, err)
+	}
+	if err := s.Release(ctx, nulKeys[:1]); err != nil {
+		t.Fatalf("release NUL dedup key: %v", err)
+	}
+	if first, err := s.Claim(ctx, nulKeys[:1], now); err != nil || !first {
+		t.Fatalf("released NUL key could not be reclaimed: first=%v err=%v", first, err)
+	}
+	if err := s.Commit(ctx, nulKeys); err != nil {
+		t.Fatalf("commit NUL dedup keys: %v", err)
+	}
+	if seen, err := s.HasSeen(ctx, nulKeys); err != nil || !seen {
+		t.Fatalf("committed keys not reported as seen: seen=%v err=%v", seen, err)
+	}
+	if first, err := s.Claim(ctx, nulKeys, now); err != nil || first {
+		t.Fatalf("committed duplicate accepted: first=%v err=%v", first, err)
+	}
+}
+
+func TestSeenStorageKeyMigrationPreservesDedupState(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store-v1.db")
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	db, err := dbutil.NewWithDB(raw, "sqlite")
+	if err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_seen (
+		dedup_key TEXT PRIMARY KEY,
+		state SMALLINT NOT NULL,
+		updated_at BIGINT NOT NULL,
+		account TEXT NOT NULL DEFAULT '',
+		portal TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	committed := "kalle@arkon.space\x00dm:peer@example.com\x00message\x00origin:peer@example.com/phone:origin-1"
+	pending := "kalle@arkon.space\x00dm:peer@example.com\x00message\x00stanza:example.com:sid-1"
+	now := time.Unix(2000, 0).UTC()
+	for _, row := range []storedSeenKey{
+		{key: committed, state: 2, updatedAt: timeToDB(now), account: "kalle@arkon.space", portal: "dm:peer@example.com"},
+		{key: pending, state: 1, updatedAt: timeToDB(now.Add(time.Second)), account: "kalle@arkon.space", portal: "dm:peer@example.com"},
+	} {
+		if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at, account, portal)
+			VALUES ($1, $2, $3, $4, $5)`, row.key, row.state, row.updatedAt, row.account, row.portal); err != nil {
+			t.Fatalf("insert v1 dedup row: %v", err)
+		}
+	}
+
+	s := New(db, zerolog.Nop())
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("upgrade v1 dedup keys: %v", err)
+	}
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("second upgrade failed: %v", err)
+	}
+	rows, err := s.Query(ctx, `SELECT dedup_key, state, updated_at, account, portal FROM mautrix_xmpp_seen ORDER BY state`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var migrated []storedSeenKey
+	for rows.Next() {
+		var row storedSeenKey
+		if err := rows.Scan(&row.key, &row.state, &row.updatedAt, &row.account, &row.portal); err != nil {
+			t.Fatal(err)
+		}
+		migrated = append(migrated, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(migrated) != 2 {
+		t.Fatalf("migrated %d rows, want 2", len(migrated))
+	}
+	if migrated[0].key != seenStorageKey(pending) || migrated[0].state != 1 ||
+		migrated[0].updatedAt != timeToDB(now.Add(time.Second)) ||
+		migrated[0].account != "kalle@arkon.space" || migrated[0].portal != "dm:peer@example.com" {
+		t.Fatalf("pending row not preserved: %+v", migrated[0])
+	}
+	if migrated[1].key != seenStorageKey(committed) || migrated[1].state != 2 ||
+		migrated[1].updatedAt != timeToDB(now) ||
+		migrated[1].account != "kalle@arkon.space" || migrated[1].portal != "dm:peer@example.com" {
+		t.Fatalf("committed row not preserved: %+v", migrated[1])
+	}
+	for _, row := range migrated {
+		if strings.ContainsRune(row.key, '\x00') || !utf8.ValidString(row.key) {
+			t.Fatalf("migrated dedup key is not PostgreSQL-safe UTF-8: %q", row.key)
+		}
+	}
+	if seen, err := s.HasSeen(ctx, []string{committed}); err != nil || !seen {
+		t.Fatalf("migrated committed key not seen: seen=%v err=%v", seen, err)
+	}
+	if seen, err := s.HasSeen(ctx, []string{pending}); err != nil || seen {
+		t.Fatalf("migrated pending key reported seen: seen=%v err=%v", seen, err)
+	}
+	if err := s.Commit(ctx, []string{pending}); err != nil {
+		t.Fatalf("commit migrated pending key: %v", err)
+	}
+	if first, err := s.Claim(ctx, []string{committed}, now); err != nil || first {
+		t.Fatalf("migrated committed key dedup failed: first=%v err=%v", first, err)
 	}
 }
 
@@ -474,8 +630,8 @@ func TestSQLPortalCleanupIsScopedAndComplete(t *testing.T) {
 		{`SELECT count(*) FROM mautrix_xmpp_outbox WHERE id = 'job-o'`, nil, 1},
 		{`SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-p'`, nil, 0},
 		{`SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-o'`, nil, 1},
-		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'key-p'`, nil, 0},
-		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'key-o'`, nil, 1},
+		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = $1`, []any{seenStorageKey("key-p")}, 0},
+		{`SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = $1`, []any{seenStorageKey("key-o")}, 1},
 		{`SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = $1`, []any{portal}, 0},
 		{`SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = $1`, []any{otherPortal}, 1},
 		{`SELECT count(*) FROM mautrix_xmpp_refs WHERE chat = $1`, []any{portal}, 0},
@@ -677,8 +833,8 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_stream_sessions WHERE login = $1`, other.String()) != 1 {
 		t.Fatal("stream-session expiry cleanup was incorrect")
 	}
-	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'pending-old'`) != 0 ||
-		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = 'committed-active'`) != 1 {
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = $1`, seenStorageKey("pending-old")) != 0 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = $1`, seenStorageKey("committed-active")) != 1 {
 		t.Fatal("dedup expiry cleanup was incorrect")
 	}
 	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins`) != 0 {

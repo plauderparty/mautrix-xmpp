@@ -25,7 +25,72 @@ import (
 //go:embed schema.sql
 var schemaFS embed.FS
 
-var upgradeTable = dbutil.BuildUpgradeTable().WithFS(schemaFS).Finish()
+var upgradeTable = dbutil.BuildUpgradeTable().
+	WithFS(schemaFS).
+	WithRaw(1, 2, 2, "Hash deduplication keys for portable UTF-8 storage", dbutil.TxnModeOn, migrateSeenStorageKeys).
+	Finish()
+
+// seenStorageKey maps an internal deduplication key to a bounded UTF-8 string
+// safe for PostgreSQL TEXT columns. Internal keys may contain NUL separators,
+// which PostgreSQL rejects even though SQLite accepts them.
+func seenStorageKey(key string) string {
+	return "seen_v1_" + identity.StableID("mautrix-xmpp-seen", key)
+}
+
+func seenStorageKeys(keys []string) []string {
+	stored := make([]string, len(keys))
+	for i, key := range keys {
+		stored[i] = seenStorageKey(key)
+	}
+	return stored
+}
+
+type storedSeenKey struct {
+	key       string
+	state     int
+	updatedAt int64
+	account   string
+	portal    string
+}
+
+// migrateSeenStorageKeys preserves existing SQLite deduplication state while
+// converting all persisted keys to the v2 hashed representation.
+func migrateSeenStorageKeys(ctx context.Context, db *dbutil.Database) error {
+	rows, err := db.Query(ctx, `SELECT dedup_key, state, updated_at, account, portal FROM mautrix_xmpp_seen`)
+	if err != nil {
+		return fmt.Errorf("read existing dedup keys: %w", err)
+	}
+	var existing []storedSeenKey
+	for rows.Next() {
+		var row storedSeenKey
+		if err := rows.Scan(&row.key, &row.state, &row.updatedAt, &row.account, &row.portal); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan existing dedup key: %w", err)
+		}
+		existing = append(existing, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate existing dedup keys: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close existing dedup keys: %w", err)
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM mautrix_xmpp_seen`); err != nil {
+		return fmt.Errorf("clear old dedup keys: %w", err)
+	}
+	for _, row := range existing {
+		if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at, account, portal)
+			VALUES ($1, $2, $3, $4, $5)`,
+			seenStorageKey(row.key), row.state, row.updatedAt, row.account, row.portal); err != nil {
+			return fmt.Errorf("write migrated dedup key: %w", err)
+		}
+	}
+	return nil
+}
 
 // SQLStore embeds the connector's child database so Upgrade manages its own
 // schema version without touching the bridgev2 version table.
@@ -331,7 +396,7 @@ func (s *SQLStore) ClaimScoped(ctx context.Context, account identity.JID, portal
 }
 
 func (s *SQLStore) claim(ctx context.Context, account, portal string, keys []string, now time.Time) (bool, error) {
-	keys = uniqueNonEmpty(keys)
+	keys = seenStorageKeys(uniqueNonEmpty(keys))
 	if len(keys) == 0 {
 		return true, nil
 	}
@@ -391,7 +456,7 @@ func (s *SQLStore) CommitScoped(ctx context.Context, account identity.JID, porta
 }
 
 func (s *SQLStore) commit(ctx context.Context, account, portal string, keys []string) error {
-	keys = uniqueNonEmpty(keys)
+	keys = seenStorageKeys(uniqueNonEmpty(keys))
 	if len(keys) == 0 {
 		return nil
 	}
@@ -409,8 +474,7 @@ func (s *SQLStore) commit(ctx context.Context, account, portal string, keys []st
 }
 
 func (s *SQLStore) Release(ctx context.Context, keys []string) error {
-	keys = uniqueNonEmpty(keys)
-	for _, key := range keys {
+	for _, key := range seenStorageKeys(uniqueNonEmpty(keys)) {
 		if _, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_seen WHERE dedup_key = $1 AND state = 1`, key); err != nil {
 			return fmt.Errorf("release inbound identifiers: %w", err)
 		}

@@ -282,7 +282,7 @@ func (s *SQLStore) GetOMEMOChatMode(ctx context.Context, account identity.JID, c
 // HasSeen reports whether any of the deduplication keys is already committed.
 // It is a read-only fast path used before attempting one-way ratchet decryption.
 func (s *SQLStore) HasSeen(ctx context.Context, keys []string) (bool, error) {
-	keys = uniqueNonEmpty(keys)
+	keys = seenStorageKeys(uniqueNonEmpty(keys))
 	if len(keys) == 0 {
 		return false, nil
 	}

@@ -93,32 +93,33 @@ func validNetworkIcon(uri id.ContentURIString) bool {
 func (s *networkIconSyncer) syncNetworkIcon(ctx context.Context, data []byte) id.ContentURIString {
 	sourceHash := hashNetworkIcon(data)
 	record := s.loadRecord(ctx)
-	if record.SourceHash != sourceHash || !validNetworkIcon(record.MXC) {
+	icon := record.MXC
+	if record.SourceHash != sourceHash || !validNetworkIcon(icon) {
 		uploaded, err := s.upload(ctx, data)
 		if err != nil {
-			if !validNetworkIcon(record.MXC) {
+			if !validNetworkIcon(icon) {
 				s.log.Warn().Err(err).Msg("Failed to upload network icon; spaces will have no icon")
 				return ""
 			}
 			s.log.Warn().Err(err).Msg("Failed to upload network icon; keeping previous icon")
 		} else {
-			record = networkIconRecord{SourceHash: sourceHash, MXC: uploaded}
-			s.log.Info().Str("mxc", string(uploaded)).Msg("Uploaded network icon")
-			s.saveRecord(ctx, record)
+			icon = uploaded
+			s.log.Info().Str("mxc", string(icon)).Msg("Uploaded network icon")
+			s.saveRecord(ctx, networkIconRecord{SourceHash: sourceHash, MXC: icon})
 		}
 	}
-	if !validNetworkIcon(record.MXC) {
+	if !validNetworkIcon(icon) {
 		return ""
 	}
 	if s.setBotAvatar != nil {
-		if err := s.setBotAvatar(ctx, record.MXC); err != nil {
-			s.log.Warn().Err(err).Str("mxc", string(record.MXC)).Msg("Failed to update bridge bot avatar from network icon")
+		if err := s.setBotAvatar(ctx, icon); err != nil {
+			s.log.Warn().Err(err).Str("mxc", string(icon)).Msg("Failed to update bridge bot avatar from network icon")
 		} else {
-			s.log.Info().Str("mxc", string(record.MXC)).Msg("Updated bridge bot avatar from network icon")
+			s.log.Info().Str("mxc", string(icon)).Msg("Updated bridge bot avatar from network icon")
 		}
 	}
-	s.syncSpaces(ctx, record.MXC)
-	return record.MXC
+	s.syncSpaces(ctx, icon)
+	return icon
 }
 
 func (s *networkIconSyncer) upload(ctx context.Context, data []byte) (id.ContentURIString, error) {
@@ -177,9 +178,6 @@ func (s *networkIconSyncer) syncSpaces(ctx context.Context, icon id.ContentURISt
 			s.log.Warn().Err(err).Stringer("space_room_id", roomID).Msg("Failed to update network icon on personal space")
 		}
 	}
-	if len(rooms) > 0 {
-		s.log.Debug().Int("space_count", len(rooms)).Msg("Updated network icon on personal spaces")
-	}
 }
 
 func (c *Connector) ensureNetworkIcon(ctx context.Context) {
@@ -220,6 +218,9 @@ func (c *Connector) listNetworkIconSpaces(ctx context.Context) ([]id.RoomID, err
 }
 
 func (c *Connector) roomHasNetworkIcon(ctx context.Context, roomID id.RoomID, icon id.ContentURIString) bool {
+	if c.br == nil || c.br.Matrix == nil {
+		return false
+	}
 	getter, ok := c.br.Matrix.(bridgev2.MatrixConnectorWithArbitraryRoomState)
 	if !ok {
 		return false

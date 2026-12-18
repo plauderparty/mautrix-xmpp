@@ -1,7 +1,8 @@
 # Example only. The Matrix homeserver and database are deployment-specific.
+# For a reproducible deployment, replace :latest with a pinned release version.
 services:
   mautrix-xmpp:
-    build: .
+    image: ghcr.io/plauderparty/mautrix-xmpp:latest
     restart: unless-stopped
     user: "65532:65532"
     command: ["-c", "/data/config.yaml", "-r", "/data/registration.yaml"]

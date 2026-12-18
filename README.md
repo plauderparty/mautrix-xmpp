@@ -18,13 +18,17 @@ The bridge is a **trusted plaintext endpoint**. It must receive or decrypt conte
 - Direct chats and MUC rooms, persistent room joins, occupant membership/power levels and room subjects.
 - Text, replies, edits, retractions, reaction sets, receipts, read markers, typing and attachments via XEP-0363 upload / OOB download with SSRF protections.
 - MAM history backfill through `bridgev2` and archive catch-up after reconnect.
-- Automated framework dependency pull requests through Renovate, with CI build, vet, race tests and SQL tests.
+- Automated framework dependency pull requests through Renovate, with formatting, vet, race tests and SQL tests.
 
 Not implemented: OMEMO, MIX, calls, polls, disappearing messages, MUC private messages, accepting MUC invitations, MUC room creation, MUC avatars, and cross-protocol formatting. See [docs/features/README.md](docs/features/README.md) for exact behavior and limits.
 
 The code is covered by deterministic tests with fake Matrix/XMPP boundaries and a real SQLite store. It has not yet been certified against a live homeserver and real XMPP servers in this repository; do that before relying on it for important conversations. See [docs/operations/deployment.md](docs/operations/deployment.md).
 
 ## Quick start
+
+Release images are published to `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and version tags such as `26.12.1`. See [Docker deployment](docs/operations/deployment.md#deploy-with-docker) for a Compose setup and [release operations](docs/operations/releases.md) for versioning, updates and retention.
+
+To build and run directly from the checkout:
 
 ```sh
 go test -race ./src/...
@@ -48,7 +52,7 @@ Configure the generated file, register the appservice with your homeserver, then
 - `docs/features` — feature matrix, limits and tests
 - `docs/operations/upgrades.md` — dependency and framework upgrade policy
 
-Dependencies are updated by Renovate. A new `maunium.net/go/mautrix` release opens a pull request and runs CI, but is never auto-merged because `v0.x` minor releases may contain breaking changes.
+Dependencies are updated by Renovate. A new `maunium.net/go/mautrix` release opens a pull request and runs the checks, but is never auto-merged because `v0.x` minor releases may contain breaking changes.
 
 ## License
 

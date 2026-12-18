@@ -9,6 +9,41 @@
 
 The bridge is one process. Do not run two replicas for the same set of XMPP logins: each would open a second XMPP resource and race archive cursors.
 
+## Deploy with Docker
+
+Published release images use `ghcr.io/plauderparty/mautrix-xmpp` with `latest` and immutable release tags such as `26.12.1`. Pinning a release is recommended: only the five newest release images are retained.
+
+Copy `docker-compose.example.yaml` to `docker-compose.yaml` and replace `:latest` with the chosen version if desired. The example mounts `./data`, runs as UID/GID 65532, and publishes the appservice port only on loopback.
+
+Prepare `/data` and the encryption key with that ownership:
+
+```sh
+sudo install -d -m 700 -o 65532 -g 65532 data
+sudo openssl rand -base64 32 | sudo tee data/xmpp-encryption.key >/dev/null
+sudo chown 65532:65532 data/xmpp-encryption.key
+sudo chmod 600 data/xmpp-encryption.key
+```
+
+Generate the example configuration with the same image and volume:
+
+```sh
+docker compose run --rm mautrix-xmpp -c /data/config.yaml -e
+```
+
+Configure `data/config.yaml` as described below, then generate the registration into the mounted directory:
+
+```sh
+docker compose run --rm mautrix-xmpp -c /data/config.yaml -r /data/registration.yaml
+```
+
+Register `data/registration.yaml` with the homeserver and start the service:
+
+```sh
+docker compose up -d
+```
+
+To upgrade later, back up first, change the image tag in `docker-compose.yaml`, then run `docker compose pull` and `docker compose up -d`. The `latest` tag is also available, but following it does not make the deployed version obvious. See [release operations](releases.md) for retention and rollback limits.
+
 ## 1. Build and create the encryption key
 
 ```sh
@@ -27,7 +62,7 @@ The key encrypts XMPP passwords. It must not be readable by group/others, must n
 ./mautrix-xmpp -c /var/lib/mautrix-xmpp/config.yaml -r /var/lib/mautrix-xmpp/registration.yaml
 ```
 
-The generated configuration is commented. Fill in:
+With the examples in this guide the configuration is at `/var/lib/mautrix-xmpp/config.yaml`; when using Docker it is `data/config.yaml`. The generated configuration is commented. Fill in:
 
 - homeserver address and domain, appservice listener/id/token, and bot username;
 - the PostgreSQL connection string;

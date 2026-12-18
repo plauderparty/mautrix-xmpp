@@ -169,6 +169,17 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 	if err != nil {
 		return nil, err
 	}
+	event, err := decodeMessageBase(env, opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeMessageContent(env.inner, event, opts)
+}
+
+// decodeMessageBase extracts routing and identity metadata without reading
+// content. Encrypted messages use it before decryption, so sender identity and
+// deduplication identifiers never depend on decrypted content.
+func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, error) {
 	inner := env.inner
 	from, err := identity.ParseJID(inner.Attr("from"))
 	if err != nil {
@@ -213,6 +224,12 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 			event.StanzaIDs = append(event.StanzaIDs, messaging.StanzaID{By: sid.Attr("by"), ID: id})
 		}
 	}
+	return event, nil
+}
+
+// decodeMessageContent fills content fields from an unwrapped message. The
+// element may be a synthetic message containing decrypted SCE content.
+func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOptions) (*messaging.Event, error) {
 	if reply := inner.Child(NSReply, "reply"); reply != nil {
 		event.ReplyTo = reply.Attr("id")
 	}

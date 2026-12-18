@@ -33,6 +33,13 @@ const (
 	NSStreamManagement = "urn:xmpp:sm:3"
 	NSXHTMLIM          = "http://jabber.org/protocol/xhtml-im"
 	NSXHTML            = "http://www.w3.org/1999/xhtml"
+	NSPubSub           = "http://jabber.org/protocol/pubsub"
+	NSPubSubEvent      = "http://jabber.org/protocol/pubsub#event"
+	NSPubSubOwner      = "http://jabber.org/protocol/pubsub#owner"
+	NSHints            = "urn:xmpp:hints"
+	NSOMEMO2           = "urn:xmpp:omemo:2"
+	NSSCE              = "urn:xmpp:sce:1"
+	NSLegacyOMEMO      = "eu.siacs.conversations.axolotl"
 )
 
 func New(space, local string) *Element {

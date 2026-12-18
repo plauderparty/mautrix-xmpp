@@ -22,6 +22,17 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 	if event.OriginID == "" {
 		return nil, errors.New("outbound event requires an origin ID")
 	}
+	msg, err := buildMessageEnvelope(event)
+	if err != nil {
+		return nil, err
+	}
+	if err := buildMessageContent(msg, event); err != nil {
+		return nil, err
+	}
+	return msg, nil
+}
+
+func buildMessageEnvelope(event *messaging.Event) (*Element, error) {
 	msg := New(NSClient, "message")
 	switch event.Chat.Kind {
 	case messaging.ChatPM:
@@ -43,7 +54,10 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 	}
 	msg.SetAttr("id", stanzaID)
 	msg.Add(New(NSStanzaID, "origin-id").SetAttr("id", event.OriginID))
+	return msg, nil
+}
 
+func buildMessageContent(msg *Element, event *messaging.Event) error {
 	switch event.Kind {
 	case messaging.EventMessage:
 		if event.Body != "" {
@@ -62,7 +76,7 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 			msg.Add(New(NSFallback, "fallback").SetAttr("for", NSReply))
 		}
 		if len(event.Attachments) > 1 {
-			return nil, errors.New("OOB carries one attachment per XMPP message")
+			return errors.New("OOB carries one attachment per XMPP message")
 		}
 		for _, att := range event.Attachments {
 			oob := New(NSOOB, "x").SetAttr("filename", att.Filename)
@@ -77,7 +91,7 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 		}
 	case messaging.EventEdit:
 		if event.Body == "" {
-			return nil, errors.New("edit requires a body")
+			return errors.New("edit requires a body")
 		}
 		msg.Add(WithText(NSClient, "body", event.Body))
 		addXHTML(msg, event.Formatting)
@@ -108,7 +122,24 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 	case messaging.EventSubject:
 		msg.Add(WithText(NSClient, "subject", event.Body))
 	default:
-		return nil, fmt.Errorf("unsupported outbound event kind %q", event.Kind)
+		return fmt.Errorf("unsupported outbound event kind %q", event.Kind)
+	}
+	return nil
+}
+
+// BuildMessageContent returns the content children for an event inside a
+// synthetic jabber:client message element. OMEMO 2 wraps these in an SCE
+// envelope instead of sending them in clear text.
+func BuildMessageContent(event *messaging.Event) (*Element, error) {
+	if event == nil {
+		return nil, errors.New("nil message")
+	}
+	if err := event.Validate(); err != nil {
+		return nil, err
+	}
+	msg := New(NSClient, "message")
+	if err := buildMessageContent(msg, event); err != nil {
+		return nil, err
 	}
 	return msg, nil
 }

@@ -9,6 +9,6 @@ Invariants:
 - Treat both empty and `jabber:client` namespaces as stanza content namespace.
 - A carbon or MAM copy must retain the inner sender and IDs. Do not take sender identity from the outer envelope.
 - A MUC real JID is decoded only when `AllowRealJID` is true. Hidden JIDs must not enter the event.
-- An encrypted payload suppresses the fallback body and produces an explicit unsupported marker.
+- An encrypted payload always suppresses the fallback body. Supported OMEMO/SCE content is parsed strictly for the engine; unsupported encryption produces an explicit unsupported marker.
 - Body text is never used as a dedup key or as an identity.
 - Every new XEP parser needs a direct, carbon and archive-copy test where applicable.

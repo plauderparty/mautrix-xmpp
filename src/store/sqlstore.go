@@ -798,6 +798,8 @@ func (s *SQLStore) DeletePortalData(ctx context.Context, account identity.JID, p
 	}
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
 		queries := []cleanupStatement{
+			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE account = $1 AND job_id IN (SELECT id FROM mautrix_xmpp_outbox WHERE account = $1 AND portal = $2)`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_outbox WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_inbox WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_seen WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
@@ -835,6 +837,9 @@ func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) 
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for _, query := range []string{
 			`DELETE FROM mautrix_xmpp_outbox WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_omemo_prepared WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_omemo_accounts WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_inbox WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_seen WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1`,
@@ -877,6 +882,7 @@ func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
 		}
 		statements := []cleanupStatement{
 			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
+			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE created_at < $1 OR job_id NOT IN (SELECT id FROM mautrix_xmpp_outbox WHERE state IN ('queued', 'sending'))`, []any{cutoff(reliability.TerminalOutboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_inbox WHERE created_at < $1`, []any{cutoff(reliability.InboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_invites WHERE updated_at < $1`, []any{cutoff(reliability.InviteRetention)}},
 			{`DELETE FROM mautrix_xmpp_caps WHERE expires_at <= $1`, []any{nowNanos}},

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -29,26 +28,35 @@ type recentChat struct {
 	hasOutbound bool
 }
 
-func (e *Engine) historySyncEnabled() bool {
-	return e.cfg.HistorySync
+// accountArchiveCatchUpReady reports whether account-wide catch-up owns
+// direct-chat recovery for this connection. Until its initial position exists,
+// the older per-chat cursor sync still handles conversations that already have
+// cursors, which also keeps upgrades and servers without a global archive
+// working.
+func (e *Engine) accountArchiveCatchUpReady(ctx context.Context) bool {
+	if !e.cfg.HistorySync {
+		return false
+	}
+	_, ok, err := e.store.GetCursor(ctx, e.cfg.Account, accountArchiveCursor)
+	return err == nil && ok
 }
 
 func (e *Engine) syncHistorySession(ctx context.Context) {
-	if !e.historySyncEnabled() || ctx.Err() != nil {
+	if !e.cfg.HistorySync || ctx.Err() != nil {
 		return
 	}
 	bootstrapped := false
-	if _, ok, err := e.store.GetCursor(ctx, e.cfg.Account, accountArchiveCursor); err == nil && ok {
-		bootstrapped = true
-	} else if err != nil {
+	if _, ok, err := e.store.GetCursor(ctx, e.cfg.Account, accountArchiveCursor); err != nil {
 		return
+	} else {
+		bootstrapped = ok
 	}
 	if bootstrapped {
-		if err := e.catchUpAccountArchive(ctx, make(map[string]struct{})); err != nil && ctx.Err() == nil {
+		if err := e.catchUpAccountArchive(ctx); err != nil && ctx.Err() == nil {
 			e.log.Debug().Err(err).Msg("Account archive catch-up failed")
 		}
-	} else if _, ok := e.seedRecentChats(ctx); ok {
-		bootstrapped = true
+	} else {
+		bootstrapped = e.seedRecentChats(ctx)
 	}
 
 	ticker := time.NewTicker(e.cfg.HistoryScanInterval)
@@ -59,12 +67,10 @@ func (e *Engine) syncHistorySession(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if !bootstrapped {
-				if _, ok := e.seedRecentChats(ctx); ok {
-					bootstrapped = true
-				}
+				bootstrapped = e.seedRecentChats(ctx)
 				continue
 			}
-			if err := e.catchUpAccountArchive(ctx, make(map[string]struct{})); err != nil && ctx.Err() == nil {
+			if err := e.catchUpAccountArchive(ctx); err != nil && ctx.Err() == nil {
 				e.log.Debug().Err(err).Msg("Periodic account archive catch-up failed")
 			}
 		}
@@ -73,51 +79,40 @@ func (e *Engine) syncHistorySession(ctx context.Context) {
 
 // seedRecentChats discovers the most recently contacted direct-chat users and
 // imports a bounded tail for any of them that has no archive cursor yet. It
-// reports whether an account archive position could be established, allowing
-// subsequent periodic scans to run.
-func (e *Engine) seedRecentChats(ctx context.Context) (map[string]struct{}, bool) {
-	seeded := make(map[string]struct{})
+// reports whether the account archive position was established.
+func (e *Engine) seedRecentChats(ctx context.Context) bool {
 	recent, newestID := e.discoverRecentChats(ctx)
 	for _, candidate := range recent {
 		if ctx.Err() != nil {
-			return seeded, false
+			return false
 		}
-		if _, err := e.ensureChatCursor(ctx, candidate.chat); err != nil {
-			if !errors.Is(err, errNoArchiveCursor) {
-				e.log.Debug().Err(err).Str("portal", candidate.chat.PortalID()).Msg("Could not check conversation archive position")
-				return seeded, false
-			}
-		} else {
+		hasCursor, err := e.hasChatCursor(ctx, candidate.chat)
+		if err != nil {
+			e.log.Debug().Err(err).Str("portal", candidate.chat.PortalID()).Msg("Could not check conversation archive position")
+			return false
+		}
+		if hasCursor {
 			continue
 		}
 		if err := e.seedChatTail(ctx, candidate.chat); err != nil {
 			e.log.Debug().Err(err).Str("portal", candidate.chat.PortalID()).Msg("Failed to seed recent conversation history")
-			return seeded, false
+			return false
 		}
-		seeded[candidate.chat.PortalID()] = struct{}{}
 	}
 
 	if newestID == "" {
-		return seeded, true
+		return true
 	}
 	if err := e.store.SetCursor(ctx, e.cfg.Account, accountArchiveCursor, newestID); err != nil {
 		e.log.Warn().Err(err).Msg("Failed to save initial account archive position")
-		return seeded, false
+		return false
 	}
-	return seeded, true
+	return true
 }
 
-var errNoArchiveCursor = errors.New("no archive cursor")
-
-func (e *Engine) ensureChatCursor(ctx context.Context, chat messaging.Chat) (string, error) {
+func (e *Engine) hasChatCursor(ctx context.Context, chat messaging.Chat) (bool, error) {
 	cursor, ok, err := e.store.GetCursor(ctx, e.cfg.Account, MAMCursorScope(chat))
-	if err != nil {
-		return "", err
-	}
-	if !ok || cursor == "" {
-		return "", errNoArchiveCursor
-	}
-	return cursor, nil
+	return ok && cursor != "", err
 }
 
 // discoverRecentChats scans the account archive newest-first for direct peers
@@ -202,10 +197,8 @@ func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string)
 }
 
 func (e *Engine) archiveChatKnown(ctx context.Context, chat messaging.Chat) (bool, error) {
-	if _, err := e.ensureChatCursor(ctx, chat); err == nil {
-		return true, nil
-	} else if !errors.Is(err, errNoArchiveCursor) {
-		return false, err
+	if hasCursor, err := e.hasChatCursor(ctx, chat); err != nil || hasCursor {
+		return hasCursor, err
 	}
 	if presence, ok := e.sink.(DirectChatPresence); ok {
 		return presence.HasDirectChat(ctx, chat)
@@ -219,11 +212,7 @@ func (e *Engine) archiveChatKnown(ctx context.Context, chat messaging.Chat) (boo
 // durable inbox), so a crash or sink failure retries the whole bounded window.
 func (e *Engine) seedChatTail(ctx context.Context, chat messaging.Chat) error {
 	limit := e.cfg.HistoryInitialMessages
-	pageSize := e.cfg.MAMPageSize
-	if pageSize < limit {
-		pageSize = limit
-	}
-
+	pageSize := max(e.cfg.MAMPageSize, limit)
 	before := ""
 	newestID := ""
 	var pages [][]*messaging.Event
@@ -255,22 +244,14 @@ func (e *Engine) seedChatTail(ctx context.Context, chat messaging.Chat) error {
 		return err
 	}
 
-	// pages is newest-page-first, while each page itself is chronological.
-	// Select the newest limit records, then append the selected chunks oldest
-	// page first so delivery preserves archive order.
-	chunks := make([][]*messaging.Event, 0, len(pages))
-	remaining := limit
-	for _, page := range pages {
-		if remaining <= 0 {
-			break
-		}
-		take := min(remaining, len(page))
-		chunks = append(chunks, page[len(page)-take:])
-		remaining -= take
+	// pages is newest-page-first; each page is chronological. Reverse the pages
+	// and trim only the oldest excess so delivery preserves archive order.
+	events := make([]*messaging.Event, 0, total)
+	for i := len(pages) - 1; i >= 0; i-- {
+		events = append(events, pages[i]...)
 	}
-	events := make([]*messaging.Event, 0, min(total, limit))
-	for i := len(chunks) - 1; i >= 0; i-- {
-		events = append(events, chunks[i]...)
+	if len(events) > limit {
+		events = events[len(events)-limit:]
 	}
 	for _, event := range events {
 		if err := e.acceptArchiveEvent(ctx, event); err != nil {
@@ -319,18 +300,19 @@ func (e *Engine) acceptArchiveEvent(ctx context.Context, event *messaging.Event)
 
 // catchUpAccountArchive reads forward from the account's archive cursor. An
 // established conversation receives every missed message; an unknown one is
-// reduced to the configured initial window and then skipped for this pass.
-func (e *Engine) catchUpAccountArchive(ctx context.Context, skip map[string]struct{}) error {
+// reduced to the configured initial window and skipped for the rest of this
+// pass.
+func (e *Engine) catchUpAccountArchive(ctx context.Context) error {
 	cursor, ok, err := e.store.GetCursor(ctx, e.cfg.Account, accountArchiveCursor)
 	if err != nil || !ok || cursor == "" {
 		return err
 	}
+	newChats := make(map[string]struct{})
 	for ctx.Err() == nil {
 		events, result, err := e.fetchMAMQuery(ctx, nil, nil, cursor, e.cfg.MAMPageSize, true)
 		if err != nil {
 			return err
 		}
-		pageSeeds := make(map[string]messaging.Chat)
 		pageCursors := make(map[string]string)
 		for _, event := range events {
 			if event == nil || event.Chat.Kind != messaging.ChatDirect || event.Chat.Peer.EqualBare(e.cfg.Account) {
@@ -338,7 +320,7 @@ func (e *Engine) catchUpAccountArchive(ctx context.Context, skip map[string]stru
 			}
 			chat := event.Chat
 			portal := chat.PortalID()
-			if _, skipped := skip[portal]; skipped {
+			if _, skipped := newChats[portal]; skipped {
 				continue
 			}
 			known, err := e.archiveChatKnown(ctx, chat)
@@ -346,9 +328,10 @@ func (e *Engine) catchUpAccountArchive(ctx context.Context, skip map[string]stru
 				return err
 			}
 			if !known {
-				if _, pending := pageSeeds[portal]; !pending {
-					pageSeeds[portal] = chat
+				if err := e.seedChatTail(ctx, chat); err != nil {
+					return err
 				}
+				newChats[portal] = struct{}{}
 				continue
 			}
 			if event.ArchiveID != "" {
@@ -358,16 +341,7 @@ func (e *Engine) catchUpAccountArchive(ctx context.Context, skip map[string]stru
 				return err
 			}
 		}
-		for portal, chat := range pageSeeds {
-			if err := e.seedChatTail(ctx, chat); err != nil {
-				return err
-			}
-			skip[portal] = struct{}{}
-		}
 		for portal, value := range pageCursors {
-			if value == "" {
-				continue
-			}
 			if err := e.store.SetCursor(ctx, e.cfg.Account, "mam:"+portal, value); err != nil {
 				return err
 			}

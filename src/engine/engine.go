@@ -239,12 +239,18 @@ func (e *Engine) Run(ctx context.Context) {
 			e.blockSyncLoop(runCtx)
 		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
-		e.startAllArchiveSyncs(runCtx)
+		if !e.accountArchiveCatchUpReady(runCtx) {
+			e.startAllArchiveSyncs(runCtx)
+		}
 		historyDone := make(chan struct{})
-		go func() {
-			defer close(historyDone)
-			e.syncHistorySession(runCtx)
-		}()
+		if e.cfg.HistorySync {
+			go func() {
+				defer close(historyDone)
+				e.syncHistorySession(runCtx)
+			}()
+		} else {
+			close(historyDone)
+		}
 		firstErr := <-results
 		cancel()
 		_ = conn.Close()

@@ -27,10 +27,13 @@ const (
 	omemoMaxDetailLength = 200
 )
 
+// omemoRequiredPEPFeatures lists the PEP features that setup and verification
+// depend on. Open node access is requested in publish-options and verified by
+// publication/read-back instead of requiring servers to advertise
+// pubsub#access-open, which some PEP implementations omit.
 var omemoRequiredPEPFeatures = []string{
 	"http://jabber.org/protocol/pubsub#persistent-items",
 	"http://jabber.org/protocol/pubsub#publish-options",
-	"http://jabber.org/protocol/pubsub#access-open",
 	"http://jabber.org/protocol/pubsub#retrieve-items",
 }
 

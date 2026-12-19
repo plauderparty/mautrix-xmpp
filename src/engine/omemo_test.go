@@ -634,6 +634,59 @@ func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
 	}
 }
 
+func TestOMEMOSetupAllowsServerWithoutAccessOpenAdvertisement(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), true)
+	server.mu.Lock()
+	delete(server.features[account.String()], "http://jabber.org/protocol/pubsub#access-open")
+	server.mu.Unlock()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	var st OMEMOStatus
+	waitFor(t, 2*time.Second, "OMEMO active without access-open advertisement", func() bool {
+		st, _ = eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive
+	})
+	if st.DeviceID == 0 || st.Reason != omemo.ReasonNone || st.Protocols != omemo.Protocol2+","+omemo.ProtocolLegacy {
+		t.Fatalf("status = %+v", st)
+	}
+	if sink.noticeCount() != 0 {
+		t.Fatalf("unexpected disable notices: %d", sink.noticeCount())
+	}
+	rec, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
+func TestOMEMOSetupRejectsMissingRequiredPEPFeature(t *testing.T) {
+	for _, required := range omemoRequiredPEPFeatures {
+		name := strings.TrimPrefix(required, "http://jabber.org/protocol/pubsub#")
+		t.Run(name, func(t *testing.T) {
+			server := newOMEMOTestServer()
+			server.setSupported(account.String(), true)
+			server.mu.Lock()
+			delete(server.features[account.String()], required)
+			server.mu.Unlock()
+			conn := newOMEMOTestConn(server, account.String())
+			eng, _, sink, _ := newOMEMOTestEngine(t, account, conn)
+			startEngine(t, eng)
+			var st OMEMOStatus
+			waitFor(t, 2*time.Second, "OMEMO disabled for missing "+name, func() bool {
+				st, _ = eng.OMEMOStatus(context.Background())
+				return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported
+			})
+			if !strings.Contains(st.Detail, required) {
+				t.Fatalf("detail = %q, want it to name %q", st.Detail, required)
+			}
+			if sink.noticeCount() != 1 {
+				t.Fatalf("disable notices = %d, want 1", sink.noticeCount())
+			}
+		})
+	}
+}
+
 func TestOMEMOSetupAcceptsMissingIQSenderFromOwnServer(t *testing.T) {
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)

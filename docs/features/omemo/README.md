@@ -11,7 +11,10 @@ XMPP user and a Matrix user.
 OMEMO is enabled by default for every XMPP account; there is no feature flag.
 After a connection is authenticated, the bridge probes the account's PEP
 service, generates keys if needed, publishes bundles and device lists, and
-verifies the result by reading it back.
+verifies the result by reading it back. The PEP capability check requires
+persistent items, publish-options and item retrieval. Open node access is
+requested during publication and checked by read-back rather than requiring a
+`pubsub#access-open` advertisement, which some PEP servers omit.
 
 If the server lacks required PEP support or publication/verification fails
 definitively, the account's OMEMO is disabled and the Matrix owner receives one

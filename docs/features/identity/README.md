@@ -1,6 +1,6 @@
 # Identity
 
-Canonicalizes XMPP JIDs and defines the bridge namespaces for accounts, direct peers, MUC occupants and message IDs.
+Canonicalizes XMPP JIDs and defines the bridge namespaces for accounts, direct peers, MUC occupants and message IDs. Parsing enforces RFC 7622 domainpart rules, including IDNA label validity and DNS length limits, and keeps U-label canonical addresses on the XML stream while using A-labels only for DNS and TLS resolution.
 
 ## Rules
 

@@ -40,6 +40,8 @@ persistent-format change.
 - ID hashing is domain-separated with length prefixes. Do not replace it with
   delimiter concatenation.
 - Reject malformed or ambiguous input rather than repairing it into a different
-  address. Unicode normalization must follow RFC 7622.
+  address. Unicode normalization must follow RFC 7622. Enforce domainpart label
+  validity and DNS length limits in addition to the PRECIS checks delegated to
+  the JID parser; accept valid IPv4 and bracketed IPv6 literals only.
 - Run `go test ./src/features/identity/...` after changes. Add table tests for
   any new parser rule.

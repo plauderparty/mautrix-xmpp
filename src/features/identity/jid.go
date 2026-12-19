@@ -4,13 +4,24 @@ package identity
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 
+	"golang.org/x/net/idna"
 	mjid "mellium.im/xmpp/jid"
 )
 
 var (
 	ErrInvalidJID = errors.New("invalid XMPP JID")
 	ErrInvalidID  = errors.New("invalid identifier")
+)
+
+// domainProfile validates internationalized domainpart labels using UTS #46
+// lookup mapping plus IDNA2008 length and bidirectional rules.
+var domainProfile = idna.New(
+	idna.MapForLookup(),
+	idna.BidiRule(),
+	idna.VerifyDNSLength(true),
 )
 
 // JID is a parsed, RFC 7622 canonical XMPP address.
@@ -30,6 +41,9 @@ func ParseJID(input string) (JID, error) {
 	}
 	parsed, err := mjid.Parse(input)
 	if err != nil {
+		return JID{}, fmt.Errorf("%w: %v", ErrInvalidJID, err)
+	}
+	if err := validateDomainpart(parsed.Domainpart()); err != nil {
 		return JID{}, fmt.Errorf("%w: %v", ErrInvalidJID, err)
 	}
 	return JID{
@@ -80,4 +94,37 @@ func AccountID(account JID) string {
 		return ""
 	}
 	return account.Bare().String()
+}
+
+// validateDomainpart enforces the RFC 7622 domainpart constraints that the
+// permissive Mellium display profile leaves unchecked: no empty labels or
+// trailing separator, DNS label/name length limits, UTS #46/IDNA2008 label
+// validity, and bracketed IPv6 or dotted-quad IPv4 literals.
+func validateDomainpart(domain string) error {
+	if domain == "" {
+		return errors.New("empty domainpart")
+	}
+	if strings.HasPrefix(domain, "[") || strings.HasSuffix(domain, "]") {
+		if !strings.HasPrefix(domain, "[") || !strings.HasSuffix(domain, "]") {
+			return errors.New("malformed IP literal")
+		}
+		ip := net.ParseIP(domain[1 : len(domain)-1])
+		if ip == nil || ip.To4() != nil {
+			return errors.New("invalid IPv6 literal")
+		}
+		return nil
+	}
+	if ip := net.ParseIP(domain); ip != nil {
+		if ip.To4() != nil {
+			return nil
+		}
+		return errors.New("IPv6 literal must be bracketed")
+	}
+	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return errors.New("empty domain label")
+	}
+	if _, err := domainProfile.ToASCII(domain); err != nil {
+		return fmt.Errorf("invalid domainpart: %w", err)
+	}
+	return nil
 }

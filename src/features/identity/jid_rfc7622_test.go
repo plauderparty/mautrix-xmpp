@@ -1,6 +1,9 @@
 package identity
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseJIDRFC7622Normalization(t *testing.T) {
 	tests := []struct {
@@ -48,5 +51,36 @@ func TestEscapedLocalpartIsNotConfusedWithSeparator(t *testing.T) {
 	}
 	if plain.EqualBare(other) {
 		t.Fatal("escaped localpart collided with a separate localpart")
+	}
+}
+
+func TestParseJIDEnforcesDomainpartRules(t *testing.T) {
+	if _, err := ParseJID("user@bücher.example"); err != nil {
+		t.Fatalf("valid IDN domain rejected: %v", err)
+	}
+	if _, err := ParseJID("user@xn--bcher-kva.example"); err != nil {
+		t.Fatalf("valid A-label domain rejected: %v", err)
+	}
+	for _, valid := range []string{"user@127.0.0.1", "user@[2001:db8::1]"} {
+		if _, err := ParseJID(valid); err != nil {
+			t.Fatalf("valid IP-literal JID %q rejected: %v", valid, err)
+		}
+	}
+	longLabel := strings.Repeat("a", 64) + ".example"
+	longDomain := strings.Repeat("a.", 127) + "example"
+	for _, invalid := range []string{
+		"user@example..com",
+		"user@.example.com",
+		"user@example.com..",
+		"user@-.example.com",
+		"user@example-.com",
+		"user@" + longLabel,
+		"user@" + longDomain,
+		"user@2001:db8::1",
+		"user@[127.0.0.1]",
+	} {
+		if _, err := ParseJID(invalid); err == nil {
+			t.Errorf("invalid domainpart JID %q was accepted", invalid)
+		}
 	}
 }

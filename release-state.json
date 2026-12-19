@@ -1,8 +1,8 @@
 {
-  "build": 8,
-  "commit": "ec02d129ecee5ec1f282835d57c9219035c7042c",
+  "build": 9,
+  "commit": "60176a74d91f1d65494501b9b7395b54848696f7",
   "month": 12,
   "schema": 1,
-  "version": "26.12.8",
+  "version": "26.12.9",
   "year": 2026
 }

@@ -84,6 +84,7 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 			pending.msg.RemovePending(pending.txnID)
 		}
 		c.reportMessageStatus(ctx, ev, status, event.MessageStatusNetworkError, human, result.err)
+		c.queueSendFailureNotice(ev, result.state, result.err)
 		if pending == nil {
 			c.UserLogin.Log.Warn().Err(result.err).Str("origin_id", ev.OriginID).Str("state", string(result.state)).Msg("XMPP send failed after its pending entry was gone")
 		} else {

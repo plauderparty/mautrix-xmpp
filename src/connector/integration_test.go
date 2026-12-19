@@ -29,6 +29,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
@@ -2355,5 +2356,115 @@ func TestBridgeMatrixReactionRemoveQueuesRemainingSet(t *testing.T) {
 		},
 	}); err == nil {
 		t.Fatal("reaction removal without target reaction succeeded")
+	}
+}
+
+func TestBridgeSendFailureNoticePostedInChat(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account,
+		Chat: messaging.DirectChat(peer), Sender: peer,
+		RemoteID: "remote-1", RawID: "raw-1", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer)))
+	if err != nil || portal.MXID == "" {
+		t.Fatalf("portal = %#v, err=%v", portal, err)
+	}
+	matrixEvent := &event.Event{
+		ID: "$send-fail:test", Sender: "@alice:test", RoomID: portal.MXID,
+		Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
+	}
+	msg := &bridgev2.MatrixMessage{
+		MatrixEventBase: bridgev2.MatrixEventBase[*event.MessageEventContent]{
+			Event:   matrixEvent,
+			Content: &event.MessageEventContent{MsgType: event.MsgText, Body: "outgoing"},
+			Portal:  portal,
+		},
+	}
+	if _, err := client.HandleMatrixMessage(tb.ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := tb.connector.Store.ClaimDue(tb.ctx, client.Account, time.Now().Add(time.Minute), 10)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("queued jobs = %#v, err=%v", jobs, err)
+	}
+	var queued messaging.Event
+	if err := json.Unmarshal(jobs[0].Payload, &queued); err != nil {
+		t.Fatal(err)
+	}
+	cause := fmt.Errorf("%w: approve legacy OMEMO device(s) first: %s/2073030849", omemo.ErrUntrusted, peer.String())
+	client.processSendResult(sendResult{event: &queued, state: reliability.JobDead, err: cause})
+
+	noticeFor := func() *recordedMatrixEvent {
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.RoomID != portal.MXID || evt.Type != event.EventMessage {
+				continue
+			}
+			var content struct {
+				MsgType string `json:"msgtype"`
+				Body    string `json:"body"`
+			}
+			if json.Unmarshal(evt.Content, &content) == nil && content.MsgType == string(event.MsgNotice) {
+				copy := evt
+				return &copy
+			}
+		}
+		return nil
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var notice *recordedMatrixEvent
+	for time.Now().Before(deadline) && notice == nil {
+		notice = noticeFor()
+		if notice == nil {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if notice == nil {
+		t.Fatal("send failure notice was not posted in the chat")
+	}
+	var content struct {
+		MsgType string `json:"msgtype"`
+		Body    string `json:"body"`
+	}
+	if err := json.Unmarshal(notice.Content, &content); err != nil {
+		t.Fatal(err)
+	}
+	if content.MsgType != string(event.MsgNotice) || !strings.Contains(content.Body, "Could not send the message because") {
+		t.Fatalf("send failure notice = %#v", content)
+	}
+	if notice.Sender != id.UserID("@xmppbot:test") {
+		t.Fatalf("send failure notice sender = %s, want bridge bot", notice.Sender)
+	}
+	wantTxn := sendFailureNoticeTransactionID(client.Account, queued.Chat, queued.OriginID, reliability.JobDead)
+	if notice.TxnID != wantTxn {
+		t.Fatalf("send failure notice transaction ID = %q, want %q", notice.TxnID, wantTxn)
+	}
+	for _, forbidden := range []string{client.Account.String(), peer.String(), "2073030849", "fingerprint", "trust", "device"} {
+		if strings.Contains(strings.ToLower(content.Body), strings.ToLower(forbidden)) {
+			t.Fatalf("send failure notice leaked %q: %s", forbidden, content.Body)
+		}
+	}
+	statuses := tb.matrix.snapshotStatuses()
+	if len(statuses) != 1 || statuses[0].Status != event.MessageStatusFail || statuses[0].RoomID != portal.MXID {
+		t.Fatalf("failure statuses = %#v", statuses)
+	}
+}
+
+func TestSendFailureNoticeWording(t *testing.T) {
+	uncertain := sendFailureNoticeBody(reliability.JobUncertain, errors.New("ambiguous"))
+	if !strings.Contains(uncertain, "Could not confirm whether the message was sent") {
+		t.Fatalf("uncertain notice = %q", uncertain)
+	}
+	blocked := sendFailureNoticeBody(reliability.JobDead, engine.ErrRecipientBlocked)
+	if !strings.Contains(blocked, "blocked this contact") {
+		t.Fatalf("blocked notice = %q", blocked)
+	}
+	generic := sendFailureNoticeBody(reliability.JobDead, errors.New("network broke"))
+	if !strings.Contains(generic, "Could not send the message because") {
+		t.Fatalf("generic notice = %q", generic)
 	}
 }

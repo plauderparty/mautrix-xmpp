@@ -48,6 +48,8 @@ type XMPPClient struct {
 	blockNoticeMu   sync.Mutex
 	blockNoticeTail <-chan struct{}
 	blockNoticeSeq  atomic.Uint64
+	sendNoticeMu    sync.Mutex
+	sendNoticeTail  <-chan struct{}
 }
 
 var (

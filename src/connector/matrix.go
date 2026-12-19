@@ -16,6 +16,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
 func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (resp *bridgev2.MatrixMessageResponse, retErr error) {
@@ -127,6 +128,7 @@ func (c *XMPPClient) dispatchOutbound(ctx context.Context, msg *bridgev2.MatrixM
 	key := c.registerPending(msg, chat, ev, bridgeID, txnID)
 	if _, err := c.Engine.Enqueue(ctx, ev); err != nil {
 		c.removePending(key, txnID, msg)
+		c.queueSendFailureNotice(ev, reliability.JobDead, err)
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Failed to queue XMPP message")
 	}
 	return &bridgev2.MatrixMessageResponse{Pending: true}, nil

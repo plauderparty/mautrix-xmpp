@@ -72,7 +72,7 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		return
 	}
 	if e.cfg.OutboundTimeout > 0 && e.cfg.Now().Sub(job.CreatedAt) > e.cfg.OutboundTimeout {
-		e.finishJob(job, &event, reliability.JobDead, errors.New("message expired before it could be sent"))
+		e.finishJob(job, &event, reliability.JobDead, ErrMessageExpired)
 		return
 	}
 
@@ -95,7 +95,7 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 	}
 	if event.Chat.Kind == messaging.ChatPM {
 		if !e.isRoomJoined(event.Chat.Peer) {
-			e.finishJob(job, &event, reliability.JobDead, errors.New("the room containing this conversation is no longer joined"))
+			e.finishJob(job, &event, reliability.JobDead, ErrRoomNotJoined)
 			return
 		}
 		blocked, err := e.PrivateChatBlocked(ctx, event.Chat)
@@ -110,7 +110,7 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		}
 		target, ok := e.privateTarget(event.Chat.Peer, event.Chat.OccupantID)
 		if !ok {
-			e.finishJob(job, &event, reliability.JobDead, errors.New("the room occupant is no longer present"))
+			e.finishJob(job, &event, reliability.JobDead, ErrRoomOccupantGone)
 			return
 		}
 		event.DeliveryTarget = target

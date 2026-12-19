@@ -335,7 +335,6 @@ type connection struct {
 	smEnabledOne sync.Once
 	smResumeID   string
 	smResume     bool
-	smLifetime   time.Duration
 
 	inboundMu    sync.Mutex
 	inboundSeq   uint64
@@ -702,23 +701,15 @@ func (c *connection) enableStreamManagement(ctx context.Context) error {
 			return nil
 		}
 		c.smMu.Lock()
-		id, canResume, lifetime := c.smResumeID, c.smResume, c.smLifetime
+		id, canResume := c.smResumeID, c.smResume
 		c.smMu.Unlock()
 		if canResume && id != "" && c.resumeStore != nil {
-			rec := &xmppconn.ResumableSession{
-				StreamID: id, Account: c.account.Bare().String(), Server: c.session.LocalAddr().Domain().String(),
-				Resource: c.session.LocalAddr().Resourcepart(), ExpiresAt: time.Now().UTC().Add(lifetime), Lifetime: lifetime,
-			}
-			c.resumeMu.Lock()
-			c.resume = rec
-			c.resumeMu.Unlock()
-			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := c.resumeStore.SaveResumableSession(saveCtx, c.account, *rec)
-			cancel()
-			if err != nil {
+			if err := c.persistResumeState(nil); err != nil {
 				c.log.Warn().Err(err).Msg("Failed to persist resumable XMPP stream state")
 				c.resumeMu.Lock()
-				c.resume = nil
+				if c.resume != nil && c.resume.StreamID == id {
+					c.resume = nil
+				}
 				c.resumeMu.Unlock()
 			}
 		}
@@ -976,12 +967,27 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 				}
 			}
 		}
+		if canResume && lifetime <= 0 {
+			lifetime = 5 * time.Minute
+		}
+		c.smMu.Lock()
+		c.smResumeID, c.smResume = id, canResume
+		c.smMu.Unlock()
+		// Install the resumable session record before enabling counting so an
+		// inbound stanza answered immediately after <enabled/> cannot advance
+		// stream state while c.resume is still nil. The caller saves the
+		// snapshot under resumeSaveMu before Dial returns.
+		if canResume && id != "" && c.resumeStore != nil {
+			rec := &xmppconn.ResumableSession{
+				StreamID: id, Account: c.account.Bare().String(), Server: c.session.LocalAddr().Domain().String(),
+				Resource: c.session.LocalAddr().Resourcepart(), ExpiresAt: time.Now().UTC().Add(lifetime), Lifetime: lifetime,
+			}
+			c.resumeMu.Lock()
+			c.resume = rec
+			c.resumeMu.Unlock()
+		}
 		c.smMu.Lock()
 		c.smEnabled = true
-		c.smResumeID, c.smResume, c.smLifetime = id, canResume, lifetime
-		if canResume && lifetime <= 0 {
-			c.smLifetime = 5 * time.Minute
-		}
 		c.smMu.Unlock()
 		c.smEnabledOne.Do(func() { c.smEnabledCh <- nil })
 		return c.skipElement(reader, start)

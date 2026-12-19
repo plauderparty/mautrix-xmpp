@@ -213,6 +213,7 @@ type omemoTestServer struct {
 	conns    map[string]*omemoTestConn
 	nodes    map[string]map[string]map[string]*xmppwire.Element
 	features map[string]map[string]bool
+	omitFrom map[string]bool
 	messages []*xmppwire.Element
 	closed   map[string]bool
 }
@@ -222,12 +223,19 @@ func newOMEMOTestServer() *omemoTestServer {
 		conns:    make(map[string]*omemoTestConn),
 		nodes:    make(map[string]map[string]map[string]*xmppwire.Element),
 		features: make(map[string]map[string]bool),
+		omitFrom: make(map[string]bool),
 		closed:   make(map[string]bool),
 	}
 	for _, f := range omemoRequiredPEPFeatures {
 		_ = f
 	}
 	return s
+}
+
+func (s *omemoTestServer) setOmitFrom(account string, omit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.omitFrom[account] = omit
 }
 
 func (s *omemoTestServer) setSupported(account string, supported bool) {
@@ -290,7 +298,7 @@ func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
 	s.mu.Lock()
 	account := requestAccount
 	if query := iq.Child(xmppwire.NSDiscoInfo, "query"); query != nil {
-		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
 		q := xmppwire.New(xmppwire.NSDiscoInfo, "query")
 		for feat, enabled := range s.features[account] {
 			if enabled {
@@ -302,16 +310,26 @@ func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
 		response = s.handlePubSubLocked(account, id, pubsub)
 	} else if owner := iq.Child(xmppwire.NSPubSubOwner, "pubsub"); owner != nil {
 		if owner.Child(xmppwire.NSPubSubOwner, "configure") != nil {
-			response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+			response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
 		} else {
 			response = iqErrorResponse(id, "feature-not-implemented")
 		}
 	} else {
 		response = iqErrorResponse(id, "service-unavailable")
 	}
+	omitFrom := s.omitFrom[account]
 	s.mu.Unlock()
 	if response != nil {
-		response.SetAttr("from", account)
+		attrs := response.Attrs[:0]
+		for _, attr := range response.Attrs {
+			if attr.Name.Local != "from" {
+				attrs = append(attrs, attr)
+			}
+		}
+		response.Attrs = attrs
+		if !omitFrom {
+			response.SetAttr("from", account)
+		}
 		select {
 		case conn.in <- response:
 		default:
@@ -321,7 +339,7 @@ func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
 
 func (s *omemoTestServer) handlePubSubLocked(account, id string, pubsub *xmppwire.Element) *xmppwire.Element {
 	okResult := func() *xmppwire.Element {
-		return xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account)
+		return xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
 	}
 	if publish := pubsub.Child(xmppwire.NSPubSub, "publish"); publish != nil {
 		node := publish.Attr("node")
@@ -584,6 +602,36 @@ func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
 	stB, _ := engB.OMEMOStatus(context.Background())
 	if stB.Status != omemo.StatusDisabled || stB.Reason != omemo.ReasonUnsupported {
 		t.Fatalf("bob status after failed enable = %+v", stB)
+	}
+}
+
+func TestOMEMOSetupAcceptsMissingIQSenderFromOwnServer(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), true)
+	server.setOmitFrom(account.String(), true)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	var st OMEMOStatus
+	waitFor(t, 2*time.Second, "OMEMO active with omitted IQ sender", func() bool {
+		st, _ = eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive
+	})
+	if st.DeviceID == 0 || st.Reason != omemo.ReasonNone {
+		t.Fatalf("status = %+v", st)
+	}
+	if sink.noticeCount() != 0 {
+		t.Fatalf("unexpected disable notices: %d", sink.noticeCount())
+	}
+	rec, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
+		t.Fatalf("record = %+v", rec)
+	}
+	server.mu.Lock()
+	bundles := len(server.nodes[account.String()][xmppwire.OMEMONodeBundles])
+	server.mu.Unlock()
+	if bundles != 1 {
+		t.Fatalf("published bundles = %d, want 1", bundles)
 	}
 }
 

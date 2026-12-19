@@ -34,9 +34,11 @@ func (e *Engine) RequestIQ(ctx context.Context, iq *xmppwire.Element) (*xmppwire
 	return e.RequestIQFrom(ctx, iq, "")
 }
 
-// RequestIQFrom additionally requires a non-empty response from attribute to
-// match expectedBare. It prevents a spoofed IQ result with a guessed id from
-// another entity being accepted for security-sensitive queries.
+// RequestIQFrom additionally requires the response sender to match
+// expectedBare. A missing from attribute is accepted only when the request
+// targets the local account bare JID: RFC 6120 §8.1.2.1 rules 3-4 allow a
+// server-generated stanza on behalf of the account to omit from (or use that
+// JID). Remote peers must always include a matching sender.
 func (e *Engine) RequestIQFrom(ctx context.Context, iq *xmppwire.Element, expectedBare string) (*xmppwire.Element, error) {
 	if iq == nil || iq.Attr("id") == "" {
 		return nil, errors.New("IQ request requires an ID")
@@ -71,12 +73,15 @@ func (e *Engine) RequestIQFrom(ctx context.Context, iq *xmppwire.Element, expect
 			return nil, errors.New("empty IQ response")
 		}
 		if expectedBare != "" {
+			expected, expErr := identity.ParseJID(expectedBare)
 			from := res.element.Attr("from")
 			if from == "" {
-				return nil, errors.New("IQ response is missing sender")
+				if expErr != nil || !expected.Bare().EqualBare(e.cfg.Account.Bare()) {
+					return nil, errors.New("IQ response is missing sender")
+				}
+				return res.element, nil
 			}
 			fromJID, parseErr := identity.ParseJID(from)
-			expected, expErr := identity.ParseJID(expectedBare)
 			if parseErr != nil || expErr != nil || !fromJID.Bare().EqualBare(expected.Bare()) {
 				return nil, errors.New("IQ response sender does not match the request target")
 			}

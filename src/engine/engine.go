@@ -314,16 +314,7 @@ func (e *Engine) Enqueue(ctx context.Context, event *messaging.Event) (string, e
 	if err != nil {
 		return "", err
 	}
-	if atomic, ok := e.store.(reliability.EchoOutbox); ok {
-		err = atomic.EnqueueWithEcho(ctx, job, e.cfg.Account, event.Chat.PortalID(), event.OriginID)
-	} else {
-		// Compatibility fallback for minimal Store implementations. Production
-		// stores implement EchoOutbox so these writes are atomic.
-		if err = e.store.Enqueue(ctx, job); err == nil {
-			err = e.store.MarkBridgeOrigin(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID)
-		}
-	}
-	if err != nil {
+	if err := e.store.EnqueueWithEcho(ctx, job, e.cfg.Account, event.Chat.PortalID(), event.OriginID); err != nil {
 		return "", fmt.Errorf("persist outbox job: %w", err)
 	}
 	e.signal()

@@ -60,26 +60,13 @@ type StateSink interface {
 	HandleConnectionState(ctx context.Context, state State, err error)
 }
 
-// BlocklistSink is the legacy single-change callback. It receives entry-level
-// changes without a source. BlocklistEventSink and BlocklistBatchSink are the
-// preferred interfaces; the connector implements all three.
-type BlocklistSink interface {
-	HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error
-}
-
-// BlocklistEventSink is optionally implemented by a Sink to update Matrix
-// portal block state and notify the user after one block-list entry change.
+// BlocklistSink is optionally implemented by a Sink to update Matrix portal
+// block state and notify the user after one or more block-list entry changes.
 // Implementations must queue their work and return promptly; callbacks run
-// from the account's serialized block-state notification path.
-type BlocklistEventSink interface {
-	HandleBlocklistEvent(ctx context.Context, change BlockChange) error
-}
-
-// BlocklistBatchSink is optionally implemented by an event sink to receive a
-// server-originated batch as one ordered summary instead of one callback and
-// notice per JID. A full XEP-0191 list may contain thousands of entries.
-type BlocklistBatchSink interface {
-	HandleBlocklistEvents(ctx context.Context, changes []BlockChange) error
+// from the account's serialized block-state notification path and receive
+// batches in mutation order.
+type BlocklistSink interface {
+	HandleBlocklistChanges(ctx context.Context, changes []BlockChange) error
 }
 
 // ContactSink is optionally implemented by a Sink to react when the server
@@ -101,6 +88,7 @@ type ResultSink interface {
 // Store is the complete persistence contract used by the account runtime.
 type Store interface {
 	reliability.Outbox
+	reliability.EchoOutbox
 	reliability.Deduper
 	reliability.EchoStore
 	reliability.MUCStore

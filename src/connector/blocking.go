@@ -29,8 +29,6 @@ var (
 	_ bridgev2.UserBlockingNetworkAPI            = (*XMPPClient)(nil)
 	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*XMPPClient)(nil)
 	_ engine.BlocklistSink                       = (*XMPPClient)(nil)
-	_ engine.BlocklistEventSink                  = (*XMPPClient)(nil)
-	_ engine.BlocklistBatchSink                  = (*XMPPClient)(nil)
 )
 
 // HandleMatrixBlockUser persists a per-account XMPP block immediately. The
@@ -89,46 +87,11 @@ func (c *XMPPClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 	return nil
 }
 
-// HandleBlocklistEvent handles one engine block-list change. Portal updates
-// use the effective state of each affected bare peer, while the notice
-// describes the exact entry that changed.
-func (c *XMPPClient) HandleBlocklistEvent(ctx context.Context, change engine.BlockChange) error {
-	c.handleBlocklistChanges(ctx, []engine.BlockChange{change})
-	return nil
-}
-
-// HandleBlocklistEvents handles a batch as one ordered portal update and one
-// bounded bot notice. This prevents a large server block list from creating
-// thousands of goroutines and Matrix messages.
-func (c *XMPPClient) HandleBlocklistEvents(ctx context.Context, changes []engine.BlockChange) error {
-	c.handleBlocklistChanges(ctx, changes)
-	return nil
-}
-
-// HandleBlocklistChange is the legacy single-entry entry point. It preserves
-// the historical raw-state portal update for callers that invoke it directly;
-// engine events use HandleBlocklistEvent(s), which derive effective state.
-func (c *XMPPClient) HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error {
-	if jid.IsZero() || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
-		return nil
-	}
-	if jid.Local != "" {
-		peer := jid.Bare()
-		key := portalKey(c.UserLogin.ID, messaging.DirectChat(peer))
-		portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
-		if err != nil {
-			return fmt.Errorf("find direct portal for block state update: %w", err)
-		}
-		if portal != nil && portal.UserBlocked != blocked {
-			state := blocked
-			c.queueChatInfoChange(key, &bridgev2.ChatInfo{UserBlocked: &state}, "block_state_update")
-		}
-	}
-	c.queueBlocklistNotice(blocklistNoticeBody(c.Account, jid, blocked, "legacy"))
-	return nil
-}
-
-func (c *XMPPClient) handleBlocklistChanges(_ context.Context, changes []engine.BlockChange) error {
+// HandleBlocklistChanges queues one or more engine block-list changes off the
+// engine loop. Portal updates use effective peer state, while the notice
+// describes the exact entries that changed. A batch produces one bounded
+// summary instead of thousands of Matrix messages and goroutines.
+func (c *XMPPClient) HandleBlocklistChanges(_ context.Context, changes []engine.BlockChange) error {
 	if len(changes) == 0 || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
 		return nil
 	}
@@ -308,17 +271,7 @@ func blocklistChangesNoticeBody(account identity.JID, changes []engine.BlockChan
 	return b.String()
 }
 
-func blocklistNoticeBody(account, jid identity.JID, blocked bool, sources ...string) string {
-	source := ""
-	if len(sources) > 0 {
-		source = sources[0]
-	}
-	if source == "legacy" {
-		if blocked {
-			return fmt.Sprintf("XMPP block entry added for account %s: %s. Messages from this address are now blocked.", account.Bare(), jid)
-		}
-		return fmt.Sprintf("XMPP block entry removed for account %s: %s. Messages from this address are no longer blocked.", account.Bare(), jid)
-	}
+func blocklistNoticeBody(account, jid identity.JID, blocked bool, source string) string {
 	if blocked {
 		suffix := "Messages matching this address are now blocked."
 		if source == engine.BlockSourceMatrix {

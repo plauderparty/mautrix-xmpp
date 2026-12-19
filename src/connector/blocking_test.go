@@ -55,7 +55,7 @@ func TestBridgeBatchBlocklistEventSendsOneNotice(t *testing.T) {
 		{JID: identity.MustParseJID("two@example.org"), Blocked: true, Source: engine.BlockSourceReconcile},
 		{JID: identity.MustParseJID("three@example.org"), Blocked: false, Source: engine.BlockSourceReconcile},
 	}
-	if err := client.HandleBlocklistEvents(tb.ctx, changes); err != nil {
+	if err := client.HandleBlocklistChanges(tb.ctx, changes); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)

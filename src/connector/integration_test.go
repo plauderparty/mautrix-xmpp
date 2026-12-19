@@ -244,13 +244,13 @@ func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	if err := client.HandleBlocklistEvent(tb.ctx, engine.BlockChange{JID: domain, Blocked: true, Source: engine.BlockSourcePush}); err != nil {
+	if err := client.HandleBlocklistChanges(tb.ctx, []engine.BlockChange{{JID: domain, Blocked: true, Source: engine.BlockSourcePush}}); err != nil {
 		t.Fatal(err)
 	}
 	waitPortalBlocked(peers[0], true)
 	waitPortalBlocked(peers[1], true)
 	// A full-resource block does not make the bare peer's direct portal blocked.
-	if err := client.HandleBlocklistEvent(tb.ctx, engine.BlockChange{JID: full, Blocked: true, Source: engine.BlockSourcePush}); err != nil {
+	if err := client.HandleBlocklistChanges(tb.ctx, []engine.BlockChange{{JID: full, Blocked: true, Source: engine.BlockSourcePush}}); err != nil {
 		t.Fatal(err)
 	}
 	waitPortalBlocked(peers[2], false)

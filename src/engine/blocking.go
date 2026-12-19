@@ -20,8 +20,6 @@ const (
 	maxBlockSyncRetries = 2
 )
 
-type blockChange = BlockChange
-
 func (e *Engine) ensureBlocksLoaded(ctx context.Context) error {
 	e.blockMu.Lock()
 	defer e.blockMu.Unlock()
@@ -378,11 +376,6 @@ func (e *Engine) syncBlocks(ctx context.Context) {
 		toBlock, toUnblock, changes, reconcileErr := e.reconcileServerBlocksLocked(ctx, serverJIDs)
 		e.blockMu.Unlock()
 		if len(changes) > 0 {
-			// Source is assigned here so every reconciliation record carries
-			// the same provenance as pushes and Matrix actions.
-			for i := range changes {
-				changes[i].Source = BlockSourceReconcile
-			}
 			e.notifyBlockChanges(ctx, changes)
 		}
 		e.blockNotifyMu.Unlock()
@@ -431,7 +424,7 @@ func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []i
 			if putErr := e.setBlockStateLocked(ctx, entry); putErr != nil {
 				return nil, nil, changes, putErr
 			}
-			changes = append(changes, blockChange{JID: jid, Blocked: true})
+			changes = append(changes, BlockChange{JID: jid, Blocked: true, Source: BlockSourceReconcile})
 			continue
 		}
 		if cached.Blocked && cached.Dirty {
@@ -454,7 +447,7 @@ func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []i
 			if delErr := e.deleteBlockStateLocked(ctx, cached.JID); delErr != nil {
 				return toBlock, toUnblock, changes, delErr
 			}
-			changes = append(changes, blockChange{JID: cached.JID, Blocked: false})
+			changes = append(changes, BlockChange{JID: cached.JID, Blocked: false, Source: BlockSourceReconcile})
 		}
 	}
 
@@ -543,31 +536,13 @@ func (e *Engine) notifyBlockChanges(ctx context.Context, changes []BlockChange) 
 		}
 		e.log.Info().Int("added", added).Int("removed", removed).Str("source", changes[0].Source).Msg("XMPP block entries changed")
 	}
+	sink, ok := e.sink.(BlocklistSink)
+	if !ok {
+		return
+	}
 	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	var err error
-	if rich, ok := e.sink.(BlocklistEventSink); ok {
-		if len(changes) > 1 {
-			if batch, ok := e.sink.(BlocklistBatchSink); ok {
-				err = batch.HandleBlocklistEvents(notifyCtx, changes)
-			} else {
-				for _, change := range changes {
-					if err = rich.HandleBlocklistEvent(notifyCtx, change); err != nil {
-						break
-					}
-				}
-			}
-		} else {
-			err = rich.HandleBlocklistEvent(notifyCtx, changes[0])
-		}
-	} else if legacy, ok := e.sink.(BlocklistSink); ok {
-		for _, change := range changes {
-			if err = legacy.HandleBlocklistChange(notifyCtx, change.JID, change.Blocked); err != nil {
-				break
-			}
-		}
-	}
-	if err != nil {
+	if err := sink.HandleBlocklistChanges(notifyCtx, changes); err != nil {
 		e.log.Warn().Err(err).Int("count", len(changes)).Msg("Failed to update Matrix block state and notify user")
 	}
 }

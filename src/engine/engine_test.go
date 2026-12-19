@@ -139,22 +139,20 @@ func (d *fakeDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 	return conn, nil
 }
 
-type blocklistChange = BlockChange
-
 type collectingSink struct {
 	mu             sync.Mutex
 	events         []*messaging.Event
 	groupPresences []*groups.Presence
-	blockChanges   []blocklistChange
+	blockChanges   []BlockChange
 	fail           int
 	ch             chan struct{}
 }
 
 func newSink() *collectingSink { return &collectingSink{ch: make(chan struct{}, 32)} }
 
-func (s *collectingSink) HandleBlocklistEvent(_ context.Context, change BlockChange) error {
+func (s *collectingSink) HandleBlocklistChanges(_ context.Context, changes []BlockChange) error {
 	s.mu.Lock()
-	s.blockChanges = append(s.blockChanges, change)
+	s.blockChanges = append(s.blockChanges, changes...)
 	s.mu.Unlock()
 	return nil
 }

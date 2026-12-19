@@ -103,7 +103,7 @@ func (c *Connector) handleMatrixMember(ctx context.Context, evt *event.Event) {
 			st.EverJoined = true
 			st.InviteSent = false
 			st.Rejoin = false
-			st.SuppressInvite = false
+			st.InviteRejected = false
 			st.Attempts = 0
 			st.LastError = ""
 			st.Generation++
@@ -119,10 +119,10 @@ func (c *Connector) handleMatrixMember(ctx context.Context, evt *event.Event) {
 				// only an accepted join clears this suppression.
 				st.InviteSent = false
 				st.Rejoin = false
-				st.SuppressInvite = true
+				st.InviteRejected = true
 				st.LastError = "personal space invitation rejected"
 				st.Generation++
-			} else if st.EverJoined && !st.SuppressInvite {
+			} else if st.EverJoined && !st.InviteRejected {
 				st.Rejoin = true
 				st.NextAttempt = time.Now().UTC()
 				st.Attempts = 0
@@ -131,7 +131,7 @@ func (c *Connector) handleMatrixMember(ctx context.Context, evt *event.Event) {
 		case event.MembershipBan:
 			st.Rejoin = false
 			st.InviteSent = false
-			st.SuppressInvite = true
+			st.InviteRejected = true
 			st.Generation++
 		}
 	})
@@ -205,15 +205,7 @@ func (c *Connector) portalByMXID(ctx context.Context, roomID id.RoomID) (*bridge
 }
 
 func channelFromPortal(login *bridgev2.UserLogin, portal *bridgev2.Portal) store.Channel {
-	ch := store.Channel{
-		LoginID: string(login.ID), PortalID: string(portal.ID), Receiver: string(portal.Receiver),
-		RoomID: string(portal.MXID),
-	}
-	if chat, err := parsePortalID(portal.ID); err == nil {
-		ch.Kind = string(chat.Kind)
-		ch.Peer = chat.Peer.String()
-	}
-	return ch
+	return store.Channel{LoginID: string(login.ID), PortalID: string(portal.ID)}
 }
 
 func (c *Connector) handleChannelRemoved(ctx context.Context, login *bridgev2.UserLogin, portal *bridgev2.Portal, fromSpace bool) error {
@@ -307,25 +299,25 @@ func (c *Connector) reconcileSpaces(ctx context.Context) {
 			if memberErr == nil && member != nil {
 				switch member.Membership {
 				case event.MembershipJoin:
-					if !st.EverJoined || st.Rejoin || st.InviteSent || st.SuppressInvite {
-						st.EverJoined, st.Rejoin, st.InviteSent, st.SuppressInvite = true, false, false, false
+					if !st.EverJoined || st.Rejoin || st.InviteSent || st.InviteRejected {
+						st.EverJoined, st.Rejoin, st.InviteSent, st.InviteRejected = true, false, false, false
 						st.Attempts, st.LastError, st.NextAttempt = 0, "", time.Time{}
 						st.Generation++
 					}
 				case event.MembershipLeave:
-					if st.InviteSent {
-						st.InviteSent, st.Rejoin, st.SuppressInvite = false, false, true
-						st.LastError = "personal space invitation rejected"
-						st.Generation++
-					} else if st.EverJoined && !st.Rejoin && !st.SuppressInvite {
+					// Invite rejection is recorded by the membership event
+					// handler. Reconciliation only arms the guard after a known
+					// join followed by a leave; an outstanding invite must not
+					// be reinterpreted here before queued events are processed.
+					if st.EverJoined && !st.InviteSent && !st.Rejoin && !st.InviteRejected {
 						st.Rejoin = true
 						st.NextAttempt = now
 						st.Attempts = 0
 						st.Generation++
 					}
 				case event.MembershipBan:
-					if st.Rejoin || st.InviteSent || !st.SuppressInvite {
-						st.Rejoin, st.InviteSent, st.SuppressInvite = false, false, true
+					if st.Rejoin || st.InviteSent || !st.InviteRejected {
+						st.Rejoin, st.InviteSent, st.InviteRejected = false, false, true
 						st.Generation++
 					}
 				}
@@ -394,7 +386,7 @@ func (c *Connector) tryReinvite(ctx context.Context, login *bridgev2.UserLogin, 
 		}
 		st.InviteSent = true
 		st.Rejoin = false
-		st.SuppressInvite = false
+		st.InviteRejected = false
 		st.Attempts = 0
 		st.LastError = ""
 		st.NextAttempt = time.Time{}
@@ -414,6 +406,11 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 		c.br.Log.Warn().Err(err).Msg("Failed to list portals for space reconciliation")
 		return
 	}
+	type loginChannels struct {
+		space    *store.SpaceState
+		channels map[string]store.Channel
+	}
+	cache := make(map[string]*loginChannels)
 	for _, portal := range portals {
 		if portal.MXID == "" {
 			continue
@@ -422,27 +419,35 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 		if login == nil {
 			continue
 		}
-		space, err := c.Store.GetSpace(ctx, string(login.ID))
-		if err != nil || space == nil || space.RoomID == "" {
-			continue
-		}
-		if loginIsPurging(login) {
-			continue
-		}
-		if purging, _ := c.Store.HasCleanupJob(ctx, string(login.ID)); purging {
-			continue
-		}
-		channels, err := c.Store.ListChannels(ctx, string(login.ID), false)
-		if err != nil {
-			continue
-		}
-		var existing *store.Channel
-		for i := range channels {
-			if channels[i].PortalID == string(portal.ID) {
-				existing = &channels[i]
-				break
+		loginID := string(login.ID)
+		state := cache[loginID]
+		if state == nil {
+			space, err := c.Store.GetSpace(ctx, loginID)
+			if err != nil || space == nil || space.RoomID == "" {
+				// Cache the miss so every portal of this login does not repeat
+				// the same lookup.
+				cache[loginID] = &loginChannels{}
+				continue
 			}
+			channels, err := c.Store.ListChannels(ctx, loginID)
+			if err != nil {
+				cache[loginID] = &loginChannels{}
+				continue
+			}
+			state = &loginChannels{space: space, channels: make(map[string]store.Channel, len(channels))}
+			for _, ch := range channels {
+				state.channels[ch.PortalID] = ch
+			}
+			cache[loginID] = state
 		}
+		space := state.space
+		if space == nil || loginIsPurging(login) {
+			continue
+		}
+		if purging, _ := c.Store.HasCleanupJob(ctx, loginID); purging {
+			continue
+		}
+		existing, known := state.channels[string(portal.ID)]
 		evt, err := stateAPI.GetStateEvent(ctx, id.RoomID(space.RoomID), event.StateSpaceChild, string(portal.MXID))
 		if err != nil {
 			if errors.Is(err, mautrix.MNotFound) {
@@ -456,7 +461,7 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 		if err := c.Store.SaveChannel(ctx, ch); err != nil {
 			continue
 		}
-		if existing != nil && existing.InSpace && !present {
+		if known && existing.InSpace && !present {
 			if err := c.handleChannelRemoved(ctx, login, portal, true); err != nil {
 				c.br.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to reconcile removed channel")
 			}

@@ -77,20 +77,14 @@ func TestRejectedPersonalSpaceInviteDoesNotLoop(t *testing.T) {
 	if err := login.Save(tb.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := tb.connector.Store.EnsureSpace(tb.ctx, string(login.ID), string(space)); err != nil {
-		t.Fatal(err)
-	}
-	st, err := tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
-	if err != nil || st == nil {
-		t.Fatalf("space state = %#v, %v", st, err)
-	}
-	st.EverJoined, st.InviteSent = true, true
-	if err := tb.connector.Store.SaveSpace(tb.ctx, *st); err != nil {
+	if _, err := tb.connector.Store.MutateSpace(tb.ctx, string(login.ID), string(space), func(st *store.SpaceState) {
+		st.EverJoined, st.InviteSent = true, true
+	}); err != nil {
 		t.Fatal(err)
 	}
 	tb.connector.handleMatrixMember(tb.ctx, memberEvent(space, login.UserMXID, login.UserMXID, event.MembershipLeave))
-	st, _ = tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
-	if st.Rejoin || st.InviteSent || !st.SuppressInvite {
+	st, err := tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
+	if err != nil || st == nil || st.Rejoin || st.InviteSent || !st.InviteRejected {
 		t.Fatalf("rejected invite state = %#v, want no re-invite", st)
 	}
 	tb.matrix.mu.Lock()
@@ -100,7 +94,7 @@ func TestRejectedPersonalSpaceInviteDoesNotLoop(t *testing.T) {
 	tb.matrix.mu.Unlock()
 	tb.connector.reconcileSpaces(tb.ctx)
 	st, _ = tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
-	if st.Rejoin || st.InviteSent {
+	if st != nil && (st.Rejoin || st.InviteSent) {
 		t.Fatalf("reconciliation re-armed rejected invite = %#v", st)
 	}
 }
@@ -306,5 +300,39 @@ func TestStaleCleanupDoesNotDeleteRoomReusedByNewLogin(t *testing.T) {
 	}
 	if existing, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key); err != nil || existing == nil {
 		t.Fatalf("reused portal was deleted: %#v, %v", existing, err)
+	}
+}
+
+func TestReconciliationWaitsForQueuedMembershipEvents(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.PersonalFilteringSpaces = true
+	})
+	client := tb.createLogin("@alice:test", "alice@example.org", "secret", "Alice")
+	login := client.UserLogin
+	space := id.RoomID("!space:test")
+	if _, err := tb.connector.Store.MutateSpace(tb.ctx, string(login.ID), string(space), func(st *store.SpaceState) {
+		st.EverJoined, st.InviteSent = true, true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tb.matrix.mu.Lock()
+	tb.matrix.members = map[id.RoomID]map[id.UserID]*event.MemberEventContent{
+		space: {login.UserMXID: {Membership: event.MembershipLeave}},
+	}
+	tb.matrix.mu.Unlock()
+	// Seeing a left membership while the bridge has an outstanding invite must
+	// not itself be classified as a rejection; the event stream still owns that
+	// transition. Once events are processed, join then leave re-arms the guard.
+	tb.connector.reconcileSpaces(tb.ctx)
+	st, err := tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
+	if err != nil || st == nil || !st.InviteSent || st.InviteRejected || st.Rejoin {
+		t.Fatalf("state before events = %#v, %v", st, err)
+	}
+	login.SpaceRoom = space
+	tb.connector.handleMatrixMember(tb.ctx, memberEvent(space, login.UserMXID, login.UserMXID, event.MembershipJoin))
+	tb.connector.handleMatrixMember(tb.ctx, memberEvent(space, login.UserMXID, login.UserMXID, event.MembershipLeave))
+	st, _ = tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
+	if st == nil || !st.Rejoin || st.InviteSent {
+		t.Fatalf("state after join then leave = %#v, want rejoin", st)
 	}
 }

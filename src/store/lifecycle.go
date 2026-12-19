@@ -144,7 +144,7 @@ type SpaceState struct {
 	InviteSent     bool
 	Rejoin         bool
 	Generation     int64
-	SuppressInvite bool
+	InviteRejected bool
 	Attempts       int
 	NextAttempt    time.Time
 	LastError      string
@@ -164,11 +164,11 @@ func (s *SQLStore) EnsureSpace(ctx context.Context, loginID, roomID string) erro
 
 func (s *SQLStore) GetSpace(ctx context.Context, loginID string) (*SpaceState, error) {
 	var st SpaceState
-	var ever, invite, rejoin, suppress int
+	var ever, invite, rejoin, rejected int
 	var next int64
 	err := s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
-		generation, suppress_invite, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
-		Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &suppress, &st.Attempts, &next, &st.LastError)
+		generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
+		Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -176,26 +176,9 @@ func (s *SQLStore) GetSpace(ctx context.Context, loginID string) (*SpaceState, e
 		return nil, fmt.Errorf("read personal space state: %w", err)
 	}
 	st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
-	st.SuppressInvite = suppress != 0
+	st.InviteRejected = rejected != 0
 	st.NextAttempt = timeFromDB(next)
 	return &st, nil
-}
-
-func (s *SQLStore) SaveSpace(ctx context.Context, st SpaceState) error {
-	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_spaces
-		(login_id, space_room, ever_joined, invite_pending, rejoin_pending, generation, suppress_invite, attempts, next_attempt, last_error, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		ON CONFLICT (login_id) DO UPDATE SET
-			space_room = excluded.space_room, ever_joined = excluded.ever_joined,
-			invite_pending = excluded.invite_pending, rejoin_pending = excluded.rejoin_pending,
-			generation = excluded.generation, suppress_invite = excluded.suppress_invite, attempts = excluded.attempts, next_attempt = excluded.next_attempt,
-			last_error = excluded.last_error, updated_at = excluded.updated_at`,
-		st.LoginID, st.RoomID, lifecycleBoolInt(st.EverJoined), lifecycleBoolInt(st.InviteSent), lifecycleBoolInt(st.Rejoin),
-		st.Generation, lifecycleBoolInt(st.SuppressInvite), st.Attempts, timeToDB(st.NextAttempt), st.LastError, timeToDB(time.Now()))
-	if err != nil {
-		return fmt.Errorf("save personal space state: %w", err)
-	}
-	return nil
 }
 
 // MutateSpace applies a state transition transactionally. This prevents a
@@ -208,11 +191,11 @@ func (s *SQLStore) MutateSpace(ctx context.Context, loginID, roomID string, muta
 	var result SpaceState
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
 		var st SpaceState
-		var ever, invite, rejoin, suppress int
+		var ever, invite, rejoin, rejected int
 		var next int64
 		err := s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
-			generation, suppress_invite, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
-			Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &suppress, &st.Attempts, &next, &st.LastError)
+			generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
+			Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
 		if errors.Is(err, sql.ErrNoRows) {
 			st = SpaceState{LoginID: loginID, RoomID: roomID}
 		} else if err != nil {
@@ -224,19 +207,19 @@ func (s *SQLStore) MutateSpace(ctx context.Context, loginID, roomID string, muta
 			return errors.New("personal space state requires a room ID")
 		}
 		st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
-		st.SuppressInvite = suppress != 0
+		st.InviteRejected = rejected != 0
 		st.NextAttempt = timeFromDB(next)
 		mutate(&st)
 		_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_spaces
-			(login_id, space_room, ever_joined, invite_pending, rejoin_pending, generation, suppress_invite, attempts, next_attempt, last_error, updated_at)
+			(login_id, space_room, ever_joined, invite_pending, rejoin_pending, generation, invite_rejected, attempts, next_attempt, last_error, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			ON CONFLICT (login_id) DO UPDATE SET
 				space_room = excluded.space_room, ever_joined = excluded.ever_joined,
 				invite_pending = excluded.invite_pending, rejoin_pending = excluded.rejoin_pending,
-				generation = excluded.generation, suppress_invite = excluded.suppress_invite, attempts = excluded.attempts, next_attempt = excluded.next_attempt,
+				generation = excluded.generation, invite_rejected = excluded.invite_rejected, attempts = excluded.attempts, next_attempt = excluded.next_attempt,
 				last_error = excluded.last_error, updated_at = excluded.updated_at`,
 			st.LoginID, st.RoomID, lifecycleBoolInt(st.EverJoined), lifecycleBoolInt(st.InviteSent), lifecycleBoolInt(st.Rejoin),
-			st.Generation, lifecycleBoolInt(st.SuppressInvite), st.Attempts, timeToDB(st.NextAttempt), st.LastError, timeToDB(time.Now()))
+			st.Generation, lifecycleBoolInt(st.InviteRejected), st.Attempts, timeToDB(st.NextAttempt), st.LastError, timeToDB(time.Now()))
 		if err != nil {
 			return err
 		}
@@ -263,7 +246,7 @@ func (s *SQLStore) GetSpaceByRoom(ctx context.Context, roomID string) (*SpaceSta
 
 func (s *SQLStore) ListSpaces(ctx context.Context) ([]SpaceState, error) {
 	rows, err := s.Query(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
-		generation, suppress_invite, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces ORDER BY login_id`)
+		generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces ORDER BY login_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list personal spaces: %w", err)
 	}
@@ -271,13 +254,13 @@ func (s *SQLStore) ListSpaces(ctx context.Context) ([]SpaceState, error) {
 	var out []SpaceState
 	for rows.Next() {
 		var st SpaceState
-		var ever, invite, rejoin, suppress int
+		var ever, invite, rejoin, rejected int
 		var next int64
-		if err := rows.Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &suppress, &st.Attempts, &next, &st.LastError); err != nil {
+		if err := rows.Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError); err != nil {
 			return nil, fmt.Errorf("scan personal space: %w", err)
 		}
 		st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
-		st.SuppressInvite = suppress != 0
+		st.InviteRejected = rejected != 0
 		st.NextAttempt = timeFromDB(next)
 		out = append(out, st)
 	}
@@ -298,21 +281,15 @@ func (s *SQLStore) DeleteSpace(ctx context.Context, loginID string) error {
 type Channel struct {
 	LoginID  string
 	PortalID string
-	Receiver string
-	RoomID   string
-	Kind     string
-	Peer     string
 	InSpace  bool
 }
 
+// SaveChannel records a known portal without changing its current membership.
 func (s *SQLStore) SaveChannel(ctx context.Context, ch Channel) error {
 	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_channels
-		(login_id, portal_id, receiver, mxid, kind, peer, in_space, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (login_id, portal_id) DO UPDATE SET
-			receiver = excluded.receiver, mxid = excluded.mxid, kind = excluded.kind,
-			peer = excluded.peer, updated_at = excluded.updated_at`,
-		ch.LoginID, ch.PortalID, ch.Receiver, ch.RoomID, ch.Kind, ch.Peer, lifecycleBoolInt(ch.InSpace), timeToDB(time.Now()))
+		(login_id, portal_id, in_space, updated_at) VALUES ($1, $2, 0, $3)
+		ON CONFLICT (login_id, portal_id) DO UPDATE SET updated_at = excluded.updated_at`,
+		ch.LoginID, ch.PortalID, timeToDB(time.Now()))
 	if err != nil {
 		return fmt.Errorf("save channel state: %w", err)
 	}
@@ -328,14 +305,9 @@ func (s *SQLStore) SetChannelInSpace(ctx context.Context, loginID, portalID stri
 	return nil
 }
 
-func (s *SQLStore) ListChannels(ctx context.Context, loginID string, onlyInSpace bool) ([]Channel, error) {
-	query := `SELECT login_id, portal_id, receiver, mxid, kind, peer, in_space
-		FROM mautrix_xmpp_channels WHERE login_id = $1`
-	if onlyInSpace {
-		query += ` AND in_space = 1`
-	}
-	query += ` ORDER BY portal_id`
-	rows, err := s.Query(ctx, query, loginID)
+func (s *SQLStore) ListChannels(ctx context.Context, loginID string) ([]Channel, error) {
+	rows, err := s.Query(ctx, `SELECT login_id, portal_id, in_space
+		FROM mautrix_xmpp_channels WHERE login_id = $1 ORDER BY portal_id`, loginID)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
 	}
@@ -344,7 +316,7 @@ func (s *SQLStore) ListChannels(ctx context.Context, loginID string, onlyInSpace
 	for rows.Next() {
 		var ch Channel
 		var inSpace int
-		if err := rows.Scan(&ch.LoginID, &ch.PortalID, &ch.Receiver, &ch.RoomID, &ch.Kind, &ch.Peer, &inSpace); err != nil {
+		if err := rows.Scan(&ch.LoginID, &ch.PortalID, &inSpace); err != nil {
 			return nil, fmt.Errorf("scan channel: %w", err)
 		}
 		ch.InSpace = inSpace != 0
@@ -356,18 +328,9 @@ func (s *SQLStore) ListChannels(ctx context.Context, loginID string, onlyInSpace
 	return out, nil
 }
 
-func (s *SQLStore) DeleteChannel(ctx context.Context, loginID, portalID string) error {
-	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_channels WHERE login_id = $1 AND portal_id = $2`, loginID, portalID)
-	if err != nil {
-		return fmt.Errorf("delete channel state: %w", err)
-	}
-	return nil
-}
-
 type CleanupJob struct {
 	ID          string
 	LoginID     string
-	Account     string
 	Payload     []byte
 	Attempts    int
 	NextAttempt time.Time
@@ -384,10 +347,10 @@ func (s *SQLStore) EnqueueCleanupJob(ctx context.Context, job CleanupJob) error 
 	}
 	job.UpdatedAt = now
 	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_cleanup_jobs
-		(id, login_id, account, payload, attempts, next_attempt, lease_until, last_error, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, 0, $5, 0, '', $6, $7)
+		(id, login_id, payload, attempts, next_attempt, lease_until, last_error, created_at, updated_at)
+		VALUES ($1, $2, $3, 0, $4, 0, '', $5, $6)
 		ON CONFLICT (id) DO NOTHING`,
-		job.ID, job.LoginID, job.Account, string(job.Payload), timeToDB(now), timeToDB(job.CreatedAt), timeToDB(job.UpdatedAt))
+		job.ID, job.LoginID, string(job.Payload), timeToDB(now), timeToDB(job.CreatedAt), timeToDB(job.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("enqueue logout cleanup: %w", err)
 	}
@@ -414,7 +377,7 @@ func (s *SQLStore) ClaimCleanupJobs(ctx context.Context, now time.Time, limit in
 	lease := timeToDB(now.Add(5 * time.Minute))
 	var jobs []CleanupJob
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
-		query := `SELECT id, login_id, account, payload, attempts, next_attempt, lease_until, last_error, created_at, updated_at
+		query := `SELECT id, login_id, payload, attempts, next_attempt, lease_until, last_error, created_at, updated_at
 			FROM mautrix_xmpp_cleanup_jobs
 			WHERE next_attempt <= $1 AND (lease_until = 0 OR lease_until <= $2)
 			ORDER BY created_at, id LIMIT $3`
@@ -427,14 +390,13 @@ func (s *SQLStore) ClaimCleanupJobs(ctx context.Context, now time.Time, limit in
 		}
 		for rows.Next() {
 			var job CleanupJob
-			var payload, account string
+			var payload string
 			var next, leaseUntil, created, updated int64
-			if err := rows.Scan(&job.ID, &job.LoginID, &account, &payload, &job.Attempts,
+			if err := rows.Scan(&job.ID, &job.LoginID, &payload, &job.Attempts,
 				&next, &leaseUntil, &job.LastError, &created, &updated); err != nil {
 				rows.Close()
 				return err
 			}
-			job.Account = account
 			job.Payload = []byte(payload)
 			job.NextAttempt, job.LeaseUntil = timeFromDB(next), timeFromDB(leaseUntil)
 			job.CreatedAt, job.UpdatedAt = timeFromDB(created), timeFromDB(updated)

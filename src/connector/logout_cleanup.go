@@ -70,7 +70,7 @@ func (c *XMPPClient) enqueueLogoutCleanup(ctx context.Context) error {
 		return fmt.Errorf("encode logout cleanup: %w", err)
 	}
 	job := store.CleanupJob{
-		ID: randomConnectorToken("logout"), LoginID: string(c.UserLogin.ID), Account: c.Account.Bare().String(),
+		ID: randomConnectorToken("logout"), LoginID: string(c.UserLogin.ID),
 		Payload: raw, NextAttempt: time.Now().UTC(),
 	}
 	if err := c.Main.Store.EnqueueCleanupJob(ctx, job); err != nil {

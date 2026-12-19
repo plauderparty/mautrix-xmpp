@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -170,8 +171,62 @@ func allowedIP(ip net.IP) bool {
 // Fetch downloads a URL after validating scheme, credentials and destination
 // addresses. Redirects are revalidated and never switch to a non-HTTP scheme.
 func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
+	return f.fetch(ctx, rawURL, f.policy.MaxBytes, f.policy.AllowHTTP)
+}
+
+// FetchAttachment downloads an attachment and transparently decrypts XEP-0454
+// encrypted media. The encrypted-key fragment is never sent to the server; the
+// HTTPS URL stored in the attachment has already been stripped of it.
+func (f *Fetcher) FetchAttachment(ctx context.Context, attachment Attachment) (Fetched, error) {
+	if attachment.Encryption == nil {
+		return f.Fetch(ctx, attachment.URL)
+	}
+	if err := attachment.Validate(f.policy.MaxBytes, false); err != nil {
+		return Fetched{}, fmt.Errorf("%w: invalid encrypted attachment: %v", ErrFetchForbidden, err)
+	}
+	// XEP-0454 appends a 16-byte GCM tag to the original plaintext.
+	limit := f.policy.MaxBytes
+	if limit > math.MaxInt64-AESGCMTagSize {
+		return Fetched{}, ErrFetchTooLarge
+	}
+	ciphertextLimit := limit + AESGCMTagSize
+	fetched, err := f.fetch(ctx, attachment.URL, ciphertextLimit, false)
+	if err != nil {
+		return Fetched{}, err
+	}
+	plaintext, err := DecryptAESGCM(fetched.Data, attachment.Encryption)
+	if err != nil {
+		return Fetched{}, err
+	}
+	if int64(len(plaintext)) > limit {
+		return Fetched{}, ErrFetchTooLarge
+	}
+	mimeType := fetched.MIMEType
+	detected := normalizeMediaType(http.DetectContentType(plaintext))
+	if detected != "" && detected != "application/octet-stream" {
+		mimeType = detected
+	} else if mimeType == "" {
+		mimeType = detected
+	}
+	return Fetched{Data: plaintext, MIMEType: mimeType}, nil
+}
+
+func normalizeMediaType(value string) string {
+	if value == "" {
+		return ""
+	}
+	if parsed, _, err := mime.ParseMediaType(value); err == nil {
+		value = parsed
+	}
+	return strings.ToLower(value)
+}
+
+func (f *Fetcher) fetch(ctx context.Context, rawURL string, maxBytes int64, allowHTTP bool) (Fetched, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFileSize
+	}
 	u, err := url.Parse(rawURL)
-	if err != nil || validateFetchURL(u, f.policy.AllowHTTP) != nil {
+	if err != nil || validateFetchURL(u, allowHTTP) != nil {
 		return Fetched{}, fmt.Errorf("%w: invalid URL", ErrFetchForbidden)
 	}
 	if !f.policy.AllowPrivate {
@@ -195,7 +250,14 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
 		return Fetched{}, fmt.Errorf("%w: build request", ErrFetchFailed)
 	}
 	req.Header.Set("User-Agent", "mautrix-xmpp attachment fetcher")
-	resp, err := f.client.Do(req)
+	client := *f.client
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("%w: too many redirects", ErrFetchForbidden)
+		}
+		return validateFetchURL(req.URL, allowHTTP)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrFetchForbidden) {
 			return Fetched{}, err
@@ -206,14 +268,14 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Fetched{}, fmt.Errorf("%w: HTTP status %d", ErrFetchFailed, resp.StatusCode)
 	}
-	if resp.ContentLength > f.policy.MaxBytes {
+	if resp.ContentLength > maxBytes {
 		return Fetched{}, ErrFetchTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, f.policy.MaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return Fetched{}, fmt.Errorf("%w: read body", ErrFetchFailed)
 	}
-	if int64(len(data)) > f.policy.MaxBytes {
+	if int64(len(data)) > maxBytes {
 		return Fetched{}, ErrFetchTooLarge
 	}
 	mimeType := ""
@@ -223,11 +285,7 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) (Fetched, error) {
 	if mimeType == "" || mimeType == "application/octet-stream" {
 		mimeType = http.DetectContentType(data)
 	}
-	// Strip parameters from sniffed values as well.
-	if parsed, _, err := mime.ParseMediaType(mimeType); err == nil {
-		mimeType = parsed
-	}
-	return Fetched{Data: data, MIMEType: strings.ToLower(mimeType)}, nil
+	return Fetched{Data: data, MIMEType: normalizeMediaType(mimeType)}, nil
 }
 
 // RedactError removes URL paths, query strings, fragments and credentials from

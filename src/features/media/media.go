@@ -30,6 +30,9 @@ type Attachment struct {
 	Size     int64  `json:"size,omitempty"`
 	Width    int    `json:"width,omitempty"`
 	Height   int    `json:"height,omitempty"`
+	// Encryption, when set, marks the URL as the HTTPS target of an XEP-0454
+	// aesgcm:// attachment. The key material must only travel inside OMEMO.
+	Encryption *AttachmentEncryption `json:"encryption,omitempty"`
 }
 
 // Validate checks metadata and ensures the bridge will only hand out remote
@@ -48,11 +51,21 @@ func (a Attachment) Validate(maxSize int64, allowHTTP bool) error {
 	if len(a.Filename) > MaxFilenameLength*4 || hasControl(a.Filename) {
 		return fmt.Errorf("%w: invalid filename", ErrInvalidFile)
 	}
+	if err := a.Encryption.Validate(); err != nil {
+		return err
+	}
 	u, err := url.Parse(a.URL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Hostname() == "" || u.User != nil {
 		return fmt.Errorf("%w: malformed URL", ErrUnsupportedURL)
 	}
-	if u.Scheme != "https" && !(allowHTTP && u.Scheme == "http") {
+	if a.Encryption != nil {
+		// XEP-0454 forbids downgrading an encrypted attachment URL to HTTP.
+		// This is independent of the explicit plaintext-attachment test/private
+		// deployment flag.
+		if u.Scheme != "https" || u.Fragment != "" {
+			return fmt.Errorf("%w: encrypted attachment URL must be HTTPS without fragment", ErrUnsupportedURL)
+		}
+	} else if u.Scheme != "https" && !(allowHTTP && u.Scheme == "http") {
 		return fmt.Errorf("%w: scheme %q", ErrUnsupportedURL, u.Scheme)
 	}
 	if strings.ContainsAny(u.Host, " \t\r\n") {

@@ -16,7 +16,13 @@ verifies the result by reading it back.
 If the server lacks required PEP support or publication/verification fails
 definitively, the account's OMEMO is disabled and the Matrix owner receives one
 direct notice. It stays disabled across reconnects and restarts without repeated
-notices. The user can inspect state and retry with:
+notices. An inbound OMEMO direct message (OMEMO 2 or legacy) adds one narrowly
+scoped trigger: for an account auto-disabled by unsupported PEP or setup
+failure, the bridge retries setup once per failure generation in the background,
+without blocking the receive loop. Explicitly user-disabled accounts and
+integrity/key-file failures never recover automatically. The triggering message
+remains a placeholder; later messages decrypt once recovery succeeds. The user
+can inspect state and retry manually with:
 
 ```text
 !xmpp omemo status [account-jid]
@@ -32,6 +38,10 @@ used OMEMO. Logging out attempts PEP removal and then deletes local OMEMO state.
 
 Transient network timeouts never disable the account. A peer's invalid device
 list, missing bundle or failed decryption only affects that peer/message.
+When inbound OMEMO first makes a direct chat encrypted, or automatic recovery
+succeeds for a chat that triggered it, the bridge sends one local Matrix notice
+in that DM. The notice contains no account JID, device identifier, fingerprint
+or trust state and is never sent over XMPP.
 
 ## Protocols
 
@@ -55,7 +65,8 @@ removed from the published bundle after successful decryption.
 Devices are pinned on first sight but outbound content requires an explicit
 decision. Incoming messages from a newly seen device may be decrypted (so the
 user sees them) while the device remains untrusted. Identity changes and
-messages from rejected devices are blocked.
+messages from rejected devices are blocked. Enabling OMEMO or auto-recovering
+an account after inbox OMEMO never auto-trusts a peer device.
 
 ```text
 !xmpp omemo devices [account-jid]
@@ -80,6 +91,8 @@ a pin and session so a reinstalled device can be pinned again.
 - MAM/carbon duplicates are suppressed before ratchet use where identifiers are
   available and always treated as silent duplicates by the ratchet. History
   restore/desync recovery uses `omemo reset` for the affected device.
+- Auto-recovery never rewrites a placeholder already delivered for the message
+  that triggered it; subsequent messages use the recovered account state.
 - One active bridge process per account remains required. OMEMO state uses
   optimistic revisions so a second writer cannot silently fork a ratchet.
 - Skipped keys, device lists, prekeys, and XML/base64/protobuf message sizes

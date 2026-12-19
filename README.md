@@ -15,7 +15,7 @@ The bridge has not yet been certified against a live Matrix homeserver and real 
 
 The bridge is a **trusted plaintext endpoint**. It must receive or decrypt message content to translate it. TLS protects XMPP connections and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge.
 
-OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Encrypted messages never fall back to their cleartext fallback body.
+OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Receiving OMEMO in a direct chat triggers one background setup retry per failure generation for an auto-disabled account; user-disabled and integrity-failed accounts never recover automatically. When inbound OMEMO enables encryption or recovery succeeds for a direct chat, the bridge sends one local notice in that Matrix DM. Encrypted messages never fall back to their cleartext fallback body.
 
 XMPP passwords and OMEMO private state are encrypted at rest using a separate key file and the encryption formats defined in `src/features/security` (OMEMO uses a purpose-derived subkey and account-bound AAD). Back up that key securely and separately from the database—without it, saved logins cannot be restored and OMEMO is disabled rather than regenerated. See [docs/security.md](docs/security.md) for the full security model.
 
@@ -30,7 +30,7 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 - Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
 - Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.
 - Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
-- OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup, one-time failure notices, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset`).
+- OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup and recovery, one-time failure notices, local chat-enabled notices, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset`).
 
 MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Without them, the corresponding bridge features are unavailable or degraded.
 

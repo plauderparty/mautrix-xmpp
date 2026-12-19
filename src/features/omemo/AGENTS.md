@@ -12,7 +12,11 @@ Invariants:
 - Default-enabled per account, with no feature flag. Definitive server or
   setup failures auto-disable the account and generate one notice per failure
   generation. Reconnects and restarts never retry or re-notify a disabled
-  account; only the user's `omemo enable` command clears it.
+  account. Only the user's `omemo enable` command clears an explicit disable or
+  integrity failure; an inbound OMEMO direct message may trigger at most one
+  asynchronous recovery attempt per failure generation for an account
+  auto-disabled by unsupported PEP or setup failure. Never auto-recover
+  user-disabled or integrity-failed accounts.
 - Transient connectivity failures never disable OMEMO. A peer's malformed
   device list, missing bundle or failed decryption must never disable the
   account.

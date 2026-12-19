@@ -28,6 +28,7 @@ can inspect state and retry manually with:
 !xmpp omemo status [account-jid]
 !xmpp omemo enable [account-jid]
 !xmpp omemo disable [account-jid]
+!xmpp omemo chat <peer-jid> [auto|encrypted|plaintext] [account-jid]
 ```
 
 `enable` retries setup immediately when connected (or on next connection) and
@@ -61,10 +62,15 @@ or trust state and is never sent over XMPP.
   only after authenticated OMEMO decryption. XEP-0447/0448 stateless file
   sharing is not implemented.
 
-The bridge publishes both versions. Outbound chooses OMEMO 2 when a peer lists
-any OMEMO 2 devices, otherwise legacy OMEMO when it lists legacy devices, and
-plaintext only when the peer advertises neither. Once a chat has used OMEMO it
-is sticky-encrypted and never falls back to plaintext. Scheduled key rotation
+The bridge publishes both versions. Per direct chat, `auto` (the default)
+chooses OMEMO 2 when a peer lists any OMEMO 2 devices, otherwise legacy OMEMO
+when it lists legacy devices, and plaintext only when the peer advertises
+neither. Once an automatic chat has used OMEMO it becomes sticky `encrypted` and
+never falls back to plaintext. `encrypted` requires OMEMO and fails rather than
+sending cleartext; `plaintext` explicitly sends cleartext even if the peer
+supports OMEMO and is never changed back by inbound encrypted traffic. Use
+`!xmpp omemo chat` to inspect or change the policy. Live unencrypted content in
+an encrypted chat carries a visible Matrix warning. Scheduled key rotation
 and prekey replenishment happen during setup/refresh; a used one-time prekey is
 removed from the published bundle after successful decryption.
 

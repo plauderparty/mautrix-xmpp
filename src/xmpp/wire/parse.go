@@ -28,6 +28,8 @@ type MessageInfo struct {
 	Type       string
 	MAM        bool
 	MAMQueryID string
+	// ChatState is the outer XEP-0085 state, independent of message content.
+	ChatState string
 }
 
 // MAMContext authorizes exactly one in-flight archive query. A MAM result is
@@ -54,6 +56,7 @@ func InspectMessage(root *Element, opts DecodeOptions) (*MessageInfo, error) {
 	}
 	info := &MessageInfo{
 		From: from, Type: msgType, MAM: env.mam, MAMQueryID: env.queryID,
+		ChatState: chatState(env.inner),
 	}
 	if to := env.inner.Attr("to"); to != "" {
 		info.To, err = identity.ParseJID(to)

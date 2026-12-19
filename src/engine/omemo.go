@@ -89,7 +89,9 @@ func markOMEMOChatEncrypted(ctx context.Context, store OMEMOStore, account ident
 	if err != nil {
 		return false, err
 	}
-	if mode == omemo.ChatEncrypted {
+	if mode == omemo.ChatEncrypted || mode == omemo.ChatPlaintext {
+		// Required chats are already sticky; an explicit plaintext chat must
+		// not be silently switched back to encrypted by inbound traffic.
 		return false, nil
 	}
 	if err := store.SetOMEMOChatMode(ctx, account, chat.PortalID(), omemo.ChatEncrypted); err != nil {
@@ -925,6 +927,48 @@ func (e *Engine) UnpublishOMEMO(ctx context.Context) {
 
 // OMEMOStatus returns the persisted state for the account. A fresh account
 // with no row yet is reported as pending with default-enabled intent.
+// OMEMOChatMode returns the persisted policy for one direct chat. Empty is
+// automatic/sticky, "encrypted" is required and "plain" is explicit cleartext.
+func (e *Engine) OMEMOChatMode(ctx context.Context, chat messaging.Chat) (string, error) {
+	if chat.Kind != messaging.ChatDirect {
+		return "", errors.New("OMEMO chat policy applies only to direct chats")
+	}
+	store, ok := e.omemoInfra()
+	if !ok {
+		return "", nil
+	}
+	mode, err := store.GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID())
+	if err != nil {
+		return "", err
+	}
+	switch mode {
+	case "", omemo.ChatEncrypted, omemo.ChatPlaintext:
+		return mode, nil
+	default:
+		return "", errors.New("stored OMEMO chat policy is invalid")
+	}
+}
+
+// SetOMEMOChatMode updates one direct chat's encryption policy. It is safe
+// while offline because outbound encryption is resolved immediately before a
+// send, and it affects only content not already committed for transmission.
+func (e *Engine) SetOMEMOChatMode(ctx context.Context, chat messaging.Chat, mode string) error {
+	if chat.Kind != messaging.ChatDirect {
+		return errors.New("OMEMO chat policy applies only to direct chats")
+	}
+	if mode != omemo.ChatPlain && mode != omemo.ChatPlaintext && mode != omemo.ChatEncrypted {
+		return errors.New("invalid OMEMO chat policy")
+	}
+	store, ok := e.omemoInfra()
+	if !ok {
+		return errors.New("OMEMO storage is unavailable")
+	}
+	if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), mode); err != nil {
+		return fmt.Errorf("save OMEMO chat policy: %w", err)
+	}
+	return nil
+}
+
 func (e *Engine) OMEMOStatus(ctx context.Context) (OMEMOStatus, error) {
 	store, ok := e.omemoInfra()
 	if !ok {

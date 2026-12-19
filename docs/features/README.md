@@ -7,6 +7,7 @@ Every feature area has a short README for operators and an `AGENTS.md` colocated
 | accounts, login, double puppeting | [accounts](accounts/README.md) | [connector](../../src/connector/AGENTS.md) |
 | identity and IDs | [identity](identity/README.md) | [identity](../../src/features/identity/AGENTS.md) |
 | messaging and XEP conversion | [messaging](messaging/README.md) | [messaging](../../src/features/messaging/AGENTS.md) |
+| roster presence and chat states | [presence](presence/README.md) | [presence](../../src/features/presence/AGENTS.md) |
 | contacts and subscriptions | [contacts](contacts/README.md) | [contacts](../../src/features/contacts/AGENTS.md) |
 | delivery and retries | [reliability](reliability/README.md) | [reliability](../../src/features/reliability/AGENTS.md) |
 | attachment safety | [media](media/README.md) | [media](../../src/features/media/AGENTS.md) |

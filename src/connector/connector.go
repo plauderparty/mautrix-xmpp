@@ -59,8 +59,17 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 			Func: c.commandOMEMO,
 			Help: commands.HelpMeta{
 				Section:     commands.HelpSectionGeneral,
-				Description: "Show or change per-account OMEMO state and devices",
-				Args:        "<status|enable|disable|devices|trust|verify|reject|reset> [args]",
+				Description: "Show or change per-account OMEMO state, devices and chat policy",
+				Args:        "<status|enable|disable|devices|trust|verify|reject|reset|chat> [args]",
+			},
+		})
+		proc.AddHandler(&commands.FullHandler{
+			Name: "presence",
+			Func: c.commandPresence,
+			Help: commands.HelpMeta{
+				Section:     commands.HelpSectionGeneral,
+				Description: "Show cached XMPP roster presence for a contact",
+				Args:        "<contact bare JID> [account bare JID]",
 			},
 		})
 	}
@@ -136,6 +145,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "allow_real_jid")
 	helper.Copy(up.Bool, "auto_receipts")
 	helper.Copy(up.Str, "pending_timeout")
+	helper.Copy(up.Str, "presence_show")
+	helper.Copy(up.Str, "presence_status")
+	helper.Copy(up.Int, "presence_priority")
 	helper.Copy(up.Int, "backfill_count")
 	helper.Copy(up.Bool, "sync_history")
 	helper.Copy(up.Int, "sync_recent_users")

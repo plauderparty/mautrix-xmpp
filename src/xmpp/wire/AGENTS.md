@@ -19,6 +19,7 @@ performing I/O or policy.
   remaining feature XML adapters kept here because message decoding calls them
   directly. Moving one must not introduce an import cycle.
 - Conformance and round-trip tests for each codec.
+- `presence.go` owns bounded roster presence decoding, own-account presence building, standalone XEP-0085 chat-state stanzas and disco#info results. Message inspection exposes outer chat states independently of body content.
 
 ## Does not own
 

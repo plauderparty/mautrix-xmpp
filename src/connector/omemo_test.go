@@ -172,3 +172,32 @@ func TestOMEMODeviceArgsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestOMEMOChatModeParsing(t *testing.T) {
+	for _, raw := range []string{"plaintext", "plain", "cleartext", "off"} {
+		if got, ok := parseOMEMOChatMode(raw); !ok || got != omemo.ChatPlaintext {
+			t.Fatalf("mode %q = %q, %v", raw, got, ok)
+		}
+	}
+	if got, ok := parseOMEMOChatMode("required"); !ok || got != omemo.ChatEncrypted {
+		t.Fatalf("required mode = %q, %v", got, ok)
+	}
+	if got, ok := parseOMEMOChatMode("auto"); !ok || got != omemo.ChatPlain {
+		t.Fatalf("auto mode = %q, %v", got, ok)
+	}
+	if _, ok := parseOMEMOChatMode("sometimes"); ok {
+		t.Fatal("invalid mode was accepted")
+	}
+}
+
+func TestCleartextDowngradeWarningIsVisibleWithoutFormatting(t *testing.T) {
+	content := messageContent(&messaging.Event{
+		Body: "hello", CleartextInEncrypted: true,
+	})
+	if !strings.HasPrefix(content.Body, "[Unencrypted XMPP message in an OMEMO-required chat]") || !strings.HasSuffix(content.Body, "hello") {
+		t.Fatalf("warning body = %q", content.Body)
+	}
+	if content.Format != "" || content.FormattedBody != "" {
+		t.Fatalf("formatted body could hide the warning: %#v", content)
+	}
+}

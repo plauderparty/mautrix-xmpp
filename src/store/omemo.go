@@ -243,7 +243,7 @@ func (s *SQLStore) SetOMEMOChatMode(ctx context.Context, account identity.JID, c
 	if account.IsZero() || chat == "" {
 		return errors.New("OMEMO chat mode requires account and chat")
 	}
-	if mode != omemo.ChatEncrypted && mode != omemo.ChatPlain {
+	if mode != omemo.ChatEncrypted && mode != omemo.ChatPlain && mode != omemo.ChatPlaintext {
 		return errors.New("invalid OMEMO chat mode")
 	}
 	if mode == omemo.ChatPlain {

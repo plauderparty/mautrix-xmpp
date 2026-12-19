@@ -40,6 +40,22 @@ func (e *Engine) persistInbound(ctx context.Context, event *messaging.Event) (st
 	return id, inserted, nil
 }
 
+func (e *Engine) claimInboxDelivery(id string) bool {
+	e.inboxClaimMu.Lock()
+	defer e.inboxClaimMu.Unlock()
+	if _, exists := e.inboxClaims[id]; exists {
+		return false
+	}
+	e.inboxClaims[id] = struct{}{}
+	return true
+}
+
+func (e *Engine) releaseInboxDelivery(id string) {
+	e.inboxClaimMu.Lock()
+	delete(e.inboxClaims, id)
+	e.inboxClaimMu.Unlock()
+}
+
 // deliverEvent is the one path into bridgev2 for live and recovered events.
 // The claim and the inbox row prevent a live/resumed/MAM copy from creating a
 // second Matrix message. An inbox row is deleted only after the bridge has
@@ -126,12 +142,17 @@ func (e *Engine) inboxLoop(ctx context.Context) {
 				return
 			}
 			item := items[i]
+			if !e.claimInboxDelivery(item.ID) {
+				// The live receive path is already delivering this row.
+				continue
+			}
 			var event messaging.Event
 			if err := json.Unmarshal(item.Payload, &event); err != nil {
 				// The payload was written by this bridge. It cannot be repaired
 				// by retrying, so remove it after recording the corruption.
 				e.log.Error().Err(err).Str("inbox_id", item.ID).Msg("Dropping corrupt inbound event")
 				_ = e.store.DeleteInbox(ctx, item.ID)
+				e.releaseInboxDelivery(item.ID)
 				continue
 			}
 			event.Account = item.Account
@@ -143,15 +164,18 @@ func (e *Engine) inboxLoop(ctx context.Context) {
 					if deleteErr := e.store.DeleteInbox(ctx, item.ID); deleteErr != nil {
 						e.log.Warn().Err(deleteErr).Str("inbox_id", item.ID).Msg("Failed to delete expired inbound event")
 					}
+					e.releaseInboxDelivery(item.ID)
 					continue
 				}
 				e.log.Warn().Err(err).Str("inbox_id", item.ID).Int("attempts", attempts).Msg("Inbound event delivery failed; retrying")
 				e.scheduleInboxRetry(item.ID, attempts, err)
+				e.releaseInboxDelivery(item.ID)
 				continue
 			}
 			if err := e.store.DeleteInbox(ctx, item.ID); err != nil {
 				e.log.Warn().Err(err).Str("inbox_id", item.ID).Msg("Failed to delete delivered inbound event")
 			}
+			e.releaseInboxDelivery(item.ID)
 		}
 	}
 }

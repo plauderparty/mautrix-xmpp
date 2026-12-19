@@ -142,6 +142,7 @@ func (d *fakeDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 type collectingSink struct {
 	mu             sync.Mutex
 	events         []*messaging.Event
+	typingEvents   []*messaging.Event
 	groupPresences []*groups.Presence
 	blockChanges   []BlockChange
 	fail           int
@@ -174,6 +175,13 @@ func (s *collectingSink) groupCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.groupPresences)
+}
+
+func (s *collectingSink) HandleTyping(_ context.Context, event *messaging.Event) error {
+	s.mu.Lock()
+	s.typingEvents = append(s.typingEvents, event)
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *collectingSink) HandleEvent(_ context.Context, event *messaging.Event) error {

@@ -42,3 +42,10 @@ sync_initial_messages: 50
 # Optional XEP-0363 upload component JID. Leave empty to discover it with
 # service discovery on the account's server domain.
 upload_service: ""
+
+# Optional presence advertised by the connected XMPP account. The bridge stays
+# online while connected regardless of individual Matrix client activity.
+# Show may be empty (available), chat, away, xa or dnd; priority is -128..127.
+presence_show: ""
+presence_status: ""
+presence_priority: 0

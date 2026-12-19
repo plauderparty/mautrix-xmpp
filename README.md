@@ -27,10 +27,11 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 - Use the personal Matrix space as the control for direct contacts. Removing a direct chat from the space revokes the XMPP contact and reopens the chat as a message request; accepting it again re-subscribes. If you leave the space, the bridge re-invites you. Explicitly logging out deletes that account's Matrix channels and personal space; the XMPP account and its room memberships are left untouched so it can be connected again.
 - Block and unblock XMPP users from their direct chat, with local filtering and optional XEP-0191 server synchronization. The bridge bot notifies you in its management room whenever a block entry is added or removed.
 - Create MUC rooms explicitly, use occupant-scoped private messages, and sync passive room avatars where the XMPP server advertises support.
-- Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
+- Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, ephemeral typing notifications, and attachments via XEP-0363 uploads or OOB links. Typing never enters the durable send queue and chat states are advertised through disco#info.
 - Backfill history through MAM, automatically discover recently contacted direct chats, and catch up on missed messages after reconnecting when the XMPP server supports it.
 - Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
-- OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup and recovery, one-time failure notices, local chat-enabled notices, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset`).
+- OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup and recovery, one-time failure notices, local chat-enabled notices, per-chat automatic/encrypted/plaintext policy, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset|chat`).
+- Roster presence aggregation with configurable own-account availability and `!xmpp presence` inspection. Matrix ghost presence itself is not expected to display reliably, so the bridge reports availability through the command instead of fabricating Matrix presence events.
 
 MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Without them, the corresponding bridge features are unavailable or degraded.
 

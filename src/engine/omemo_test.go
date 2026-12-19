@@ -1288,3 +1288,32 @@ func TestPreparedStanzaJSONPreservesWireXML(t *testing.T) {
 		t.Fatal("corrupt prepared payload accepted")
 	}
 }
+
+func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
+	ctx := context.Background()
+	store := newTestOMEMOStore()
+	eng := New(Config{Account: account, OMEMOBox: testOMEMOBox(t)}, &fakeDialer{}, store, newSink(), zerolog.Nop())
+	chat := messaging.DirectChat(peer)
+	if err := eng.SetOMEMOChatMode(ctx, chat, omemo.ChatPlaintext); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := eng.resolveOMEMOOutbound(ctx, store, chat)
+	if err != nil || plan != nil {
+		t.Fatalf("plaintext plan = %#v, %v", plan, err)
+	}
+	if changed, err := markOMEMOChatEncrypted(ctx, store, account, chat); err != nil || changed {
+		t.Fatalf("inbound encrypted changed explicit plaintext chat: changed=%v err=%v", changed, err)
+	}
+	if mode, err := eng.OMEMOChatMode(ctx, chat); err != nil || mode != omemo.ChatPlaintext {
+		t.Fatalf("mode after inbound encryption = %q, %v", mode, err)
+	}
+	if err := eng.SetOMEMOChatMode(ctx, chat, omemo.ChatEncrypted); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := markOMEMOChatEncrypted(ctx, store, account, chat); err != nil || changed {
+		t.Fatalf("required chat was marked again: changed=%v err=%v", changed, err)
+	}
+	if err := eng.SetOMEMOChatMode(ctx, messaging.GroupChat(peer), omemo.ChatPlaintext); err == nil {
+		t.Fatal("group chat accepted a direct-chat encryption policy")
+	}
+}

@@ -31,6 +31,12 @@ type Sink interface {
 	HandleEvent(ctx context.Context, event *messaging.Event) error
 }
 
+// TypingSink optionally receives ephemeral XEP-0085 updates. It must not
+// create portals for unknown senders and must not perform blocking I/O.
+type TypingSink interface {
+	HandleTyping(ctx context.Context, event *messaging.Event) error
+}
+
 // GroupSink is optionally implemented by a Sink to receive MUC occupancy
 // changes after the bridge's own join was confirmed.
 type GroupSink interface {

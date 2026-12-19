@@ -44,6 +44,10 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 				continue
 			}
+			if e.handleDiscoInfoIQ(ctx, conn, stanza) {
+				acknowledge(conn, stanza)
+				continue
+			}
 			switch stanza.Attr("type") {
 			case "result", "error":
 				e.handleIQ(stanza)
@@ -66,7 +70,9 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 				continue
 			}
-			e.handleMUCPresence(ctx, stanza)
+			if !e.handleMUCPresence(ctx, stanza) {
+				e.handleRosterPresence(ctx, stanza)
+			}
 			if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok && err == nil {
 				e.handleMUCSubject(ctx, room, subject)
 			}
@@ -167,6 +173,22 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if err != nil {
 		return err
 	}
+	if chat.Kind == messaging.ChatDirect && !event.IsMAM && omemoContentEvent(event) {
+		encryptedMarker := false
+		for _, marker := range event.Unsupported {
+			if strings.HasPrefix(marker, "encrypted:") {
+				encryptedMarker = true
+				break
+			}
+		}
+		if !encryptedMarker {
+			if store, ok := e.omemoInfra(); ok {
+				if mode, modeErr := store.GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID()); modeErr == nil && mode == omemo.ChatEncrypted {
+					event.CleartextInEncrypted = true
+				}
+			}
+		}
+	}
 	omemoRecoveryCandidate := false
 	if _, ok := e.omemoInfra(); ok {
 		for _, unsupported := range event.Unsupported {
@@ -215,6 +237,15 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			}
 		}
 	}
+	if event.Kind == messaging.EventTyping || info.ChatState != "" {
+		if typing := e.inboundTypingEvent(info, event); typing != nil {
+			e.deliverTyping(ctx, typing)
+		}
+		if event.Kind == messaging.EventTyping {
+			acknowledge(conn, stanza)
+			return nil
+		}
+	}
 	if e.captureArchiveEvent(ctx, info, event) {
 		acknowledge(conn, stanza)
 		return nil
@@ -248,11 +279,45 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if !inserted {
 		return nil
 	}
-	if err := e.deliverEvent(ctx, event); err != nil {
-		e.log.Warn().Err(err).Str("inbox_id", id).Msg("Inbound event delivery deferred")
-		e.scheduleInboxRetry(id, 1, err)
+	if e.claimInboxDelivery(id) {
+		if err := e.deliverEvent(ctx, event); err != nil {
+			e.log.Warn().Err(err).Str("inbox_id", id).Msg("Inbound event delivery deferred")
+			e.scheduleInboxRetry(id, 1, err)
+		} else if err := e.store.DeleteInbox(ctx, id); err != nil {
+			e.log.Warn().Err(err).Str("inbox_id", id).Msg("Failed to delete delivered inbound event")
+		}
+		e.releaseInboxDelivery(id)
 	}
 	return nil
+}
+
+func (e *Engine) inboundTypingEvent(info *xmppwire.MessageInfo, event *messaging.Event) *messaging.Event {
+	if event == nil || info == nil || info.ChatState == "" || event.IsMAM {
+		return nil
+	}
+	if event.Chat.Kind == messaging.ChatDirect && event.Sender.EqualBare(e.cfg.Account.Bare()) {
+		return nil
+	}
+	if event.Chat.Kind == messaging.ChatPM && event.DisclosedRealJID != nil &&
+		event.DisclosedRealJID.Bare().EqualBare(e.cfg.Account.Bare()) {
+		return nil
+	}
+	if event.FromSelf {
+		return nil
+	}
+	state := info.ChatState
+	if state != "composing" && state != "paused" && state != "active" && state != "inactive" && state != "gone" {
+		return nil
+	}
+	typing := *event
+	typing.Kind = messaging.EventTyping
+	typing.Typing = state == "composing"
+	typing.Body, typing.Formatting, typing.Attachments = "", nil, nil
+	typing.RawID, typing.OriginID, typing.StanzaIDs, typing.ArchiveID = "", "", nil, ""
+	typing.ReplyTo, typing.Replaces, typing.Retracts, typing.ReactsTo, typing.Reactions = "", "", "", "", nil
+	typing.ReceiptFor, typing.ReceiptRequested, typing.Markable = "", false, false
+	typing.Unsupported = nil
+	return &typing
 }
 
 func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error) {

@@ -250,8 +250,10 @@ func (c *Connector) commandOMEMO(ce *commands.Event) {
 		c.commandOMEMOTrust(ce, sub, args)
 	case "reset":
 		c.commandOMEMOReset(ce, args)
+	case "chat", "mode":
+		c.commandOMEMOChat(ce, args)
 	default:
-		c.omemoReply(ce, "Usage: omemo <status|enable|disable|devices|trust|verify|reject|reset> [args]")
+		c.omemoReply(ce, "Usage: omemo <status|enable|disable|devices|trust|verify|reject|reset|chat> [args]")
 	}
 }
 
@@ -438,6 +440,99 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 		return
 	}
 	c.omemoReply(ce, fmt.Sprintf("OMEMO device %s/%d is now %s for %d account(s).", jid, device, state, applied))
+}
+
+func formatOMEMOChatMode(mode string) string {
+	switch mode {
+	case omemo.ChatEncrypted:
+		return "encrypted (required; fails rather than sending plaintext)"
+	case omemo.ChatPlaintext:
+		return "plaintext (explicit cleartext on XMPP)"
+	default:
+		return "automatic (encrypt when the peer supports OMEMO, then stay encrypted)"
+	}
+}
+
+func parseOMEMOChatMode(raw string) (string, bool) {
+	switch strings.ToLower(raw) {
+	case "auto", "automatic":
+		return omemo.ChatPlain, true
+	case "encrypted", "required", "on":
+		return omemo.ChatEncrypted, true
+	case "plaintext", "plain", "cleartext", "off":
+		return omemo.ChatPlaintext, true
+	default:
+		return "", false
+	}
+}
+
+func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
+	const usage = "Usage: omemo chat <peer bare JID> [auto|encrypted|plaintext] [account bare JID]"
+	if len(args) == 0 || len(args) > 3 {
+		c.omemoReply(ce, usage)
+		return
+	}
+	peer, err := identity.ParseJID(args[0])
+	if err != nil || !peer.IsBare() || peer.Local == "" {
+		c.omemoReply(ce, "Enter a peer bare JID.")
+		return
+	}
+	chat := messaging.DirectChat(peer)
+	modeArg := ""
+	accountArg := ""
+	if len(args) >= 2 {
+		if _, ok := parseOMEMOChatMode(args[1]); ok {
+			modeArg = args[1]
+			if len(args) == 3 {
+				accountArg = args[2]
+			}
+		} else if len(args) == 2 {
+			accountArg = args[1]
+		} else {
+			c.omemoReply(ce, "Mode must be auto, encrypted or plaintext.\n\n"+usage)
+			return
+		}
+	}
+	clients := omemoClients(ce.User)
+	if accountArg != "" {
+		client, findErr := findOMEMOClient(ce.User, accountArg)
+		if findErr != nil {
+			c.omemoReply(ce, findErr.Error())
+			return
+		}
+		clients = []*XMPPClient{client}
+	} else if modeArg != "" && len(clients) > 1 {
+		c.omemoReply(ce, "Multiple XMPP accounts are logged in; specify the bare JID of the account.")
+		return
+	}
+	if len(clients) == 0 {
+		c.omemoReply(ce, "No XMPP accounts are logged in for this user.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(ce.Ctx, 15*time.Second)
+	defer cancel()
+	var lines []string
+	for _, client := range clients {
+		if modeArg != "" {
+			mode, _ := parseOMEMOChatMode(modeArg)
+			if err := client.Engine.SetOMEMOChatMode(ctx, chat, mode); err != nil {
+				lines = append(lines, fmt.Sprintf("**%s**: could not update policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
+				continue
+			}
+		}
+		mode, err := client.Engine.OMEMOChatMode(ctx, chat)
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("**%s**: could not read policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("**%s** → `%s`: %s", client.Account.Bare().String(), peer.String(), formatOMEMOChatMode(mode)))
+	}
+	if modeArg != "" {
+		if mode, _ := parseOMEMOChatMode(modeArg); mode == omemo.ChatPlaintext {
+			lines = append(lines, "Warning: messages sent in a plaintext chat are not encrypted on XMPP and are visible to the XMPP server.")
+		}
+	}
+	c.omemoReply(ce, strings.Join(lines, "\n\n"))
 }
 
 func (c *Connector) commandOMEMOReset(ce *commands.Event, args []string) {

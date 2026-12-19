@@ -40,12 +40,20 @@ const (
 
 // Credentials configures one XMPP account. Password is held in memory only for
 // the lifetime of the dialer and is never included in errors.
+type PresenceOptions struct {
+	Show     string
+	Status   string
+	Priority int
+}
+
 type Credentials struct {
 	Account  identity.JID
 	Password string
 	// TLSConfig may override ServerName and root CAs. MinVersion is raised to
 	// TLS 1.2 if unset. InsecureSkipVerify is rejected by Dial.
 	TLSConfig *tls.Config
+	// Presence configures the account's initial available presence.
+	Presence PresenceOptions
 }
 
 // Dialer implements the engine transport contract.
@@ -244,7 +252,10 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 			c.closeTransport()
 			return nil, err
 		}
-		if err := c.Send(ctx, xmppwire.BuildPresence("")); err != nil {
+		presenceOpts := xmppwire.PresenceOptions{
+			Show: d.Creds.Presence.Show, Status: d.Creds.Presence.Status, Priority: d.Creds.Presence.Priority,
+		}
+		if err := c.Send(ctx, xmppwire.BuildPresenceOptions(presenceOpts)); err != nil {
 			c.closeTransport()
 			return nil, fmt.Errorf("send initial presence: %w", err)
 		}

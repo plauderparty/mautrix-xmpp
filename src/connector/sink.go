@@ -231,8 +231,11 @@ func messageContent(ev *messaging.Event) *event.MessageEventContent {
 	if strings.TrimSpace(body) == "" && len(ev.Unsupported) > 0 {
 		body = "[Unsupported XMPP content: " + strings.Join(ev.Unsupported, ", ") + "]"
 	}
+	if ev.CleartextInEncrypted {
+		body = "[Unencrypted XMPP message in an OMEMO-required chat]\n\n" + body
+	}
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
-	if ev.Formatting != nil {
+	if ev.Formatting != nil && !ev.CleartextInEncrypted {
 		if rendered := formatting.RenderHTML(ev.Formatting); rendered != "" {
 			content.Format = event.FormatHTML
 			content.FormattedBody = rendered

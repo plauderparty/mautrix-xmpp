@@ -93,7 +93,12 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 		}
 	}
 	dialer := &xmppclient.Dialer{
-		Creds: xmppclient.Credentials{Account: account, Password: string(plain)},
+		Creds: xmppclient.Credentials{
+			Account: account, Password: string(plain),
+			Presence: xmppclient.PresenceOptions{
+				Show: c.Config.PresenceShow, Status: c.Config.PresenceStatus, Priority: c.Config.PresencePriority,
+			},
+		},
 		Log:   login.Log,
 		Store: &encryptedSessionStore{main: c},
 	}

@@ -149,6 +149,18 @@ func TestSQLOMEMOScopedCleanupAndChatModes(t *testing.T) {
 	if mode, _ := s.GetOMEMOChatMode(ctx, acct, "dm:peer@example.org"); mode != omemo.ChatEncrypted {
 		t.Fatalf("chat mode = %q", mode)
 	}
+	if err := s.SetOMEMOChatMode(ctx, acct, "dm:peer@example.org", omemo.ChatPlaintext); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := s.GetOMEMOChatMode(ctx, acct, "dm:peer@example.org"); mode != omemo.ChatPlaintext {
+		t.Fatalf("plaintext chat mode = %q", mode)
+	}
+	if err := s.SetOMEMOChatMode(ctx, acct, "dm:peer@example.org", omemo.ChatEncrypted); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOMEMOChatMode(ctx, acct, "dm:peer@example.org", "invalid"); err == nil {
+		t.Fatal("invalid chat mode was accepted")
+	}
 	now := time.Now()
 	job := testJob("job-portal", acct, now)
 	job.Portal = "dm:peer@example.org"

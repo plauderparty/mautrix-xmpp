@@ -102,6 +102,11 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 		}
 		return nil, nil
 	}
+	if chatMode == omemo.ChatPlaintext {
+		// The owner explicitly chose cleartext for this chat, including when
+		// OMEMO setup is pending or the peer advertises devices.
+		return nil, nil
+	}
 	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 	if err != nil {
 		return nil, err

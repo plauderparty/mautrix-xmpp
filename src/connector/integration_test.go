@@ -834,9 +834,12 @@ func TestBridgeMatrixControlsQueueTypedOutboundEvents(t *testing.T) {
 	if err := client.HandleMatrixTyping(tb.ctx, &bridgev2.MatrixTyping{Portal: portal, IsTyping: true}); err != nil {
 		t.Fatalf("HandleMatrixTyping: %v", err)
 	}
-	ev = nextQueued()
-	if ev.Kind != messaging.EventTyping || !ev.Typing {
-		t.Fatalf("queued typing = %#v", ev)
+	jobs, err := tb.connector.Store.ClaimDue(tb.ctx, client.Account, time.Now().Add(time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("typing entered the durable outbox: %d job(s)", len(jobs))
 	}
 
 	room := identity.MustParseJID("room@conference.example.org")

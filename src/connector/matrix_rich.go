@@ -225,11 +225,12 @@ func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 	if err != nil {
 		return err
 	}
-	ev := &messaging.Event{
-		Kind: messaging.EventTyping, Typing: msg.IsTyping,
-		OriginID: c.controlOriginID(chat, "typing", fmt.Sprintf("%t-%d", msg.IsTyping, time.Now().UnixNano())),
+	if c.Engine == nil {
+		return nil
 	}
-	return c.enqueueControl(ctx, chat, ev)
+	// Chat states are advisory and must never enter the durable outbox: an old
+	// composing stanza replayed after reconnect would be actively misleading.
+	return c.Engine.SendTyping(ctx, chat, msg.IsTyping)
 }
 
 // handleMatrixMedia downloads Matrix media and rehosts it via XEP-0363.
@@ -351,4 +352,22 @@ func (c *XMPPClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.Mat
 		return false, bridgev2.WrapErrorInStatus(err).WithMessage("Could not change the XMPP room name")
 	}
 	return true, nil
+}
+
+// HandleTyping forwards an ephemeral XMPP chat state only to an existing
+// portal. An unknown sender cannot create a Matrix room or message request by
+// typing, and dropped ephemeral updates are never retried.
+func (c *XMPPClient) HandleTyping(ctx context.Context, ev *messaging.Event) error {
+	if ev == nil || ev.Kind != messaging.EventTyping || !c.loggedIn.Load() {
+		return nil
+	}
+	key := portalKey(c.UserLogin.ID, ev.Chat)
+	portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+	if err != nil {
+		return fmt.Errorf("find typing portal: %w", err)
+	}
+	if portal == nil || portal.MXID == "" {
+		return nil
+	}
+	return c.HandleEvent(ctx, ev)
 }

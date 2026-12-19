@@ -3,6 +3,7 @@ package connector
 import (
 	_ "embed"
 	"fmt"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -29,6 +30,12 @@ type Config struct {
 	// conversation. Non-positive values use DefaultSyncInitialMessages.
 	SyncInitialMessages int    `yaml:"sync_initial_messages"`
 	UploadService       string `yaml:"upload_service"`
+	// PresenceShow, PresenceStatus and PresencePriority configure the bridge
+	// account's own available XMPP presence. They do not mirror Matrix device
+	// activity and do not change the account's resource connection.
+	PresenceShow     string `yaml:"presence_show"`
+	PresenceStatus   string `yaml:"presence_status"`
+	PresencePriority int    `yaml:"presence_priority"`
 }
 
 const (
@@ -54,6 +61,17 @@ func (c *Config) Validate() error {
 	}
 	if c.PendingTimeout < 0 || c.BackfillCount < 0 || c.SyncRecentUsers < 0 || c.SyncInitialMessages < 0 {
 		return fmt.Errorf("connector timing and backfill values cannot be negative")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.PresenceShow)) {
+	case "", "online", "available", "chat", "away", "xa", "dnd":
+	default:
+		return fmt.Errorf("connector.presence_show must be empty, chat, away, xa or dnd")
+	}
+	if len(c.PresenceStatus) > 512 {
+		return fmt.Errorf("connector.presence_status exceeds 512 bytes")
+	}
+	if c.PresencePriority < -128 || c.PresencePriority > 127 {
+		return fmt.Errorf("connector.presence_priority must be between -128 and 127")
 	}
 	return nil
 }

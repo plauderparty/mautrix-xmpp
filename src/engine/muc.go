@@ -165,14 +165,14 @@ func (e *Engine) emitLeftOccupants(ctx context.Context, room identity.JID, occup
 	}
 }
 
-func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element) {
+func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element) bool {
 	decoded, isMUC, err := xmppwire.DecodeMUCPresence(stanza, e.cfg.AllowRealJID)
 	if !isMUC {
-		return
+		return false
 	}
 	if err != nil {
 		e.log.Debug().Err(err).Msg("Ignoring invalid MUC presence")
-		return
+		return true
 	}
 	if hasMUCStatusCode(decoded.Codes, 104) {
 		go e.discoverRoomCapabilities(ctx, decoded.Room)
@@ -182,7 +182,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 	state := e.rooms[key]
 	if state == nil {
 		e.mu.Unlock()
-		return
+		return true
 	}
 	if decoded.Type == "error" {
 		waiter := e.joins[key]
@@ -197,7 +197,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		if waiter != nil {
 			waiter <- errors.New(decoded.Reason)
 		}
-		return
+		return true
 	}
 	account := e.cfg.Account.Bare()
 	if decoded.Self {
@@ -208,7 +208,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 				state.nick = decoded.Occupant.Nick
 				state.selfNick = decoded.Occupant.Nick
 				e.mu.Unlock()
-				return
+				return true
 			}
 			state.joined = false
 			state.selfID, state.selfNick = "", ""
@@ -225,7 +225,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			if waiter != nil {
 				waiter <- errors.New("room membership ended")
 			}
-			return
+			return true
 		}
 		self := decoded.Occupant
 		self.RealJID = &account
@@ -252,11 +252,11 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		}
 		go e.discoverRoomCapabilities(ctx, state.room)
 		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
-		return
+		return true
 	}
 	if !state.joined {
 		e.mu.Unlock()
-		return
+		return true
 	}
 	leave := decoded.Type == "unavailable"
 	action := groups.PresenceJoin
@@ -277,6 +277,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			e.log.Warn().Err(err).Msg("Failed to forward MUC occupant update")
 		}
 	}
+	return true
 }
 
 func (e *Engine) roomWasCreated(room identity.JID) bool {

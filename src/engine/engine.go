@@ -14,6 +14,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 )
@@ -34,6 +35,17 @@ type Engine struct {
 	wake        chan struct{}
 	contactWake chan struct{}
 	blockWake   chan struct{}
+	typingWake  chan struct{}
+
+	// Presence is bounded roster availability learned on the current session.
+	presenceMu sync.Mutex
+	presence   *presence.Tracker
+
+	// Typing notifications are ephemeral: latest state per portal is coalesced
+	// in memory and dropped on disconnect, never persisted in the outbox.
+	typingMu      sync.Mutex
+	typingConn    Connection
+	typingPending map[string]typingUpdate
 
 	mu       sync.Mutex
 	conn     Connection
@@ -53,7 +65,12 @@ type Engine struct {
 	syncMu    sync.Mutex
 	syncing   map[string]struct{}
 	deliverMu sync.Mutex
-	started   bool
+	// inboxClaimMu ensures a persisted live event and the inbox recovery
+	// worker cannot deliver the same row concurrently. Exactly one caller owns
+	// the row until delivery succeeds or a retry is scheduled.
+	inboxClaimMu sync.Mutex
+	inboxClaims  map[string]struct{}
+	started      bool
 
 	// MAM queries are serialized so a <fin> without queryid can be attributed
 	// to the sole active archive query. Some servers omit queryid on fin.
@@ -122,16 +139,20 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	}
 	return &Engine{
 		cfg: cfg, dialer: dialer, store: store, sink: sink, log: log,
-		caps:        capabilities.NewTable(cfg.Now),
-		wake:        make(chan struct{}, 1),
-		contactWake: make(chan struct{}, 1),
-		blockWake:   make(chan struct{}, 1),
-		rooms:       make(map[string]*mucRoom),
-		joins:       make(map[string]chan error),
-		queries:     make(map[string]*mamQuery),
-		requests:    make(map[string]chan iqResponse),
-		syncing:     make(map[string]struct{}),
-		blocks:      make(map[string]blocking.Entry),
+		caps:          capabilities.NewTable(cfg.Now),
+		wake:          make(chan struct{}, 1),
+		contactWake:   make(chan struct{}, 1),
+		blockWake:     make(chan struct{}, 1),
+		typingWake:    make(chan struct{}, 1),
+		presence:      presence.New(),
+		typingPending: make(map[string]typingUpdate),
+		rooms:         make(map[string]*mucRoom),
+		joins:         make(map[string]chan error),
+		queries:       make(map[string]*mamQuery),
+		requests:      make(map[string]chan iqResponse),
+		syncing:       make(map[string]struct{}),
+		inboxClaims:   make(map[string]struct{}),
+		blocks:        make(map[string]blocking.Entry),
 	}
 }
 
@@ -202,6 +223,10 @@ func (e *Engine) Run(ctx context.Context) {
 			break
 		}
 		connectedAt := e.cfg.Now()
+		resumable, _ := conn.(xmppconn.ResumableConnection)
+		if resumable == nil || !resumable.Resumed() {
+			e.resetPresence()
+		}
 		e.mu.Lock()
 		e.conn = conn
 		e.mu.Unlock()
@@ -229,14 +254,19 @@ func (e *Engine) Run(ctx context.Context) {
 		// cannot overtake the presence that joins their room. A resumed stream
 		// already has the server-side presence and room state, so replaying joins
 		// would create a second presence transition.
-		resumed, _ := conn.(xmppconn.ResumableConnection)
-		if resumed == nil || !resumed.Resumed() {
+		if resumable == nil || !resumable.Resumed() {
 			e.rejoinRooms(runCtx, conn)
 		}
 		blockSyncDone := make(chan struct{})
 		go func() {
 			defer close(blockSyncDone)
 			e.blockSyncLoop(runCtx)
+		}()
+		e.startTypingSession(conn)
+		typingDone := make(chan struct{})
+		go func() {
+			defer close(typingDone)
+			e.typingLoop(runCtx, conn)
 		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		if !e.accountArchiveCatchUpReady(runCtx) {
@@ -253,8 +283,10 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		firstErr := <-results
 		cancel()
+		e.endTypingSession(conn)
 		_ = conn.Close()
 		<-results
+		<-typingDone
 		<-historyDone
 		<-blockSyncDone
 		e.failQueries(errors.New("XMPP connection closed"))

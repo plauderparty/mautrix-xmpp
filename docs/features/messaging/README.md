@@ -18,10 +18,10 @@ One XMPP message can arrive directly, as a carbon and from MAM. All copies carry
 | XEP-0444 reactions | reaction sync | a sender's full set replaces their previous set |
 | XEP-0184 received | delivery/read state | only for direct messages requesting a receipt |
 | XEP-0333 displayed | read receipt | sent only when the target message is known |
-| XEP-0085 chat states | typing | composing/advertising active only |
+| XEP-0085 chat states | typing | `composing` starts; `paused`/`active`/`inactive`/`gone` stop; accepted with or without a body; ephemeral, never durable |
 | XEP-0461 reply | Matrix reply | target resolved through the reference table |
 
-Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
+Incoming unencrypted content in an OMEMO-required direct chat gets an explicit warning prefix. Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
 
 ## Tests
 

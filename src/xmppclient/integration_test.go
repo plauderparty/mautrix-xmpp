@@ -216,8 +216,8 @@ func TestLiveSessionResumesStreamWithoutReauthenticating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initial Dial failed: %v", err)
 	}
-	if store.session == nil || store.session.StreamID == "" {
-		t.Fatalf("stream session was not persisted: %#v", store.session)
+	if saved := store.current(); saved == nil || saved.StreamID == "" {
+		t.Fatalf("stream session was not persisted: %#v", saved)
 	}
 	firstPresence := len(srv.receivedLocal("presence"))
 	srv.dropConnection()
@@ -279,8 +279,8 @@ func TestLiveSessionFallsBackWhenResumptionIsRefused(t *testing.T) {
 	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
 		t.Fatalf("fresh fallback authentication = %v", methods)
 	}
-	if store.session == nil || store.session.StreamID == "expired-stream" {
-		t.Fatalf("fresh resumable session was not stored: %#v", store.session)
+	if saved := store.current(); saved == nil || saved.StreamID == "expired-stream" {
+		t.Fatalf("fresh resumable session was not stored: %#v", saved)
 	}
 }
 
@@ -312,8 +312,8 @@ func TestLiveSessionFallsBackWhenResumptionIsNotAdvertised(t *testing.T) {
 	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
 		t.Fatalf("fresh fallback authentication = %v", methods)
 	}
-	if store.session == nil || store.session.StreamID == "stale-stream" {
-		t.Fatalf("fresh resumable session was not stored: %#v", store.session)
+	if saved := store.current(); saved == nil || saved.StreamID == "stale-stream" {
+		t.Fatalf("fresh resumable session was not stored: %#v", saved)
 	}
 }
 
@@ -346,8 +346,8 @@ func TestLiveSessionFallsBackAfterDirectTLSResumptionUnavailable(t *testing.T) {
 	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
 		t.Fatalf("fresh direct-TLS fallback authentication = %v", methods)
 	}
-	if store.session == nil || store.session.StreamID == "stale-direct-stream" {
-		t.Fatalf("fresh direct-TLS resumable session was not stored: %#v", store.session)
+	if saved := store.current(); saved == nil || saved.StreamID == "stale-direct-stream" {
+		t.Fatalf("fresh direct-TLS resumable session was not stored: %#v", saved)
 	}
 }
 
@@ -596,5 +596,103 @@ func TestLiveSessionSkipsExpiredStoredResumption(t *testing.T) {
 	}
 	if methods := srv.authenticationMethods(); len(methods) != 1 {
 		t.Fatalf("authentication methods = %v, want fresh login", methods)
+	}
+}
+
+func TestResumedStreamProcessesImmediateStanzaWithCarriedCounter(t *testing.T) {
+	cfg := defaultPeerConfig()
+	retransmitted := `<message xmlns='jabber:client' type='chat' id='retransmitted-1' from='peer@example.org/phone' to='me@example.com/phone'><body>missed</body></message>`
+	cfg.resumeRaw = retransmitted
+	srv := newScriptedXMPPServer(t, cfg)
+	account := identity.MustParseJID("me@example.com")
+	store := &memoryResumeStore{session: &xmppconn.ResumableSession{
+		StreamID: "stream-old", Account: account.String(), Inbound: 5, ExpiresAt: time.Now().Add(time.Minute),
+	}}
+	srv.mu.Lock()
+	srv.savedStreamID = "stream-old"
+	srv.mu.Unlock()
+	dialer := srv.dialer("secret")
+	dialer.Store = store
+	dialer.PingInterval = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := dialer.Dial(ctx, account)
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer conn.Close()
+	stanza, err := conn.Next(ctx)
+	if err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	if stanza.Attr("id") != "retransmitted-1" {
+		t.Fatalf("stanza id = %q", stanza.Attr("id"))
+	}
+	ack, ok := conn.(xmppconn.AckConnection)
+	if !ok {
+		t.Fatal("connection does not support Acknowledge")
+	}
+	if err := ack.Acknowledge(stanza); err != nil {
+		t.Fatalf("Acknowledge failed: %v", err)
+	}
+	if !srv.waitFor(2*time.Second, func() bool {
+		acks := srv.incomingAcks()
+		return len(acks) > 0 && acks[len(acks)-1] == 6
+	}) {
+		t.Fatalf("incoming acknowledgements = %v, want final h=6", srv.incomingAcks())
+	}
+}
+
+func TestResumedStreamRetransmitsUnacknowledgedOutboundStanzas(t *testing.T) {
+	srv := newScriptedXMPPServer(t, defaultPeerConfig())
+	account := identity.MustParseJID("me@example.com")
+	first := xmppwire.New(xmppwire.NSClient, "message").SetAttr("to", "peer@example.org").SetAttr("type", "chat").SetAttr("id", "first")
+	first.Add(xmppwire.WithText(xmppwire.NSClient, "body", "one"))
+	second := xmppwire.New(xmppwire.NSClient, "message").SetAttr("to", "peer@example.org").SetAttr("type", "chat").SetAttr("id", "second")
+	second.Add(xmppwire.WithText(xmppwire.NSClient, "body", "two"))
+	store := &memoryResumeStore{session: &xmppconn.ResumableSession{
+		StreamID: "stream-old", Account: account.String(), Sent: 2,
+		Unacked:   []xmppconn.ResumableStanza{{Seq: 1, Stanza: first}, {Seq: 2, Stanza: second}},
+		ExpiresAt: time.Now().Add(time.Minute),
+	}}
+	srv.mu.Lock()
+	srv.savedStreamID = "stream-old"
+	srv.mu.Unlock()
+	dialer := srv.dialer("secret")
+	dialer.Store = store
+	dialer.PingInterval = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := dialer.Dial(ctx, account)
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer conn.Close()
+	if !srv.waitFor(2*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.clientStanzas >= 2
+	}) {
+		t.Fatal("unacknowledged stanzas were not retransmitted")
+	}
+	ids := map[string]bool{}
+	for _, msg := range srv.receivedLocal("message") {
+		ids[msg.attr("id")] = true
+	}
+	if !ids["first"] || !ids["second"] {
+		t.Fatalf("retransmitted message ids = %v", ids)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		saved := store.current()
+		if saved == nil || len(saved.Unacked) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("acknowledged stanzas remained in the resumption queue: %#v acks=%v", saved, srv.incomingAcks())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

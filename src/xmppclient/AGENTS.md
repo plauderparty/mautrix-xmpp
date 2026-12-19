@@ -12,3 +12,4 @@ Invariants:
 - A handler callback must return quickly. Hand events to the engine through the channel and let backpressure block the stream.
 - Capability booleans must reflect what this implementation can speak, and must be narrowed per room. OMEMO is implemented by the engine/connector with per-account server evidence, not advertised unconditionally by the transport; never claim MIX, HTTP upload or calls without negotiation.
 - Changes require at least credential validation tests and an integration run against Prosody or ejabberd.
+- Stream management counters and the unacknowledged outbound queue must be configured before `Serve` consumes resumed stanzas. Persist an outbound stanza before writing it; after resumption retransmit exactly the unacknowledged stanzas reported by the server, preserving sequence numbers and bytes.

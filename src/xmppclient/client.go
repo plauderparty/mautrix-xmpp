@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"golang.org/x/net/idna"
 	"mellium.im/sasl"
 	"mellium.im/xmlstream"
 	"mellium.im/xmpp"
@@ -33,6 +35,8 @@ const (
 	defaultAckTimeout   = 30 * time.Second
 	featureTimeout      = 5 * time.Second
 	maxQueuedEventBytes = 8 << 20
+	maxUnackedStanzas   = 256
+	maxUnackedBytes     = 8 << 20
 )
 
 // Credentials configures one XMPP account. Password is held in memory only for
@@ -105,8 +109,12 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	if tlsConfig.InsecureSkipVerify {
 		return nil, errors.New("TLS certificate verification cannot be disabled")
 	}
+	asciiDomain, err := idna.Lookup.ToASCII(d.Creds.Account.Domain)
+	if err != nil {
+		return nil, fmt.Errorf("encode XMPP domain for DNS: %w", err)
+	}
 	if tlsConfig.ServerName == "" {
-		tlsConfig.ServerName = d.Creds.Account.Domain
+		tlsConfig.ServerName = asciiDomain
 	}
 	if tlsConfig.MinVersion == 0 {
 		tlsConfig.MinVersion = tls.VersionTLS12
@@ -115,6 +123,10 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	if err != nil {
 		return nil, fmt.Errorf("build XMPP JID: %w", err)
 	}
+	// DNS SRV and TLS use the IDNA A-label, while the identity layer keeps the
+	// RFC 7622 U-label canonical form. NewUnsafe is deliberate here: jid.New
+	// would immediately convert the A-label back to Unicode.
+	networkJID := jid.NewUnsafe(accountJID.Localpart(), asciiDomain, "").JID
 
 	// StartTLS is negotiated before SASL. Mellium marks the SASL feature as
 	// necessary only after a secure stream, so PLAIN is never reachable in
@@ -128,7 +140,7 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		} else if saved != nil && !saved.ExpiresAt.IsZero() && !time.Now().Before(saved.ExpiresAt) {
 			saved = nil
 			_ = d.Store.DeleteResumableSession(ctx, d.Creds.Account.Bare())
-		} else if saved != nil && (saved.Account != d.Creds.Account.Bare().String() || saved.StreamID == "") {
+		} else if saved != nil && !validResumableSession(saved, d.Creds.Account.Bare().String()) {
 			saved = nil
 			_ = d.Store.DeleteResumableSession(ctx, d.Creds.Account.Bare())
 		}
@@ -159,7 +171,7 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	if dialSession == nil {
 		dialSession = xmpp.DialSession
 	}
-	session, err := dialSession(ctx, accountJID.Domain(), accountJID, 0, negotiate)
+	session, err := dialSession(ctx, networkJID.Domain(), networkJID, 0, negotiate)
 	if err != nil {
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
@@ -204,20 +216,31 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		smEnabledCh:  make(chan error, 1),
 		control:      make(map[string]chan *xmppwire.Element),
 		smWaiters:    make(map[uint64]chan struct{}),
+		smUnacked:    make(map[uint64]*xmppwire.Element),
 		inboundSeqs:  make(map[*xmppwire.Element]uint64),
 		inboundDone:  make(map[uint64]bool),
 		pings:        make(map[string]chan struct{}),
 	}
-	// Serve owns reading the stream. Start it before enabling optional
-	// features so their responses are handled by the same state machine.
-	go c.serve()
 	if resumed {
+		// Resumed counters must be installed before Serve can consume any
+		// retransmitted stanzas from the server.
 		c.configureResumedSession(saved, outcome)
-		if err := c.saveResumeState(saved.Inbound); err != nil {
+		if err := c.persistResumeState(nil); err != nil {
 			c.log.Warn().Err(err).Msg("Failed to persist resumed XMPP stream state")
 		}
-		c.log.Info().Bool("stream_resumption", true).Msg("Resumed XMPP stream")
+		go c.serve()
+		if err := c.retransmitUnacked(ctx); err != nil {
+			c.closeTransport()
+			return nil, fmt.Errorf("retransmit unacknowledged stanzas: %w", err)
+		}
+		c.smMu.Lock()
+		pending := len(c.smUnacked)
+		c.smMu.Unlock()
+		c.log.Info().Bool("stream_resumption", true).Int("pending_unacked", pending).Msg("Resumed XMPP stream")
 	} else {
+		// Serve owns reading the stream during feature negotiation so the
+		// server's <enabled/> response reaches the stream-management handler.
+		go c.serve()
 		if err := c.enableStreamManagement(ctx); err != nil {
 			c.closeTransport()
 			return nil, err
@@ -238,6 +261,27 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	return c, nil
 }
 
+func validResumableSession(saved *xmppconn.ResumableSession, account string) bool {
+	if saved == nil || saved.StreamID == "" || saved.Account != account {
+		return false
+	}
+	if uint64(len(saved.Unacked)) > saved.Sent || len(saved.Unacked) > maxUnackedStanzas {
+		return false
+	}
+	first := saved.Sent - uint64(len(saved.Unacked)) + 1
+	totalBytes := 0
+	for i, item := range saved.Unacked {
+		if item.Stanza == nil || item.Seq != first+uint64(i) {
+			return false
+		}
+		totalBytes += item.Stanza.EstimatedSize()
+		if totalBytes > maxUnackedBytes {
+			return false
+		}
+	}
+	return true
+}
+
 func isPermanentAuthError(err error) bool {
 	if errors.Is(err, sasl.ErrAuthn) {
 		return true
@@ -252,14 +296,15 @@ func isPermanentAuthError(err error) bool {
 }
 
 type connection struct {
-	session     *xmpp.Session
-	log         zerolog.Logger
-	resumeStore xmppconn.ResumptionStore
-	account     identity.JID
-	resumeMu    sync.Mutex
-	resume      *xmppconn.ResumableSession
-	resumed     bool
-	ackMu       sync.Mutex
+	session      *xmpp.Session
+	log          zerolog.Logger
+	resumeStore  xmppconn.ResumptionStore
+	account      identity.JID
+	resumeMu     sync.Mutex
+	resumeSaveMu sync.Mutex
+	resume       *xmppconn.ResumableSession
+	resumed      bool
+	ackMu        sync.Mutex
 
 	eventMu         sync.Mutex
 	eventQueue      []queuedEvent
@@ -286,6 +331,7 @@ type connection struct {
 	smSent       uint64
 	smAcked      uint64
 	smWaiters    map[uint64]chan struct{}
+	smUnacked    map[uint64]*xmppwire.Element
 	smEnabledCh  chan error
 	smEnabledOne sync.Once
 	smResumeID   string
@@ -314,16 +360,34 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 		return errors.New("XMPP connection is closed")
 	}
 	c.writeMu.Lock()
-	c.smMu.Lock()
-	enabled := c.smEnabled
-	var seq uint64
-	if enabled {
-		seq = c.smSent + 1
-		c.smSent = seq
-		wait := make(chan struct{})
-		c.smWaiters[seq] = wait
+	if c.closed.Load() {
+		c.writeMu.Unlock()
+		return errors.New("XMPP connection is closed")
 	}
+	c.resumeSaveMu.Lock()
+	c.smMu.Lock()
+	seq, wait, enabled, err := c.registerUnackedLocked(stanza, true)
 	c.smMu.Unlock()
+	if err != nil {
+		c.resumeSaveMu.Unlock()
+		c.writeMu.Unlock()
+		return err
+	}
+	if enabled {
+		// Persist the stanza before writing so a reconnect can retransmit it
+		// without re-encrypting or changing its origin ID. resumeSaveMu is
+		// held across sequence assignment and persistence so no concurrent
+		// snapshot can observe an unpersisted sequence.
+		if err := c.persistResumeStateLocked(nil); err != nil {
+			c.smMu.Lock()
+			c.rollbackUnackedLocked(seq)
+			c.smMu.Unlock()
+			c.resumeSaveMu.Unlock()
+			c.writeMu.Unlock()
+			return fmt.Errorf("persist outbound XMPP stanza: %w", err)
+		}
+	}
+	c.resumeSaveMu.Unlock()
 	// Keep the transport failure distinguishable from a pre-write error.
 	// Once a stream write is attempted, a returned error may hide a partial
 	// write that the server accepted, so the engine must not retry it as if
@@ -331,10 +395,14 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	if err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza)); err != nil {
 		if enabled {
 			c.smMu.Lock()
-			delete(c.smWaiters, seq)
+			if c.smWaiters != nil {
+				delete(c.smWaiters, seq)
+			}
 			c.smMu.Unlock()
 		}
 		c.writeMu.Unlock()
+		c.fail(fmt.Errorf("XMPP write failed: %w", err))
+		c.closeTransport()
 		return fmt.Errorf("%w: send XMPP stanza: %w", xmppconn.ErrAmbiguousSend, err)
 	}
 	if enabled {
@@ -353,7 +421,6 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 		defer cancel()
 	}
 	c.smMu.Lock()
-	wait := c.smWaiters[seq]
 	alreadyAcked := c.smAcked >= seq
 	c.smMu.Unlock()
 	if alreadyAcked {
@@ -465,7 +532,7 @@ func (c *connection) Acknowledge(stanza *xmppwire.Element) error {
 		newH++
 	}
 	c.inboundMu.Unlock()
-	if newH > c.inboundAcked && c.resume != nil {
+	if newH > c.inboundAcked {
 		// Persist the handled count before telling the server. If this fails
 		// the stanza remains marked done locally, so a later ack retries the
 		// save and the server may replay without losing the message.
@@ -500,10 +567,19 @@ func (c *connection) configureResumedSession(saved *xmppconn.ResumableSession, o
 	c.resumeMu.Lock()
 	c.resume = &rec
 	c.resumeMu.Unlock()
+
 	c.smMu.Lock()
 	c.smEnabled = true
-	c.smSent = outcome.serverH
+	c.smSent = saved.Sent
 	c.smAcked = outcome.serverH
+	c.smWaiters = make(map[uint64]chan struct{})
+	c.smUnacked = make(map[uint64]*xmppwire.Element)
+	for _, item := range saved.Unacked {
+		if item.Stanza == nil || item.Seq <= outcome.serverH || item.Seq > saved.Sent {
+			continue
+		}
+		c.smUnacked[item.Seq] = item.Stanza
+	}
 	c.smMu.Unlock()
 	c.inboundMu.Lock()
 	c.inboundAcked = saved.Inbound
@@ -511,7 +587,18 @@ func (c *connection) configureResumedSession(saved *xmppconn.ResumableSession, o
 	c.inboundMu.Unlock()
 }
 
-func (c *connection) saveResumeState(inbound uint64) error {
+// persistResumeState writes a consistent snapshot of the stream's handled
+// count and unacknowledged outbound queue. inboundOverride is used when an
+// acknowledgement is about to be committed to memory and must be durable
+// before the server is told.
+func (c *connection) persistResumeState(inboundOverride *uint64) error {
+	c.resumeSaveMu.Lock()
+	defer c.resumeSaveMu.Unlock()
+	return c.persistResumeStateLocked(inboundOverride)
+}
+
+// persistResumeStateLocked requires resumeSaveMu to be held.
+func (c *connection) persistResumeStateLocked(inboundOverride *uint64) error {
 	if c.resumeStore == nil {
 		return nil
 	}
@@ -521,12 +608,78 @@ func (c *connection) saveResumeState(inbound uint64) error {
 		return nil
 	}
 	rec := *c.resume
-	rec.Inbound = inbound
-	c.resume = &rec
+	originalID := rec.StreamID
 	c.resumeMu.Unlock()
+
+	c.inboundMu.Lock()
+	inbound := c.inboundAcked
+	if inboundOverride != nil && *inboundOverride > inbound {
+		inbound = *inboundOverride
+	}
+	c.inboundMu.Unlock()
+	if inbound > rec.Inbound {
+		rec.Inbound = inbound
+	}
+
+	c.smMu.Lock()
+	rec.Sent = c.smSent
+	rec.Unacked = nil
+	for seq, stanza := range c.smUnacked {
+		if seq <= c.smAcked || stanza == nil {
+			continue
+		}
+		rec.Unacked = append(rec.Unacked, xmppconn.ResumableStanza{Seq: seq, Stanza: stanza})
+	}
+	sort.Slice(rec.Unacked, func(i, j int) bool { return rec.Unacked[i].Seq < rec.Unacked[j].Seq })
+	c.smMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return c.resumeStore.SaveResumableSession(ctx, c.account, rec)
+	if err := c.resumeStore.SaveResumableSession(ctx, c.account, rec); err != nil {
+		return err
+	}
+	c.resumeMu.Lock()
+	if c.resume != nil && c.resume.StreamID == originalID {
+		c.resume = &rec
+	}
+	c.resumeMu.Unlock()
+	return nil
+}
+
+func (c *connection) saveResumeState(inbound uint64) error {
+	return c.persistResumeState(&inbound)
+}
+
+func (c *connection) retransmitUnacked(ctx context.Context) error {
+	c.smMu.Lock()
+	stanzas := make([]xmppconn.ResumableStanza, 0, len(c.smUnacked))
+	for seq, stanza := range c.smUnacked {
+		if seq > c.smAcked && stanza != nil {
+			stanzas = append(stanzas, xmppconn.ResumableStanza{Seq: seq, Stanza: stanza})
+		}
+	}
+	c.smMu.Unlock()
+	if len(stanzas) == 0 {
+		return nil
+	}
+	sort.Slice(stanzas, func(i, j int) bool { return stanzas[i].Seq < stanzas[j].Seq })
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	for _, item := range stanzas {
+		c.smMu.Lock()
+		alreadyAcked := item.Seq <= c.smAcked
+		c.smMu.Unlock()
+		if alreadyAcked {
+			continue
+		}
+		if err := c.session.Send(ctx, xmppwire.NewTokenReader(item.Stanza)); err != nil {
+			return err
+		}
+	}
+	if err := c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r"))); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *connection) sendAcknowledgement(h uint64) error {
@@ -804,12 +957,6 @@ func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, s
 		c.smMu.Unlock()
 		c.smEnabledOne.Do(func() { c.smEnabledCh <- nil })
 		return c.skipElement(reader, start)
-	case "resumed":
-		c.smMu.Lock()
-		c.smEnabled = true
-		c.smMu.Unlock()
-		c.smEnabledOne.Do(func() { c.smEnabledCh <- nil })
-		return c.skipElement(reader, start)
 	case "failed":
 		c.smMu.Lock()
 		c.smEnabled = false
@@ -887,19 +1034,40 @@ func (c *connection) takeControl(id string) chan *xmppwire.Element {
 // applyOutboundAck records a server acknowledgement. Sequence numbers are
 // cumulative: acknowledging 5 also accepts every lower stanza, and a delayed
 // lower acknowledgement must never move the high-water mark backwards.
+func (c *connection) smUnackedSizeLocked() int {
+	total := 0
+	for _, stanza := range c.smUnacked {
+		total += stanza.EstimatedSize()
+	}
+	return total
+}
+
 func (c *connection) applyOutboundAck(h uint64) bool {
 	c.smMu.Lock()
-	defer c.smMu.Unlock()
 	if h > c.smSent {
+		c.smMu.Unlock()
 		return false
 	}
+	changed := false
 	if h > c.smAcked {
 		c.smAcked = h
+		changed = true
 	}
 	for seq, wait := range c.smWaiters {
 		if seq <= c.smAcked {
 			close(wait)
 			delete(c.smWaiters, seq)
+		}
+	}
+	for seq := range c.smUnacked {
+		if seq <= c.smAcked {
+			delete(c.smUnacked, seq)
+		}
+	}
+	c.smMu.Unlock()
+	if changed {
+		if err := c.persistResumeState(nil); err != nil {
+			c.log.Warn().Err(err).Msg("Failed to persist stream acknowledgement")
 		}
 	}
 	return true
@@ -920,12 +1088,63 @@ func (c *connection) skipElement(reader xmlstream.TokenReadEncoder, start *xml.S
 func (c *connection) writeStanza(writer xmlstream.TokenWriter, el *xmppwire.Element) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	c.resumeSaveMu.Lock()
 	c.smMu.Lock()
-	if c.smEnabled {
-		c.smSent++
-	}
+	seq, _, enabled, err := c.registerUnackedLocked(el, false)
 	c.smMu.Unlock()
+	if err != nil {
+		c.resumeSaveMu.Unlock()
+		return err
+	}
+	if enabled {
+		if err := c.persistResumeStateLocked(nil); err != nil {
+			c.smMu.Lock()
+			c.rollbackUnackedLocked(seq)
+			c.smMu.Unlock()
+			c.resumeSaveMu.Unlock()
+			return fmt.Errorf("persist outbound XMPP stanza: %w", err)
+		}
+	}
+	c.resumeSaveMu.Unlock()
 	return writeTokens(writer, el)
+}
+
+// registerUnackedLocked assigns the next stream-management sequence and
+// records an outbound stanza. The caller holds writeMu, resumeSaveMu and smMu.
+func (c *connection) registerUnackedLocked(stanza *xmppwire.Element, withWaiter bool) (uint64, chan struct{}, bool, error) {
+	if !c.smEnabled {
+		return 0, nil, false, nil
+	}
+	if len(c.smUnacked) >= maxUnackedStanzas || c.smUnackedSizeLocked()+stanza.EstimatedSize() > maxUnackedBytes {
+		return 0, nil, true, errors.New("too many unacknowledged XMPP stanzas")
+	}
+	seq := c.smSent + 1
+	c.smSent = seq
+	if c.smUnacked == nil {
+		c.smUnacked = make(map[uint64]*xmppwire.Element)
+	}
+	c.smUnacked[seq] = stanza
+	var wait chan struct{}
+	if withWaiter {
+		if c.smWaiters == nil {
+			c.smWaiters = make(map[uint64]chan struct{})
+		}
+		wait = make(chan struct{})
+		c.smWaiters[seq] = wait
+	}
+	return seq, wait, true, nil
+}
+
+// rollbackUnackedLocked reverses a pre-write registration after persistence
+// failed. The caller holds resumeSaveMu and smMu.
+func (c *connection) rollbackUnackedLocked(seq uint64) {
+	if c.smWaiters != nil {
+		delete(c.smWaiters, seq)
+	}
+	delete(c.smUnacked, seq)
+	if c.smSent == seq {
+		c.smSent--
+	}
 }
 
 func (c *connection) takePing(id string) chan struct{} {

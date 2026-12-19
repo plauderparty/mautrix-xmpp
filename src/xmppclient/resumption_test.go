@@ -57,7 +57,7 @@ func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {
 			return
 		}
 	}()
-	saved := &xmppconn.ResumableSession{StreamID: "stream-1", Account: "me@example.com", Inbound: 3, ExpiresAt: time.Now().Add(time.Minute)}
+	saved := &xmppconn.ResumableSession{StreamID: "stream-1", Account: "me@example.com", Inbound: 3, Sent: 9, ExpiresAt: time.Now().Add(time.Minute)}
 	outcome := &resumeOutcome{}
 	features := []xmpp.StreamFeature{resumptionFeature(saved, outcome)}
 	negotiator := xmpp.NewNegotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {

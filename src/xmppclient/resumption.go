@@ -21,17 +21,15 @@ var (
 )
 
 type resumeOutcome struct {
-	attempted  bool
 	resumed    bool
-	failed     bool
 	advertised bool
 	serverH    uint64
 	streamID   string
 }
 
-// resumptionFeature attempts to resume an existing stream before SASL. It is
-// optional: a server refusal consumes one <failed/> and lets normal SASL
-// negotiation continue on the same fresh stream.
+// resumptionFeature attempts to resume an existing stream before SASL. A
+// refusal returns an error so Dial can discard the stale session and start a
+// fresh authenticated stream without ever mixing SASL into a half-resumed one.
 func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome) xmpp.StreamFeature {
 	return xmpp.StreamFeature{
 		Name:       xml.Name{Space: xmppwire.NSStreamManagement, Local: "sm"},
@@ -53,7 +51,6 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 			if saved == nil || saved.StreamID == "" || !saved.ExpiresAt.IsZero() && !time.Now().Before(saved.ExpiresAt) {
 				return 0, nil, nil
 			}
-			outcome.attempted = true
 			w := session.TokenWriter()
 			req := xml.StartElement{
 				Name: xml.Name{Space: xmppwire.NSStreamManagement, Local: "resume"},
@@ -93,12 +90,15 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 					return 0, nil, err
 				}
 				if el.Name.Local == "failed" {
-					outcome.failed = true
 					return 0, nil, errStreamResumeRejected
 				}
 				h, err := strconv.ParseUint(el.Attr("h"), 10, 64)
 				if err != nil {
 					return 0, nil, fmt.Errorf("stream resume response has invalid counter")
+				}
+				ackedFloor := saved.Sent - uint64(len(saved.Unacked))
+				if h > saved.Sent || h < ackedFloor {
+					return 0, nil, fmt.Errorf("%w: stream resume response has an invalid acknowledgement count", errStreamResumeRejected)
 				}
 				outcome.resumed = true
 				outcome.serverH = h

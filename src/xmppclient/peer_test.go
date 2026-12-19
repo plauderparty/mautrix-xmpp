@@ -49,6 +49,7 @@ type peerConfig struct {
 	answerPings   bool
 	carbonsError  bool
 	refuseResume  bool
+	resumeRaw     string
 }
 
 func defaultPeerConfig() peerConfig {
@@ -370,6 +371,9 @@ func (s *scriptedXMPPServer) handleResume(pc *peerConnection, node peerNode) {
 	}
 	_ = pc.writeString(fmt.Sprintf(`<resumed xmlns='%s' h='%d' previd='%s' id='%s'/>`,
 		testNamespaceStreamManagement, h, xmlEscape(node.attr("previd")), streamID))
+	if s.cfg.resumeRaw != "" {
+		s.sendStanza(s.cfg.resumeRaw)
+	}
 }
 
 func (s *scriptedXMPPServer) expectStreamHeader(dec *xml.Decoder) error {

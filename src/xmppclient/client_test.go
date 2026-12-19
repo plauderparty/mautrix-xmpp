@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,21 +82,42 @@ func TestOutboundAcknowledgementIsCumulativeAndMonotonic(t *testing.T) {
 }
 
 type memoryResumeStore struct {
+	mu      sync.Mutex
 	session *xmppconn.ResumableSession
 	saves   int
 }
 
+func cloneResumable(s *xmppconn.ResumableSession) *xmppconn.ResumableSession {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.Unacked = append([]xmppconn.ResumableStanza(nil), s.Unacked...)
+	return &cp
+}
+
 func (m *memoryResumeStore) LoadResumableSession(context.Context, identity.JID) (*xmppconn.ResumableSession, error) {
-	return m.session, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return cloneResumable(m.session), nil
 }
 func (m *memoryResumeStore) SaveResumableSession(_ context.Context, _ identity.JID, s xmppconn.ResumableSession) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.session = &s
 	m.saves++
 	return nil
 }
 func (m *memoryResumeStore) DeleteResumableSession(context.Context, identity.JID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.session = nil
 	return nil
+}
+func (m *memoryResumeStore) current() *xmppconn.ResumableSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return cloneResumable(m.session)
 }
 
 func TestAcknowledgementPersistsHandledCount(t *testing.T) {
@@ -112,8 +134,8 @@ func TestAcknowledgementPersistsHandledCount(t *testing.T) {
 	if err := c.Acknowledge(el); err != nil {
 		t.Fatal(err)
 	}
-	if store.session == nil || store.session.Inbound != 1 {
-		t.Fatalf("persisted session = %#v", store.session)
+	if saved := store.current(); saved == nil || saved.Inbound != 1 {
+		t.Fatalf("persisted session = %#v", saved)
 	}
 	if c.inboundAcked != 1 {
 		t.Fatalf("in-memory handled count = %d", c.inboundAcked)

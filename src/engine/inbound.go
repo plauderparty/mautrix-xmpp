@@ -44,7 +44,22 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 				continue
 			}
-			e.handleIQ(stanza)
+			switch stanza.Attr("type") {
+			case "result", "error":
+				e.handleIQ(stanza)
+			case "get", "set":
+				if stanza.Attr("id") != "" {
+					if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "cancel", "service-unavailable")); err != nil {
+						e.log.Debug().Err(err).Msg("Failed to send IQ error for unsupported request")
+					}
+				}
+			default:
+				if stanza.Attr("id") != "" {
+					if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "modify", "bad-request")); err != nil {
+						e.log.Debug().Err(err).Msg("Failed to send IQ error for malformed request")
+					}
+				}
+			}
 			acknowledge(conn, stanza)
 		case "presence":
 			if e.handleSubscriptionPresence(ctx, stanza) {
@@ -63,11 +78,6 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmppwire.Element) error {
 	// Successful paths acknowledge explicitly. The caller only acknowledges
 	// errors, so a stanza is never reported handled twice.
-	if fin, ok := xmppwire.DecodeMAMFin(stanza); ok {
-		e.completeQuery(fin)
-		acknowledge(conn, stanza)
-		return nil
-	}
 	if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok {
 		if err == nil {
 			e.handleMUCSubject(ctx, room, subject)
@@ -83,7 +93,21 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 		return e.handleMUCInvite(ctx, conn, invite, stanza)
 	}
-	info, err := xmppwire.InspectMessage(stanza)
+	opts := xmppwire.DecodeOptions{
+		Account:   e.cfg.Account,
+		AllowHTTP: e.cfg.AllowHTTP,
+		Now:       e.cfg.Now(),
+	}
+	if queryID, isMAM := xmppwire.MAMResultQueryID(stanza); isMAM {
+		opts.MAM = e.activeMAMContext(queryID)
+		if opts.MAM == nil {
+			// Unsolicited or stale archive results must not be delivered as
+			// live messages (XEP-0313 §8.2).
+			acknowledge(conn, stanza)
+			return nil
+		}
+	}
+	info, err := xmppwire.InspectMessage(stanza, opts)
 	if errors.Is(err, xmppwire.ErrNotMessage) {
 		acknowledge(conn, stanza)
 		return nil
@@ -102,12 +126,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		acknowledge(conn, stanza)
 		return nil
 	}
-	opts := xmppwire.DecodeOptions{
-		Account:   e.cfg.Account,
-		Chat:      chat,
-		AllowHTTP: e.cfg.AllowHTTP,
-		Now:       e.cfg.Now(),
-	}
+	opts.Chat = chat
 	if store, ok := e.omemoInfra(); ok && chat.Kind == messaging.ChatDirect {
 		rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 		if loadErr != nil {
@@ -301,10 +320,14 @@ func (e *Engine) handleIQ(stanza *xmppwire.Element) {
 		delete(e.requests, id)
 	}
 	var queryResultCh chan queryResult
-	if isError {
-		if query := e.queries[id]; query != nil {
-			queryResultCh = query.result
+	var query *mamQuery
+	if query = e.queries[id]; query != nil && isError {
+		if e.iqResponseSenderValid(stanza, query.archive.String()) {
 			delete(e.queries, id)
+			queryResultCh = query.result
+		} else {
+			e.log.Warn().Str("id", id).Msg("Ignoring MAM error IQ from an unexpected sender")
+			query = nil
 		}
 	}
 	e.mu.Unlock()
@@ -317,6 +340,19 @@ func (e *Engine) handleIQ(stanza *xmppwire.Element) {
 	}
 	if queryResultCh != nil {
 		queryResultCh <- queryResult{err: fmt.Errorf("archive query failed: %s", iqErrorCondition(stanza))}
+		return
+	}
+	if query != nil && !isError && stanza.Attr("type") == "result" {
+		if !e.iqResponseSenderValid(stanza, query.archive.String()) {
+			e.log.Warn().Str("id", id).Msg("Ignoring MAM result IQ from an unexpected sender")
+			return
+		}
+		fin, ok := xmppwire.DecodeMAMFin(stanza)
+		if !ok {
+			e.finishMAMQuery(stanza, nil, ErrMAMUnsupported)
+			return
+		}
+		e.finishMAMQuery(stanza, fin, nil)
 	}
 }
 

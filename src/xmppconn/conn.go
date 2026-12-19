@@ -78,16 +78,27 @@ type ResumableConnection interface {
 	Resumed() bool
 }
 
-// ResumableSession is the minimum state needed to ask a server to resume a
-// stream. StreamID is sensitive session state and must be encrypted at rest.
+// ResumableStanza is one unacknowledged outbound stanza retained for XEP-0198
+// retransmission after stream resumption. Seq is the stream-management
+// sequence number assigned before the original write.
+type ResumableStanza struct {
+	Seq    uint64            `json:"seq"`
+	Stanza *xmppwire.Element `json:"stanza"`
+}
+
+// ResumableSession is the state needed to resume a stream. StreamID and the
+// unacknowledged stanza queue are sensitive session state and must be encrypted
+// at rest.
 type ResumableSession struct {
-	StreamID  string        `json:"stream_id"`
-	Account   string        `json:"account"`
-	Resource  string        `json:"resource"`
-	Server    string        `json:"server"`
-	Inbound   uint64        `json:"inbound"`
-	ExpiresAt time.Time     `json:"expires_at"`
-	Lifetime  time.Duration `json:"lifetime,omitempty"`
+	StreamID  string            `json:"stream_id"`
+	Account   string            `json:"account"`
+	Resource  string            `json:"resource"`
+	Server    string            `json:"server"`
+	Inbound   uint64            `json:"inbound"`
+	Sent      uint64            `json:"sent,omitempty"`
+	Unacked   []ResumableStanza `json:"unacked,omitempty"`
+	ExpiresAt time.Time         `json:"expires_at"`
+	Lifetime  time.Duration     `json:"lifetime,omitempty"`
 }
 
 // ResumptionStore persists at most one resumable stream per account.

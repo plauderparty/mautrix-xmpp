@@ -428,8 +428,11 @@ func TestSQLMessageReferences(t *testing.T) {
 	if got, err := s.ResolveRef(ctx, login, chat, "raw-1", "peer@example.org"); err != nil || got != "bridge-1" {
 		t.Fatalf("exact ref = %q, %v", got, err)
 	}
-	if got, _ := s.ResolveRef(ctx, login, chat, "raw-1", "missing@example.org"); got == "" {
-		t.Fatal("fallback lookup did not find a raw ID")
+	if got, _ := s.ResolveRef(ctx, login, chat, "raw-1", "missing@example.org"); got != "" {
+		t.Fatalf("sender-scoped lookup fell back to another sender: %q", got)
+	}
+	if got, _ := s.ResolveRef(ctx, login, chat, "raw-1", ""); got == "" {
+		t.Fatal("unscoped lookup did not find a raw ID")
 	}
 	if got, _ := s.ResolveRef(ctx, login, "dm:elsewhere@example.org", "raw-1", ""); got != "" {
 		t.Fatalf("reference leaked across chats: %q", got)

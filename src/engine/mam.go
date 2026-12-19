@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
@@ -17,6 +19,8 @@ type queryResult struct {
 }
 
 type mamQuery struct {
+	queryID string
+	archive identity.JID
 	result  chan queryResult
 	capture chan *messaging.Event
 }
@@ -75,8 +79,18 @@ func (e *Engine) fetchMAMQuery(ctx context.Context, chat *messaging.Chat, before
 	if captureMode {
 		captureCh = make(chan *messaging.Event, pageSize*2+16)
 	}
+	to, with := "", ""
+	archive := e.cfg.Account.Bare()
+	if chat != nil {
+		if chat.Kind == messaging.ChatGroup {
+			archive = chat.Peer.Bare()
+			to = archive.String()
+		} else {
+			with = chat.Peer.Bare().String()
+		}
+	}
 	e.mu.Lock()
-	e.queries[queryID] = &mamQuery{result: resultCh, capture: captureCh}
+	e.queries[queryID] = &mamQuery{queryID: queryID, archive: archive, result: resultCh, capture: captureCh}
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
@@ -84,14 +98,6 @@ func (e *Engine) fetchMAMQuery(ctx context.Context, chat *messaging.Chat, before
 		e.mu.Unlock()
 	}()
 
-	to, with := "", ""
-	if chat != nil {
-		if chat.Kind == messaging.ChatGroup {
-			to = chat.Peer.String()
-		} else {
-			with = chat.Peer.String()
-		}
-	}
 	iq := xmppwire.BuildMAMQueryPage(queryID, to, with, before, after, pageSize)
 	if err := conn.Send(ctx, iq); err != nil {
 		return nil, FetchResult{}, fmt.Errorf("send archive query: %w", err)
@@ -136,26 +142,45 @@ func MAMCursorScope(chat messaging.Chat) string {
 	return "mam:" + chat.PortalID()
 }
 
-func (e *Engine) completeQuery(fin *xmppwire.MAMFin) {
-	if fin == nil {
-		return
+func (e *Engine) activeMAMContext(queryID string) *xmppwire.MAMContext {
+	if queryID == "" {
+		return nil
 	}
 	e.mu.Lock()
-	var query *mamQuery
-	var id string
-	if existing, ok := e.queries[fin.QueryID]; ok {
-		query, id = existing, fin.QueryID
-	} else if len(e.queries) == 1 {
-		// XEP-0313 implementations differ on whether fin repeats queryid.
-		for onlyID, only := range e.queries {
-			query, id = only, onlyID
-		}
+	query := e.queries[queryID]
+	e.mu.Unlock()
+	if query == nil || query.archive.IsZero() {
+		return nil
 	}
+	return &xmppwire.MAMContext{QueryID: query.queryID, Archive: query.archive}
+}
+
+// finishMAMQuery removes an active query by its IQ id and delivers the final
+// result. A missing fin or a mismatched queryid is a protocol failure rather
+// than a silent hang.
+func (e *Engine) finishMAMQuery(iq *xmppwire.Element, fin *xmppwire.MAMFin, err error) {
+	if iq == nil {
+		return
+	}
+	id := iq.Attr("id")
+	e.mu.Lock()
+	query := e.queries[id]
 	if query != nil {
 		delete(e.queries, id)
 	}
 	e.mu.Unlock()
-	if query != nil {
+	if query == nil {
+		return
+	}
+	switch {
+	case err != nil:
+		query.result <- queryResult{err: err}
+	case fin == nil:
+		query.result <- queryResult{err: ErrMAMUnsupported}
+	case fin.QueryID != "" && fin.QueryID != query.queryID:
+		query.result <- queryResult{err: errors.New("archive query returned a mismatched queryid")}
+	default:
+		fin.QueryID = query.queryID
 		query.result <- queryResult{fin: fin}
 	}
 }

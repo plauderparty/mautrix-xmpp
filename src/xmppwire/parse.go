@@ -30,10 +30,17 @@ type MessageInfo struct {
 	MAMQueryID string
 }
 
-// InspectMessage unwraps a carbon/MAM envelope and returns the inner routing
-// attributes without applying conversation policy.
-func InspectMessage(root *Element) (*MessageInfo, error) {
-	env, err := unwrapMessage(root)
+// MAMContext authorizes exactly one in-flight archive query. A MAM result is
+// accepted only when its queryid and sender match this context.
+type MAMContext struct {
+	QueryID string
+	Archive identity.JID
+}
+
+// InspectMessage validates any carbon/MAM envelope and returns the inner
+// routing attributes without applying conversation policy.
+func InspectMessage(root *Element, opts DecodeOptions) (*MessageInfo, error) {
+	env, err := unwrapMessage(root, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -41,8 +48,12 @@ func InspectMessage(root *Element) (*MessageInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid message sender: %w", err)
 	}
+	msgType := env.inner.Attr("type")
+	if err := validateMessageType(msgType); err != nil {
+		return nil, err
+	}
 	info := &MessageInfo{
-		From: from, Type: env.inner.Attr("type"), MAM: env.mam, MAMQueryID: env.queryID,
+		From: from, Type: msgType, MAM: env.mam, MAMQueryID: env.queryID,
 	}
 	if to := env.inner.Attr("to"); to != "" {
 		info.To, err = identity.ParseJID(to)
@@ -51,6 +62,21 @@ func InspectMessage(root *Element) (*MessageInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// MAMResultQueryID returns the queryid from a direct MAM result wrapper
+// without validating the envelope. It is used only to look up the active query
+// before the full validation in DecodeMessage/InspectMessage.
+func MAMResultQueryID(root *Element) (string, bool) {
+	if root == nil || root.Name.Local != "message" {
+		return "", false
+	}
+	for _, child := range root.Children {
+		if child.Name.Local == "result" && child.Name.Space == NSMAM {
+			return child.Attr("queryid"), true
+		}
+	}
+	return "", false
 }
 
 // DecodeOptions supplies the routing context the XML itself cannot establish:
@@ -64,6 +90,9 @@ type DecodeOptions struct {
 	// Decrypted is set only after authenticated OMEMO content has been
 	// decrypted. XEP-0454 aesgcm:// URLs are fetched only in this context.
 	Decrypted bool
+	// MAM, when non-nil, authorizes a single archive result for QueryID from
+	// Archive. MAM results without matching authorization are rejected.
+	MAM *MAMContext
 }
 
 type unwrapped struct {
@@ -75,61 +104,135 @@ type unwrapped struct {
 	delay     time.Time
 }
 
-// unwrapMessage removes carbon and MAM wrappers from a stanza. It rejects
-// pathological nesting rather than accepting an arbitrary forwarding chain.
-func unwrapMessage(root *Element) (unwrapped, error) {
+// unwrapMessage validates and removes one carbon or MAM wrapper from a stanza.
+// Wrapper identity is never taken from untrusted content: carbons must come
+// from the account itself and archive results must match an authorized query.
+func unwrapMessage(root *Element, opts DecodeOptions) (unwrapped, error) {
 	out := unwrapped{inner: root}
-	for depth := 0; depth < 4; depth++ {
-		if out.inner.Name.Local != "message" {
-			return out, ErrNotMessage
-		}
-		// A direct delay element is the fallback when no forwarded delay exists.
-		if out.delay.IsZero() {
-			if delay := out.inner.Child(NSDelay, "delay"); delay != nil {
-				out.delay = parseDelay(delay)
-			}
-		}
-		var wrapper *Element
-		var kind string
-		if carbon := out.inner.Child(NSCarbons, "received"); carbon != nil {
-			wrapper, kind = carbon, "carbon"
-		} else if carbon := out.inner.Child(NSCarbons, "sent"); carbon != nil {
-			wrapper, kind = carbon, "carbon"
-		} else if result := out.inner.Child(NSMAM, "result"); result != nil {
-			wrapper, kind = result, "mam"
-		} else if fin := out.inner.Child(NSMAM, "fin"); fin != nil {
-			// The caller handles fin separately.
-			return out, ErrNotMessage
-		}
-		if wrapper == nil {
-			return out, nil
-		}
-		forwarded := wrapper.Child(NSForward, "forwarded")
-		if forwarded == nil {
-			return out, errors.New("carbon/MAM wrapper has no forwarded element")
-		}
-		if delay := forwarded.Child(NSDelay, "delay"); delay != nil {
-			if parsed := parseDelay(delay); !parsed.IsZero() {
-				out.delay = parsed
-			}
-		}
-		inner := forwarded.Child("", "message")
-		if inner == nil {
-			inner = forwarded.Child(NSClient, "message")
-		}
-		if inner == nil {
-			return out, errors.New("forwarded wrapper has no message")
-		}
-		if kind == "carbon" {
-			out.carbon = true
-		} else {
-			out.mam = true
-			out.archiveID = wrapper.Attr("id")
-			out.queryID = wrapper.Attr("queryid")
-		}
-		out.inner = inner
+	if root == nil || root.Name.Local != "message" {
+		return out, ErrNotMessage
 	}
-	return out, errors.New("message forwarding nested too deeply")
+	if delay := root.Child(NSDelay, "delay"); delay != nil {
+		out.delay = parseDelay(delay)
+	}
+
+	var wrapper *Element
+	var kind string
+	wrappers := 0
+	for _, child := range root.Children {
+		switch {
+		case child.Name.Space == NSCarbons && (child.Name.Local == "received" || child.Name.Local == "sent"):
+			wrappers++
+			wrapper, kind = child, "carbon"
+		case child.Name.Space == NSMAM && child.Name.Local == "result":
+			wrappers++
+			wrapper, kind = child, "mam"
+		case child.Name.Space == NSMAM && child.Name.Local == "fin":
+			return out, errors.New("MAM fin outside an IQ result")
+		}
+	}
+	if wrappers > 1 {
+		return out, errors.New("message contains multiple forwarding wrappers")
+	}
+	if wrapper == nil {
+		return out, nil
+	}
+
+	if kind == "carbon" {
+		if err := validateCarbonEnvelope(root, opts.Account); err != nil {
+			return out, err
+		}
+		out.carbon = true
+	} else {
+		if err := validateMAMEnvelope(root, wrapper, opts); err != nil {
+			return out, err
+		}
+		out.mam = true
+		out.archiveID = wrapper.Attr("id")
+		out.queryID = wrapper.Attr("queryid")
+	}
+
+	forwarded := wrapper.Child(NSForward, "forwarded")
+	if forwarded == nil {
+		return out, errors.New("carbon/MAM wrapper has no forwarded element")
+	}
+	if delay := forwarded.Child(NSDelay, "delay"); delay != nil {
+		if parsed := parseDelay(delay); !parsed.IsZero() {
+			out.delay = parsed
+		}
+	}
+	inner := forwarded.Child("", "message")
+	if inner == nil {
+		inner = forwarded.Child(NSClient, "message")
+	}
+	if inner == nil {
+		return out, errors.New("forwarded wrapper has no message")
+	}
+	out.inner = inner
+	return out, nil
+}
+
+func validateMessageType(msgType string) error {
+	switch msgType {
+	case "", "normal", "chat", "groupchat":
+		return nil
+	case "error", "headline":
+		return fmt.Errorf("%w: ignored %s message", ErrNotMessage, msgType)
+	default:
+		return fmt.Errorf("%w: unknown message type %q", ErrNotMessage, msgType)
+	}
+}
+
+func validateCarbonEnvelope(root *Element, account identity.JID) error {
+	if account.IsZero() {
+		return errors.New("carbon message has no account context")
+	}
+	from, err := identity.ParseJID(root.Attr("from"))
+	if err != nil || !from.IsBare() || !from.EqualBare(account.Bare()) {
+		return errors.New("carbon message sender is not the account")
+	}
+	if rawTo := root.Attr("to"); rawTo != "" {
+		to, err := identity.ParseJID(rawTo)
+		if err != nil || !to.Bare().EqualBare(account.Bare()) {
+			return errors.New("carbon message recipient is not the account")
+		}
+	}
+	return nil
+}
+
+func validateMAMEnvelope(root, result *Element, opts DecodeOptions) error {
+	ctx := opts.MAM
+	if ctx == nil {
+		return errors.New("unsolicited MAM result")
+	}
+	if ctx.QueryID == "" || result.Attr("queryid") != ctx.QueryID {
+		return errors.New("MAM result does not match an active query")
+	}
+	if result.Attr("id") == "" {
+		return errors.New("MAM result has no archive id")
+	}
+	archive := ctx.Archive.Bare()
+	if archive.IsZero() || archive.Local == "" {
+		return errors.New("MAM query has no archive address")
+	}
+	rawFrom := root.Attr("from")
+	if rawFrom == "" {
+		if !archive.EqualBare(opts.Account.Bare()) {
+			return errors.New("MAM result is missing its archive sender")
+		}
+	} else {
+		from, err := identity.ParseJID(rawFrom)
+		if err != nil || !from.IsBare() || !from.EqualBare(archive) {
+			return errors.New("MAM result sender does not match the queried archive")
+		}
+	}
+	if rawTo := root.Attr("to"); rawTo != "" {
+		to, err := identity.ParseJID(rawTo)
+		if err != nil || !to.Bare().EqualBare(opts.Account.Bare()) {
+			return errors.New("MAM result recipient is not the account")
+		}
+	}
+	return nil
 }
 
 func parseDelay(delay *Element) time.Time {
@@ -170,7 +273,7 @@ func bodyOf(el *Element) string {
 // DecodeMessage converts a message or a MAM/carbon wrapper containing one into
 // the normalized model. It does not touch storage or the network.
 func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) {
-	env, err := unwrapMessage(root)
+	env, err := unwrapMessage(root, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +289,20 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 // deduplication identifiers never depend on decrypted content.
 func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, error) {
 	inner := env.inner
+	msgType := inner.Attr("type")
+	if err := validateMessageType(msgType); err != nil {
+		return nil, err
+	}
+	if opts.Chat.Kind == messaging.ChatGroup {
+		if msgType != "groupchat" {
+			return nil, fmt.Errorf("%w: group chat message has type %q", ErrNotMessage, msgType)
+		}
+	} else if msgType == "groupchat" {
+		return nil, fmt.Errorf("%w: groupchat message outside a room", ErrNotMessage)
+	}
+	if opts.Chat.Kind == messaging.ChatPM && msgType != "" && msgType != "chat" && msgType != "normal" {
+		return nil, fmt.Errorf("%w: private MUC message has type %q", ErrNotMessage, msgType)
+	}
 	from, err := identity.ParseJID(inner.Attr("from"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid message sender: %w", err)
@@ -222,21 +339,55 @@ func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, err
 		event.SenderResource = from.Resource
 	}
 
-	event.RawID = inner.Attr("id")
-	event.OriginID = childAttr(inner, NSStanzaID, "origin-id", "id")
+	event.RawID = boundedID(inner.Attr("id"))
+	event.OriginID = boundedID(childAttr(inner, NSStanzaID, "origin-id", "id"))
 	for _, sid := range inner.ChildrenNamed(NSStanzaID, "stanza-id") {
-		if id := sid.Attr("id"); id != "" {
-			event.StanzaIDs = append(event.StanzaIDs, messaging.StanzaID{By: sid.Attr("by"), ID: id})
+		if len(event.StanzaIDs) >= messaging.MaxStanzaIDs {
+			break
 		}
+		by, id := sid.Attr("by"), sid.Attr("id")
+		if by == "" || id == "" || len(by) > messaging.MaxIDBytes || len(id) > messaging.MaxIDBytes {
+			continue
+		}
+		// XEP-0359 stanza IDs are only authoritative when issued by the archive
+		// that owns this conversation. Ignore IDs supplied by arbitrary senders.
+		parsedBy, trusted := trustedStanzaIDSender(by, opts)
+		if !trusted {
+			continue
+		}
+		event.StanzaIDs = append(event.StanzaIDs, messaging.StanzaID{By: parsedBy.String(), ID: id})
 	}
 	return event, nil
+}
+
+func boundedID(value string) string {
+	if len(value) > messaging.MaxIDBytes {
+		return ""
+	}
+	return value
+}
+
+func trustedStanzaIDSender(raw string, opts DecodeOptions) (identity.JID, bool) {
+	by, err := identity.ParseJID(raw)
+	if err != nil || !by.IsBare() {
+		return identity.JID{}, false
+	}
+	account := opts.Account.Bare()
+	switch opts.Chat.Kind {
+	case messaging.ChatGroup:
+		return by, by.EqualBare(opts.Chat.Peer.Bare())
+	case messaging.ChatPM:
+		return by, by.EqualBare(account) || by.EqualBare(opts.Chat.Peer.Bare())
+	default:
+		return by, by.EqualBare(account)
+	}
 }
 
 // decodeMessageContent fills content fields from an unwrapped message. The
 // element may be a synthetic message containing decrypted SCE content.
 func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOptions) (*messaging.Event, error) {
 	if reply := inner.Child(NSReply, "reply"); reply != nil {
-		event.ReplyTo = reply.Attr("id")
+		event.ReplyTo = boundedID(reply.Attr("id"))
 	}
 	event.Markable = inner.Child(NSMarkers, "markable") != nil
 	event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
@@ -254,15 +405,15 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		event.Body = ""
 	case retractionTarget(inner) != "":
 		event.Kind = messaging.EventRetraction
-		event.Retracts = retractionTarget(inner)
+		event.Retracts = boundedID(retractionTarget(inner))
 	case correctionTarget(inner) != "":
 		event.Kind = messaging.EventEdit
-		event.Replaces = correctionTarget(inner)
+		event.Replaces = boundedID(correctionTarget(inner))
 		event.Body = body
 	case inner.Child(NSReactions, "reactions") != nil:
 		reactions := inner.Child(NSReactions, "reactions")
 		event.Kind = messaging.EventReactions
-		event.ReactsTo = reactions.Attr("id")
+		event.ReactsTo = boundedID(reactions.Attr("id"))
 		for _, r := range reactions.ChildrenNamed(NSReactions, "reaction") {
 			if text := strings.TrimSpace(r.Text); text != "" {
 				event.Reactions = append(event.Reactions, text)
@@ -270,11 +421,11 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		}
 	case inner.Child(NSReceipts, "received") != nil && body == "":
 		event.Kind = messaging.EventReceipt
-		event.ReceiptFor = inner.Child(NSReceipts, "received").Attr("id")
+		event.ReceiptFor = boundedID(inner.Child(NSReceipts, "received").Attr("id"))
 	case inner.Child(NSMarkers, "displayed") != nil && body == "":
 		event.Kind = messaging.EventReadMarker
-		event.ReceiptFor = inner.Child(NSMarkers, "displayed").Attr("id")
-	case chatState(inner) != "":
+		event.ReceiptFor = boundedID(inner.Child(NSMarkers, "displayed").Attr("id"))
+	case chatState(inner) != "" && body == "" && inner.Child(NSOOB, "x") == nil && inner.Child(NSFileShare, "file-sharing") == nil:
 		event.Kind = messaging.EventTyping
 		event.Typing = chatState(inner) == "composing"
 	default:
@@ -464,6 +615,9 @@ func encryptedName(el *Element) string {
 	for _, child := range el.Children {
 		if child.Name.Local == "encrypted" {
 			if child.Name.Space == "" {
+				return "encrypted:unknown-namespace"
+			}
+			if len(child.Name.Space) > 256 {
 				return "encrypted:unknown-namespace"
 			}
 			return "encrypted:" + child.Name.Space

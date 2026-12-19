@@ -114,7 +114,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		}
 		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
 	case messaging.EventEdit:
-		target, err := c.resolveTarget(ctx, ev, ev.Replaces)
+		target, err := c.resolveTarget(ctx, ev, ev.Replaces, true)
 		if err != nil || target == "" {
 			return err
 		}
@@ -125,14 +125,14 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		}
 		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
 	case messaging.EventRetraction:
-		target, err := c.resolveTarget(ctx, ev, ev.Retracts)
+		target, err := c.resolveTarget(ctx, ev, ev.Retracts, true)
 		if err != nil || target == "" {
 			return err
 		}
 		meta.Type = bridgev2.RemoteEventMessageRemove
 		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.MessageRemove{EventMeta: meta, TargetMessage: target})
 	case messaging.EventReactions:
-		target, err := c.resolveTarget(ctx, ev, ev.ReactsTo)
+		target, err := c.resolveTarget(ctx, ev, ev.ReactsTo, false)
 		if err != nil || target == "" {
 			return err
 		}
@@ -153,7 +153,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		}
 		c.Main.br.QueueRemoteEvent(c.UserLogin, sync)
 	case messaging.EventReceipt, messaging.EventReadMarker:
-		target, err := c.resolveTarget(ctx, ev, ev.ReceiptFor)
+		target, err := c.resolveTarget(ctx, ev, ev.ReceiptFor, false)
 		if err != nil || target == "" {
 			return err
 		}
@@ -208,11 +208,18 @@ func (c *XMPPClient) senderFor(ev *messaging.Event) (bridgev2.EventSender, netwo
 	return bridgev2.EventSender{Sender: id}, id
 }
 
-func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, rawID string) (networkid.MessageID, error) {
+func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, rawID string, sameSender bool) (networkid.MessageID, error) {
 	if rawID == "" {
 		return "", nil
 	}
-	bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, "")
+	senderKey := ""
+	if sameSender {
+		senderKey = ev.SenderKey()
+		if senderKey == "" {
+			return "", nil
+		}
+	}
+	bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, senderKey)
 	if err != nil || bridgeID == "" {
 		return "", err
 	}
@@ -257,7 +264,7 @@ func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal
 		}
 	}
 	if ev.ReplyTo != "" {
-		target, err := c.resolveTarget(ctx, ev, ev.ReplyTo)
+		target, err := c.resolveTarget(ctx, ev, ev.ReplyTo, false)
 		if err != nil {
 			return nil, err
 		}

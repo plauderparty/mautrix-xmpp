@@ -79,7 +79,7 @@ type EncryptedInbound struct {
 // normal DecodeMessage path. Unsupported encrypted namespaces return found=true
 // with an empty Protocol so the fallback body is never exposed.
 func DecodeEncryptedInbound(root *Element, opts DecodeOptions, ownJID identity.JID, ownDevice uint32) (*EncryptedInbound, bool, error) {
-	env, err := unwrapMessage(root)
+	env, err := unwrapMessage(root, opts)
 	if err != nil {
 		return nil, false, err
 	}

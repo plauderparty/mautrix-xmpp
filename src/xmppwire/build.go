@@ -226,7 +226,11 @@ func BuildMAMQueryPage(queryID, to, with string, before *string, after string, m
 	}
 	query := New(NSMAM, "query").SetAttr("queryid", queryID)
 	if with != "" {
-		query.Add(WithText(NSMAM, "with", with))
+		form := New(NSDataForm, "x").SetAttr("type", "submit")
+		form.Add(New(NSDataForm, "field").SetAttr("var", "FORM_TYPE").SetAttr("type", "hidden").
+			Add(WithText(NSDataForm, "value", NSMAM)))
+		form.Add(New(NSDataForm, "field").SetAttr("var", "with").Add(WithText(NSDataForm, "value", with)))
+		query.Add(form)
 	}
 	if max > 0 || after != "" || before != nil {
 		set := New(NSMAMRSM, "set")
@@ -340,22 +344,35 @@ func BuildIQResult(iq *Element) *Element {
 	if id := iq.Attr("id"); id != "" {
 		out.SetAttr("id", id)
 	}
-	if from := iq.Attr("to"); from != "" {
-		out.SetAttr("to", from)
-	}
-	if to := iq.Attr("from"); to != "" {
-		out.SetAttr("from", to)
-	}
+	reverseAddressing(out, iq)
 	return out
+}
+
+func reverseAddressing(out, req *Element) {
+	if to := req.Attr("from"); to != "" {
+		out.SetAttr("to", to)
+	}
+	if from := req.Attr("to"); from != "" {
+		out.SetAttr("from", from)
+	}
 }
 
 // BuildIQError answers an IQ get without forwarding it to the engine's request
 // table. The transport uses it to keep all written stanzas visible to stream
 // management accounting.
 func BuildIQError(req *Element, errType, condition string) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "error").SetAttr("id", req.Attr("id"))
+	iq := New(NSClient, "iq").SetAttr("type", "error")
+	if id := req.Attr("id"); id != "" {
+		iq.SetAttr("id", id)
+	}
+	reverseAddressing(iq, req)
 	errEl := New(NSClient, "error").SetAttr("type", errType)
 	errEl.Add(New("urn:ietf:params:xml:ns:xmpp-stanzas", condition))
 	iq.Add(errEl)
+	// RFC 6120 §8.3.2 requires an IQ error to include the original request
+	// payload so the initiator can correlate the failure.
+	for _, child := range req.Children {
+		iq.Add(child)
+	}
 	return iq
 }

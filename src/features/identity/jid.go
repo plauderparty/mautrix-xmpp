@@ -4,56 +4,38 @@ package identity
 import (
 	"errors"
 	"fmt"
-	"strings"
-)
 
-const maxJIDBytes = 1023
+	mjid "mellium.im/xmpp/jid"
+)
 
 var (
 	ErrInvalidJID = errors.New("invalid XMPP JID")
 	ErrInvalidID  = errors.New("invalid identifier")
 )
 
-// JID is a parsed XMPP address. Localpart and domain are normalized to lower
-// case, as required by the case-mapped PRECIS profiles for those parts. The
-// resourcepart is case-sensitive.
+// JID is a parsed, RFC 7622 canonical XMPP address.
 type JID struct {
 	Local    string
 	Domain   string
 	Resource string
 }
 
-// ParseJID parses a bare or full JID. It deliberately does not perform DNS or
-// network validation.
+// ParseJID parses a bare or full JID according to RFC 7622. Localparts are
+// normalized with PRECIS UsernameCaseMapped, domainparts with IDNA, and
+// resourceparts with PRECIS OpaqueString. The parser deliberately performs no
+// DNS or network validation.
 func ParseJID(input string) (JID, error) {
-	if input == "" || len(input) > maxJIDBytes {
-		return JID{}, fmt.Errorf("%w: empty or too long", ErrInvalidJID)
+	if input == "" {
+		return JID{}, fmt.Errorf("%w: empty", ErrInvalidJID)
 	}
-	if strings.ContainsAny(input, " \t\r\n\x00") {
-		return JID{}, fmt.Errorf("%w: contains whitespace or NUL", ErrInvalidJID)
+	parsed, err := mjid.Parse(input)
+	if err != nil {
+		return JID{}, fmt.Errorf("%w: %v", ErrInvalidJID, err)
 	}
-
-	bare, resource, hasResource := strings.Cut(input, "/")
-	if hasResource && resource == "" {
-		return JID{}, fmt.Errorf("%w: empty resource", ErrInvalidJID)
-	}
-	var local, domain string
-	if at := strings.LastIndexByte(bare, '@'); at >= 0 {
-		local, domain = bare[:at], bare[at+1:]
-		if local == "" {
-			return JID{}, fmt.Errorf("%w: empty localpart", ErrInvalidJID)
-		}
-	} else {
-		domain = bare
-	}
-	if domain == "" || strings.ContainsAny(domain, "@/") {
-		return JID{}, fmt.Errorf("%w: invalid domain", ErrInvalidJID)
-	}
-
 	return JID{
-		Local:    strings.ToLower(local),
-		Domain:   strings.ToLower(domain),
-		Resource: resource,
+		Local:    parsed.Localpart(),
+		Domain:   parsed.Domainpart(),
+		Resource: parsed.Resourcepart(),
 	}, nil
 }
 
@@ -79,17 +61,16 @@ func (j JID) EqualBare(other JID) bool {
 }
 
 func (j JID) String() string {
-	var b strings.Builder
 	if j.Local != "" {
-		b.WriteString(j.Local)
-		b.WriteByte('@')
+		if j.Resource != "" {
+			return j.Local + "@" + j.Domain + "/" + j.Resource
+		}
+		return j.Local + "@" + j.Domain
 	}
-	b.WriteString(j.Domain)
 	if j.Resource != "" {
-		b.WriteByte('/')
-		b.WriteString(j.Resource)
+		return j.Domain + "/" + j.Resource
 	}
-	return b.String()
+	return j.Domain
 }
 
 // AccountID returns a stable bridge login ID for an XMPP account. A resource

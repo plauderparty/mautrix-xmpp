@@ -185,24 +185,40 @@ func bool01(v bool) string {
 func roomConfigMatches(form *xmppwire.DataForm, cfg RoomConfig) bool {
 	checkBool := func(field string, want bool) bool {
 		f := form.Field(field)
-		if f == nil {
-			// A service that does not expose a field cannot be asserted to
-			// have applied it. Privacy conclusions require the field.
-			return field != fieldPublic && field != fieldMembers
-		}
-		if len(f.Values) == 0 {
+		if f == nil || len(f.Values) == 0 {
 			return false
 		}
-		got, err := strconv.ParseBool(strings.TrimSpace(f.Values[0]))
+		raw := strings.TrimSpace(f.Values[0])
+		got, err := strconv.ParseBool(raw)
 		if err != nil {
-			got = strings.TrimSpace(f.Values[0]) == "1"
+			got = raw == "1"
 		}
 		return got == want
 	}
-	if !checkBool(fieldPublic, cfg.Public) || !checkBool(fieldMembers, cfg.MembersOnly) {
+	checks := []struct {
+		field string
+		want  bool
+	}{
+		{fieldPublic, cfg.Public},
+		{fieldMembers, cfg.MembersOnly},
+		{fieldModerated, cfg.Moderated},
+		{fieldInvites, cfg.AllowInvite},
+		{fieldPersist, true},
+	}
+	for _, check := range checks {
+		if !checkBool(check.field, check.want) {
+			return false
+		}
+	}
+	if cfg.WhoIs != "" {
+		if form.Field(fieldWhois) == nil || form.Value(fieldWhois) != cfg.WhoIs {
+			return false
+		}
+	}
+	if cfg.Name != "" && strings.TrimSpace(form.Value(fieldRoomName)) != strings.TrimSpace(cfg.Name) {
 		return false
 	}
-	if cfg.WhoIs != "" && form.Field(fieldWhois) != nil && form.Value(fieldWhois) != cfg.WhoIs {
+	if cfg.Description != "" && strings.TrimSpace(form.Value(fieldRoomDesc)) != strings.TrimSpace(cfg.Description) {
 		return false
 	}
 	return true

@@ -48,6 +48,10 @@ func TestRoomConfigSubmissionAndPrivacyVerification(t *testing.T) {
 		{Var: "FORM_TYPE", Type: "hidden", Values: []string{formRoomConfig}},
 		{Var: fieldPublic, Type: "boolean", Values: []string{"1"}},
 		{Var: fieldMembers, Type: "boolean", Values: []string{"0"}},
+		{Var: fieldModerated, Type: "boolean", Values: []string{"0"}},
+		{Var: fieldInvites, Type: "boolean", Values: []string{"1"}},
+		{Var: fieldPersist, Type: "boolean", Values: []string{"1"}},
+		{Var: fieldWhois, Values: []string{"moderators"}},
 		{Var: "server-required", Values: []string{"keep"}},
 	}}
 	cfg := RoomConfig{Public: false, MembersOnly: true, WhoIs: "moderators"}
@@ -190,7 +194,7 @@ func TestCreateMUCVerifiesConfiguration(t *testing.T) {
 	}
 	conn.in <- mucPresence(room.String(), "me", "", "owner", "moderator", "", "201", "110")
 	form := func(public, members string) *xmppwire.Element {
-		iq := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result")
+		iq := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("from", room.String())
 		q := xmppwire.New(xmppwire.NSMUCOwner, "query")
 		x := xmppwire.New(xmppwire.NSDataForm, "x").SetAttr("type", "form")
 		add := func(v, val string) {
@@ -199,8 +203,12 @@ func TestCreateMUCVerifiesConfiguration(t *testing.T) {
 			x.Add(f)
 		}
 		add("FORM_TYPE", formRoomConfig)
+		add(fieldRoomName, "New")
 		add(fieldPublic, public)
 		add(fieldMembers, members)
+		add(fieldModerated, "0")
+		add(fieldInvites, "0")
+		add(fieldPersist, "1")
 		add(fieldWhois, "moderators")
 		q.Add(x)
 		iq.Add(q)
@@ -226,7 +234,7 @@ func TestCreateMUCVerifiesConfiguration(t *testing.T) {
 							submitValues[f.Attr("var")] = v.Text
 						}
 					}
-					resp = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", req.Attr("id"))
+					resp = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", req.Attr("id")).SetAttr("from", room.String())
 				}
 				conn.in <- resp
 				goto next

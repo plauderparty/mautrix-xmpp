@@ -69,13 +69,13 @@ func (e *Engine) UploadFile(ctx context.Context, filename, contentType string, d
 	req.Header.Set("Content-Type", contentType)
 	for _, header := range put.ChildrenNamed(xmppwire.NSHTTPUpload, "header") {
 		name := strings.TrimSpace(header.Attr("name"))
-		if name == "" || unsafeUploadHeader(name) {
+		value := strings.TrimSpace(header.Text)
+		if !validUploadHeader(name, value) || unsafeUploadHeader(name) {
 			continue
 		}
-		if strings.EqualFold(name, "Content-Type") {
-			continue
-		}
-		req.Header.Set(name, strings.TrimSpace(header.Text))
+		// XEP-0363 slots may require a specific Content-Type (for example a
+		// signed value); honor it instead of silently overwriting it.
+		req.Header.Set(name, value)
 	}
 	client := media.NewHTTPClient(media.FetchPolicy{
 		AllowHTTP: e.cfg.AllowHTTP, AllowPrivate: e.cfg.AllowPrivateHTTP, Timeout: 60 * time.Second,
@@ -104,6 +104,18 @@ func validateUploadURL(raw string, allowHTTP bool) (*url.URL, error) {
 		return nil, fmt.Errorf("scheme %q is not allowed", u.Scheme)
 	}
 	return u, nil
+}
+
+func validUploadHeader(name, value string) bool {
+	if name == "" || value == "" || strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	for _, r := range name {
+		if r > 127 || r <= 32 || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r) {
+			return false
+		}
+	}
+	return true
 }
 
 func unsafeUploadHeader(name string) bool {

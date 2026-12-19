@@ -41,7 +41,7 @@ func TestPrepareOutboundMediaPlaintextUploadsOriginalBytes(t *testing.T) {
 		if stanza.Name.Local != "iq" || stanza.Attr("type") != "get" || stanza.Child(xmppwire.NSHTTPUpload, "request") == nil {
 			return
 		}
-		reply := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+		reply := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", "upload.example.com")
 		slot := xmppwire.New(xmppwire.NSHTTPUpload, "slot")
 		slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "put").SetAttr("url", server.URL+"/upload"))
 		slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "get").SetAttr("url", server.URL+"/get/photo.gif"))

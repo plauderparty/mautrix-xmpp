@@ -31,7 +31,14 @@ func (e *IQError) Error() string {
 // Every request must carry an ID. On disconnect all pending callers receive an
 // error instead of blocking forever.
 func (e *Engine) RequestIQ(ctx context.Context, iq *xmppwire.Element) (*xmppwire.Element, error) {
-	return e.RequestIQFrom(ctx, iq, "")
+	if iq == nil {
+		return nil, errors.New("IQ request is nil")
+	}
+	expected := iq.Attr("to")
+	if expected == "" {
+		expected = e.cfg.Account.Bare().String()
+	}
+	return e.RequestIQFrom(ctx, iq, expected)
 }
 
 // RequestIQFrom additionally requires the response sender to match
@@ -73,21 +80,53 @@ func (e *Engine) RequestIQFrom(ctx context.Context, iq *xmppwire.Element, expect
 			return nil, errors.New("empty IQ response")
 		}
 		if expectedBare != "" {
-			expected, expErr := identity.ParseJID(expectedBare)
-			from := res.element.Attr("from")
-			if from == "" {
-				if expErr != nil || !expected.Bare().EqualBare(e.cfg.Account.Bare()) {
+			if res.element.Attr("from") == "" {
+				if !e.iqTargetAllowsMissingSender(expectedBare) {
 					return nil, errors.New("IQ response is missing sender")
 				}
-				return res.element, nil
-			}
-			fromJID, parseErr := identity.ParseJID(from)
-			if parseErr != nil || expErr != nil || !fromJID.Bare().EqualBare(expected.Bare()) {
+			} else if !e.iqResponseSenderValid(res.element, expectedBare) {
 				return nil, errors.New("IQ response sender does not match the request target")
 			}
 		}
 		return res.element, nil
 	}
+}
+
+// iqResponseSenderValid enforces RFC 6120 §8.1.2.1 response addressing. A
+// missing sender is only allowed for the account's own archive/account
+// target; server-generated replies may also carry the account's server domain.
+func (e *Engine) iqTargetAllowsMissingSender(expectedRaw string) bool {
+	expected, err := identity.ParseJID(expectedRaw)
+	if err != nil {
+		return false
+	}
+	account := e.cfg.Account.Bare()
+	return expected.Bare().EqualBare(account) ||
+		(expected.Local == "" && expected.Domain == account.Domain)
+}
+
+func (e *Engine) iqResponseSenderValid(iq *xmppwire.Element, expectedRaw string) bool {
+	expected, err := identity.ParseJID(expectedRaw)
+	if err != nil {
+		return false
+	}
+	expected = expected.Bare()
+	account := e.cfg.Account.Bare()
+	ownTarget := expected.EqualBare(account)
+	serverTarget := expected.Local == "" && expected.Domain == account.Domain
+	raw := iq.Attr("from")
+	if raw == "" {
+		return ownTarget || serverTarget
+	}
+	from, err := identity.ParseJID(raw)
+	if err != nil {
+		return false
+	}
+	from = from.Bare()
+	if from.EqualBare(expected) {
+		return true
+	}
+	return (ownTarget || serverTarget) && from.Local == "" && from.Domain == account.Domain
 }
 
 func (e *Engine) failRequests(err error) {

@@ -547,8 +547,10 @@ func (s *SQLStore) PutRef(ctx context.Context, loginID, chatID, rawID, senderKey
 }
 
 // ResolveRef returns the bridge ID for a raw XMPP stanza ID, or "" when no
-// mapping exists. An empty senderKey accepts any sender and is only used for
-// XEP extensions that do not carry target-sender information.
+// mapping exists. A non-empty senderKey requires an exact sender match so a
+// participant cannot address another sender's message by guessing its raw ID.
+// An empty senderKey accepts any sender and is only used for XEP extensions
+// where the target author is not part of the reference address.
 func (s *SQLStore) ResolveRef(ctx context.Context, loginID, chatID, rawID, senderKey string) (string, error) {
 	if rawID == "" {
 		return "", nil
@@ -558,10 +560,6 @@ func (s *SQLStore) ResolveRef(ctx context.Context, loginID, chatID, rawID, sende
 	if senderKey != "" {
 		err = s.QueryRow(ctx, `SELECT bridge_id FROM mautrix_xmpp_refs
 			WHERE login = $1 AND chat = $2 AND raw_id = $3 AND sender_key = $4`, loginID, chatID, rawID, senderKey).Scan(&bridgeID)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = s.QueryRow(ctx, `SELECT bridge_id FROM mautrix_xmpp_refs
-				WHERE login = $1 AND chat = $2 AND raw_id = $3 ORDER BY updated_at DESC LIMIT 1`, loginID, chatID, rawID).Scan(&bridgeID)
-		}
 	} else {
 		err = s.QueryRow(ctx, `SELECT bridge_id FROM mautrix_xmpp_refs
 			WHERE login = $1 AND chat = $2 AND raw_id = $3 ORDER BY updated_at DESC LIMIT 1`, loginID, chatID, rawID).Scan(&bridgeID)

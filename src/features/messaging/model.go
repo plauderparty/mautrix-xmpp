@@ -17,7 +17,12 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 )
 
-const MaxBodyBytes = 64 << 10
+const (
+	MaxBodyBytes   = 64 << 10
+	MaxIDBytes     = 1024
+	MaxStanzaIDs   = 32
+	MaxAttachments = 1
+)
 
 type ChatKind string
 
@@ -160,6 +165,19 @@ type Event struct {
 	AllowHTTPAttachments bool `json:"-"`
 }
 
+func validateID(name, value string, allowEmpty bool) error {
+	if value == "" {
+		if allowEmpty {
+			return nil
+		}
+		return fmt.Errorf("%s is empty", name)
+	}
+	if len(value) > MaxIDBytes || !utf8.ValidString(value) {
+		return fmt.Errorf("%s is invalid or exceeds %d bytes", name, MaxIDBytes)
+	}
+	return nil
+}
+
 func (e *Event) Validate() error {
 	if !e.Chat.Valid() {
 		return errors.New("invalid chat")
@@ -169,6 +187,52 @@ func (e *Event) Validate() error {
 	}
 	if len(e.Body) > MaxBodyBytes || !utf8.ValidString(e.Body) {
 		return fmt.Errorf("body is invalid or exceeds %d bytes", MaxBodyBytes)
+	}
+	if err := validateID("raw id", e.RawID, true); err != nil {
+		return err
+	}
+	if err := validateID("origin id", e.OriginID, true); err != nil {
+		return err
+	}
+	if err := validateID("archive id", e.ArchiveID, true); err != nil {
+		return err
+	}
+	if err := validateID("reply target", e.ReplyTo, true); err != nil {
+		return err
+	}
+	if err := validateID("edit target", e.Replaces, true); err != nil {
+		return err
+	}
+	if err := validateID("retraction target", e.Retracts, true); err != nil {
+		return err
+	}
+	if err := validateID("reaction target", e.ReactsTo, true); err != nil {
+		return err
+	}
+	if err := validateID("receipt target", e.ReceiptFor, true); err != nil {
+		return err
+	}
+	if len(e.StanzaIDs) > MaxStanzaIDs {
+		return fmt.Errorf("too many stanza IDs")
+	}
+	for _, sid := range e.StanzaIDs {
+		if err := validateID("stanza id sender", sid.By, false); err != nil {
+			return err
+		}
+		if err := validateID("stanza id", sid.ID, false); err != nil {
+			return err
+		}
+	}
+	if len(e.Attachments) > MaxAttachments {
+		return fmt.Errorf("too many attachments")
+	}
+	if len(e.Unsupported) > 16 {
+		return fmt.Errorf("too many unsupported-content markers")
+	}
+	for _, marker := range e.Unsupported {
+		if marker == "" || len(marker) > 256 || !utf8.ValidString(marker) {
+			return fmt.Errorf("invalid unsupported-content marker")
+		}
 	}
 	if err := e.Formatting.Validate(); err != nil {
 		return err

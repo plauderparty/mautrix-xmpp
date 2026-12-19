@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -102,10 +103,32 @@ func DecodeMUCSubject(el *Element) (identity.JID, string, bool, error) {
 		return identity.JID{}, "", false, nil
 	}
 	from, err := identity.ParseJID(el.Attr("from"))
-	if err != nil || from.Local == "" {
+	if err != nil {
 		return identity.JID{}, "", true, errors.New("MUC subject has an invalid sender")
 	}
+	// XEP-0045 room subjects are authored by the room itself, never by an
+	// occupant JID. Ignore subject elements copied into occupant messages or
+	// presence rather than letting a participant spoof the room topic.
+	if from.Local == "" || !from.IsBare() {
+		return identity.JID{}, "", false, nil
+	}
+	if el.Name.Local == "message" && el.Attr("type") != "groupchat" {
+		return identity.JID{}, "", false, nil
+	}
+	if len(subject.Text) > 64<<10 {
+		return identity.JID{}, "", true, errors.New("MUC subject is too large")
+	}
 	return from.Bare(), subject.Text, true, nil
+}
+
+func truncateUTF8(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	for maxBytes > 0 && !utf8.RuneStart(value[maxBytes]) {
+		maxBytes--
+	}
+	return value[:maxBytes]
 }
 
 // MUCInvite is a mediated invitation to a room. The password is kept only
@@ -157,9 +180,7 @@ func DecodeMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error
 	}
 	if reason := invite.Child(NSMUCUser, "reason"); reason != nil {
 		out.Reason = strings.TrimSpace(reason.Text)
-		if len(out.Reason) > 1024 {
-			out.Reason = out.Reason[:1024]
-		}
+		out.Reason = truncateUTF8(out.Reason, 1024)
 	}
 	if password := x.Child(NSMUCUser, "password"); password != nil {
 		out.Password = password.Text

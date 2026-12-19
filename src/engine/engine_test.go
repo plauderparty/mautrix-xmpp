@@ -428,6 +428,32 @@ func TestAutomaticReceiptOnlyForInboundRequest(t *testing.T) {
 	}
 }
 
+func mamFinResult(from, queryID string, complete bool, first, last, count string) *xmppwire.Element {
+	iq := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", queryID)
+	if from != "" {
+		iq.SetAttr("from", from)
+	}
+	fin := xmppwire.New(xmppwire.NSMAM, "fin")
+	if complete {
+		fin.SetAttr("complete", "true")
+	}
+	if first != "" || last != "" || count != "" {
+		set := xmppwire.New(xmppwire.NSMAMRSM, "set")
+		if first != "" {
+			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "first", first))
+		}
+		if last != "" {
+			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "last", last))
+		}
+		if count != "" {
+			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "count", count))
+		}
+		fin.Add(set)
+	}
+	iq.Add(fin)
+	return iq
+}
+
 func TestMAMPageDeliveredBeforeCompletionAndCursorStored(t *testing.T) {
 	conn := newFakeConn()
 	e, _, sink, store := newTestEngine(conn)
@@ -438,7 +464,7 @@ func TestMAMPageDeliveredBeforeCompletionAndCursorStored(t *testing.T) {
 		query := stanza.Child(xmppwire.NSMAM, "query")
 		queryID := query.Attr("queryid")
 		go func() {
-			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
+			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
 			res := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", queryID).SetAttr("id", "arc-1")
 			forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
 			inner := directMessage("mam-origin")
@@ -448,11 +474,7 @@ func TestMAMPageDeliveredBeforeCompletionAndCursorStored(t *testing.T) {
 			res.Add(forwarded)
 			result.Add(res)
 			conn.in <- result
-			fin := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
-			fin.Add(xmppwire.New(xmppwire.NSMAM, "fin").SetAttr("queryid", queryID).SetAttr("complete", "true").
-				Add(xmppwire.New(xmppwire.NSMAMRSM, "set").
-					Add(xmppwire.WithText(xmppwire.NSMAMRSM, "first", "arc-0"), xmppwire.WithText(xmppwire.NSMAMRSM, "last", "arc-1"), xmppwire.WithText(xmppwire.NSMAMRSM, "count", "1"))))
-			conn.in <- fin
+			conn.in <- mamFinResult(account.String(), queryID, true, "arc-0", "arc-1", "1")
 		}()
 	}
 	startEngine(t, e)
@@ -481,9 +503,10 @@ func TestFetchMAMWithoutConnectionFails(t *testing.T) {
 
 func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	var uploaded []byte
-	var gotAuth string
+	var gotAuth, gotType string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
+		gotType = r.Header.Get("Content-Type")
 		uploaded, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -498,12 +521,12 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 		var reply *xmppwire.Element
 		switch {
 		case stanza.Child(xmppwire.NSDiscoItems, "query") != nil:
-			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", account.Domain)
 			query := xmppwire.New(xmppwire.NSDiscoItems, "query")
 			query.Add(xmppwire.New(xmppwire.NSDiscoItems, "item").SetAttr("jid", "upload.example.com"))
 			reply.Add(query)
 		case stanza.Child(xmppwire.NSDiscoInfo, "query") != nil:
-			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", "upload.example.com")
 			query := xmppwire.New(xmppwire.NSDiscoInfo, "query")
 			query.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", xmppwire.NSHTTPUpload))
 			x := xmppwire.New(xmppwire.NSDataForm, "x").SetAttr("type", "result")
@@ -512,10 +535,11 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 			query.Add(x)
 			reply.Add(query)
 		case stanza.Child(xmppwire.NSHTTPUpload, "request") != nil:
-			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id).SetAttr("from", "upload.example.com")
 			slot := xmppwire.New(xmppwire.NSHTTPUpload, "slot")
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "put").SetAttr("url", server.URL+"/upload").
-				Add(xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "Bearer token").SetAttr("name", "Authorization")))
+				Add(xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "Bearer token").SetAttr("name", "Authorization"),
+					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "image/x-required").SetAttr("name", "Content-Type")))
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "get").SetAttr("url", server.URL+"/get/file"))
 			reply.Add(slot)
 		default:
@@ -534,8 +558,8 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" {
-		t.Fatalf("upload result url=%q data=%q auth=%q", url, uploaded, gotAuth)
+	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" || gotType != "image/x-required" {
+		t.Fatalf("upload result url=%q data=%q auth=%q type=%q", url, uploaded, gotAuth, gotType)
 	}
 }
 
@@ -714,16 +738,14 @@ func TestFetchMAMPageCapturesWithoutDelivering(t *testing.T) {
 		}
 		queryID := query.Attr("queryid")
 		go func() {
-			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
+			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
 			res := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", queryID).SetAttr("id", "arc-9")
 			forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
 			forwarded.Add(directMessage("captured"))
 			res.Add(forwarded)
 			result.Add(res)
 			conn.in <- result
-			fin := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
-			fin.Add(xmppwire.New(xmppwire.NSMAM, "fin").SetAttr("queryid", queryID).SetAttr("complete", "true"))
-			conn.in <- fin
+			conn.in <- mamFinResult(account.String(), queryID, true, "", "", "")
 		}()
 	}
 	e, _, sink, _ := newTestEngine(conn)
@@ -757,16 +779,14 @@ func TestArchiveCatchUpRunsOnConnectFromStoredCursor(t *testing.T) {
 		}
 		queryID := query.Attr("queryid")
 		go func() {
-			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
+			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
 			res := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", queryID).SetAttr("id", "arc-1")
 			forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
 			forwarded.Add(directMessage("missed"))
 			res.Add(forwarded)
 			result.Add(res)
 			conn.in <- result
-			fin := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", "peer@example.org")
-			fin.Add(xmppwire.New(xmppwire.NSMAM, "fin").SetAttr("queryid", queryID).SetAttr("complete", "true"))
-			conn.in <- fin
+			conn.in <- mamFinResult(account.String(), queryID, true, "", "", "")
 		}()
 	}
 	e, _, sink, store := newTestEngine(conn)
@@ -781,23 +801,6 @@ func TestArchiveCatchUpRunsOnConnectFromStoredCursor(t *testing.T) {
 	sink.mu.Unlock()
 	if event.Body != "hello" || !event.IsMAM {
 		t.Fatalf("catch-up event = %#v", event)
-	}
-}
-
-func TestMAMFinWithoutQueryIDCompletesSoleQuery(t *testing.T) {
-	e, _, _, _ := newTestEngine()
-	e.mu.Lock()
-	ch := make(chan queryResult, 1)
-	e.queries["query-1"] = &mamQuery{result: ch}
-	e.mu.Unlock()
-	e.completeQuery(&xmppwire.MAMFin{Complete: true, Last: "arc-1"})
-	select {
-	case res := <-ch:
-		if res.fin == nil || res.fin.Last != "arc-1" {
-			t.Fatalf("result = %#v", res)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("fin without queryid did not complete the active query")
 	}
 }
 

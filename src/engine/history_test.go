@@ -48,8 +48,14 @@ func (s *archiveServer) onSend(stanza *xmppwire.Element) {
 		return
 	}
 	var with, before, after string
-	if el := query.Child(xmppwire.NSMAM, "with"); el != nil {
-		with = el.Text
+	if form := query.Child(xmppwire.NSDataForm, "x"); form != nil {
+		for _, field := range form.ChildrenNamed(xmppwire.NSDataForm, "field") {
+			if field.Attr("var") == "with" {
+				if value := field.Child(xmppwire.NSDataForm, "value"); value != nil {
+					with = value.Text
+				}
+			}
+		}
 	}
 	max := 0
 	hasBefore := false
@@ -114,20 +120,17 @@ func (s *archiveServer) onSend(stanza *xmppwire.Element) {
 		for _, rec := range window {
 			s.conn.in <- s.result(queryID, rec)
 		}
-		fin := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
-		finEl := xmppwire.New(xmppwire.NSMAM, "fin").SetAttr("queryid", queryID)
-		if complete {
-			finEl.SetAttr("complete", "true")
+		from := stanza.Attr("to")
+		if from == "" {
+			from = account.String()
 		}
+		first, last, count := "", "", ""
 		if len(window) > 0 {
-			set := xmppwire.New(xmppwire.NSMAMRSM, "set")
-			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "first", window[0].id))
-			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "last", window[len(window)-1].id))
-			set.Add(xmppwire.WithText(xmppwire.NSMAMRSM, "count", strconv.Itoa(len(window))))
-			finEl.Add(set)
+			first = window[0].id
+			last = window[len(window)-1].id
+			count = strconv.Itoa(len(window))
 		}
-		fin.Add(finEl)
-		s.conn.in <- fin
+		s.conn.in <- mamFinResult(from, queryID, complete, first, last, count)
 	}()
 }
 

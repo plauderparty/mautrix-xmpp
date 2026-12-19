@@ -85,6 +85,22 @@ func sentTypes(conn *fakeConn) []string {
 	return out
 }
 
+func TestSubscriptionFromBlockedContactIsDiscarded(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	if err := eng.SetBlocked(context.Background(), peer, true); err != nil {
+		t.Fatal(err)
+	}
+	stanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()).SetAttr("type", "subscribe")
+	if !eng.handleSubscriptionPresence(context.Background(), stanza) {
+		t.Fatal("blocked subscription presence was not handled")
+	}
+	if rec, err := store.GetContact(context.Background(), account, peer); err != nil || rec != nil {
+		t.Fatalf("blocked subscription persisted contact %#v, %v", rec, err)
+	}
+}
+
 func TestSubscriptionFromUnknownContactIsNotAutoAccepted(t *testing.T) {
 	store := newContactMemoryStore()
 	conn := newFakeConn()

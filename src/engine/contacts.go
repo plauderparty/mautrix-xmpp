@@ -235,12 +235,21 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 		return false
 	}
 	if !e.validRosterSender(stanza.Attr("from")) {
-		e.log.Warn().Str("from", stanza.Attr("from")).Msg("Ignoring XMPP roster push from an unexpected sender")
+		e.log.Warn().Str("from", stanza.Attr("from")).Msg("Rejecting XMPP roster push from an unexpected sender")
+		if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "auth", "not-authorized")); err != nil {
+			e.log.Debug().Err(err).Msg("Failed to answer unauthorized roster push")
+		}
 		return true
 	}
 	items, err := xmppwire.DecodeRoster(stanza)
+	if err == nil && len(items) != 1 {
+		err = errors.New("roster push must contain exactly one item")
+	}
 	if err != nil {
-		e.log.Warn().Err(err).Msg("Ignoring malformed XMPP roster push")
+		e.log.Warn().Err(err).Msg("Rejecting malformed XMPP roster push")
+		if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "modify", "bad-request")); err != nil {
+			e.log.Debug().Err(err).Msg("Failed to answer malformed roster push")
+		}
 		return true
 	}
 	store := e.contactStore()
@@ -300,6 +309,13 @@ func (e *Engine) handleSubscriptionPresence(ctx context.Context, stanza *xmppwir
 	jid, kind, ok := xmppwire.DecodeSubscriptionPresence(stanza)
 	if !ok || jid.EqualBare(e.cfg.Account) {
 		return false
+	}
+	if blocked, err := e.IsBlocked(ctx, jid); err != nil {
+		e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to check XMPP block list for subscription presence")
+		return true
+	} else if blocked {
+		e.log.Debug().Str("jid", jid.String()).Msg("Ignoring subscription presence from blocked XMPP user")
+		return true
 	}
 	store := e.contactStore()
 	if store == nil {

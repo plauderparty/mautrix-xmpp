@@ -392,6 +392,42 @@ func TestBridgeInboundRichEventsResolveTargetsAndReachMatrix(t *testing.T) {
 	}
 }
 
+func TestBridgeRejectsEditAndRetractionFromDifferentSender(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	now := time.Now().UTC()
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: client.Account,
+		RemoteID: "own-1", RawID: "raw-own", Body: "mine", Timestamp: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []*messaging.Event{
+		{Kind: messaging.EventEdit, Account: client.Account, Chat: chat, Sender: peer,
+			RemoteID: "edit-1", Body: "hijacked", Replaces: "raw-own", Timestamp: now.Add(time.Second)},
+		{Kind: messaging.EventRetraction, Account: client.Account, Chat: chat, Sender: peer,
+			RemoteID: "retract-1", Retracts: "raw-own", Timestamp: now.Add(2 * time.Second)},
+	} {
+		if err := client.HandleEvent(tb.ctx, event); err != nil {
+			t.Fatalf("HandleEvent(%s): %v", event.Kind, err)
+		}
+	}
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.Type == event.EventRedaction {
+			t.Fatal("peer retracted another sender's message")
+		}
+		if evt.Type == event.EventMessage {
+			var content map[string]any
+			_ = json.Unmarshal(evt.Content, &content)
+			if relates, _ := content["m.relates_to"].(map[string]any); relates["rel_type"] == "m.replace" {
+				t.Fatal("peer edited another sender's message")
+			}
+		}
+	}
+}
+
 func TestBridgeUnsolicitedDMCreatesMessageRequestPortal(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -838,9 +874,13 @@ func TestEncryptedSessionStoreRoundTripTamperAndDelete(t *testing.T) {
 	account := identity.MustParseJID("me@example.com")
 	other := identity.MustParseJID("other@example.com")
 	expiry := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+	queued := xmppwire.New(xmppwire.NSClient, "message").SetAttr("to", "peer@example.org").SetAttr("type", "chat")
+	queued.Add(xmppwire.WithText(xmppwire.NSClient, "body", "unacknowledged-secret-body"))
 	original := xmppconn.ResumableSession{
 		StreamID: "secret-stream-id", Account: account.String(), Server: account.Domain,
-		Resource: "phone", Inbound: 7, ExpiresAt: expiry, Lifetime: 10 * time.Minute,
+		Resource: "phone", Inbound: 7, Sent: 1,
+		Unacked:   []xmppconn.ResumableStanza{{Seq: 1, Stanza: queued}},
+		ExpiresAt: expiry, Lifetime: 10 * time.Minute,
 	}
 	if err := store.SaveResumableSession(tb.ctx, account, original); err != nil {
 		t.Fatal(err)
@@ -849,7 +889,7 @@ func TestEncryptedSessionStoreRoundTripTamperAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sealed == "" || strings.Contains(sealed, "secret-stream-id") {
+	if sealed == "" || strings.Contains(sealed, "secret-stream-id") || strings.Contains(sealed, "unacknowledged-secret-body") {
 		t.Fatalf("stream session was not encrypted at rest: %q", sealed)
 	}
 	if storedExpiry.Unix() != expiry.Unix() {
@@ -859,7 +899,9 @@ func TestEncryptedSessionStoreRoundTripTamperAndDelete(t *testing.T) {
 	if err != nil || loaded == nil {
 		t.Fatalf("LoadResumableSession = %#v, %v", loaded, err)
 	}
-	if loaded.StreamID != original.StreamID || loaded.Inbound != original.Inbound || loaded.Resource != original.Resource {
+	if loaded.StreamID != original.StreamID || loaded.Inbound != original.Inbound || loaded.Resource != original.Resource ||
+		loaded.Sent != 1 || len(loaded.Unacked) != 1 || loaded.Unacked[0].Seq != 1 ||
+		loaded.Unacked[0].Stanza == nil || loaded.Unacked[0].Stanza.Child(xmppwire.NSClient, "body") == nil {
 		t.Fatalf("loaded session = %#v, want %#v", loaded, original)
 	}
 	if loaded.ExpiresAt.Unix() != expiry.Unix() {
@@ -2041,8 +2083,8 @@ func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
 		)
 		conn.enqueue(mustParseTestElement(t, resultXML))
 		finXML := fmt.Sprintf(
-			`<message xmlns='jabber:client' from='%s' to='me@example.com'><fin xmlns='urn:xmpp:mam:2' queryid='%s' complete='true'><set xmlns='http://jabber.org/protocol/rsm'><first>arc-old</first><last>arc-reply</last><count>2</count></set></fin></message>`,
-			client.Account, queryID,
+			`<iq xmlns='jabber:client' type='result' id='%s' from='%s'><fin xmlns='urn:xmpp:mam:2' complete='true'><set xmlns='http://jabber.org/protocol/rsm'><first>arc-old</first><last>arc-reply</last><count>2</count></set></fin></iq>`,
+			queryID, client.Account,
 		)
 		conn.enqueue(mustParseTestElement(t, finXML))
 	})
@@ -2122,12 +2164,12 @@ func TestBridgeBackfillFetchesMAMPageAndStoresCursor(t *testing.T) {
 			queryID := stanza.Attr("id")
 			resultXML := fmt.Sprintf(
 				`<message xmlns='jabber:client' from='%s' to='me@example.com'><result xmlns='urn:xmpp:mam:2' queryid='%s' id='archive-1'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='2023-11-14T22:13:20Z'/><message xmlns='jabber:client' from='%s/phone' to='me@example.com' type='chat'><body>Archived message</body></message></forwarded></result></message>`,
-				peer.String(), queryID, peer.String(),
+				client.Account, queryID, peer.String(),
 			)
 			conn.enqueue(mustParseTestElement(t, resultXML))
 			finXML := fmt.Sprintf(
-				`<message xmlns='jabber:client' from='%s' to='me@example.com'><fin xmlns='urn:xmpp:mam:2' queryid='%s' complete='true'><set xmlns='http://jabber.org/protocol/rsm'><first>archive-1</first><last>archive-1</last><count>1</count></set></fin></message>`,
-				peer.String(), queryID,
+				`<iq xmlns='jabber:client' type='result' id='%s' from='%s'><fin xmlns='urn:xmpp:mam:2' complete='true'><set xmlns='http://jabber.org/protocol/rsm'><first>archive-1</first><last>archive-1</last><count>1</count></set></fin></iq>`,
+				queryID, client.Account,
 			)
 			conn.enqueue(mustParseTestElement(t, finXML))
 		})

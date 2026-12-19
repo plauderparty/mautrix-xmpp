@@ -46,7 +46,7 @@ func TestDecodeDirectMessageWithExtensions(t *testing.T) {
 	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat" id="raw-1">
 		<body>Hello</body>
 		<origin-id xmlns="urn:xmpp:sid:0" id="origin-1"/>
-		<stanza-id xmlns="urn:xmpp:sid:0" by="example.org" id="stanza-1"/>
+		<stanza-id xmlns="urn:xmpp:sid:0" by="me@example.com" id="stanza-1"/>
 		<reply xmlns="urn:xmpp:reply:0" to="peer@example.org" id="earlier"/>
 		<markable xmlns="urn:xmpp:chat-markers:0"/>
 		<request xmlns="urn:xmpp:receipts"/>
@@ -104,15 +104,17 @@ func TestDecodeCarbonSharesIdentifiers(t *testing.T) {
 }
 
 func TestDecodeMAMResult(t *testing.T) {
-	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com">
+	el := parseXML(t, `<message xmlns="jabber:client" from="me@example.com" to="me@example.com">
 		<result xmlns="urn:xmpp:mam:2" queryid="q1" id="archive-1"><forwarded xmlns="urn:xmpp:forward:0">
 			<delay xmlns="urn:xmpp:delay" stamp="2023-11-14T22:13:20Z"/>
 			<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat">
-				<body>Archived</body><stanza-id xmlns="urn:xmpp:sid:0" by="example.org" id="stanza-1"/>
+				<body>Archived</body><stanza-id xmlns="urn:xmpp:sid:0" by="me@example.com" id="stanza-1"/>
 			</message>
 		</forwarded></result>
 	</message>`)
-	ev, err := DecodeMessage(el, directOpts())
+	opts := directOpts()
+	opts.MAM = &MAMContext{QueryID: "q1", Archive: identity.MustParseJID("me@example.com")}
+	ev, err := DecodeMessage(el, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +240,7 @@ func TestBuildReactionsAndRetraction(t *testing.T) {
 }
 
 func TestMAMFinAndQuery(t *testing.T) {
-	fin, ok := DecodeMAMFin(parseXML(t, `<message from="peer@example.org"><fin xmlns="urn:xmpp:mam:2" complete="true"><set xmlns="http://jabber.org/protocol/rsm"><first>a</first><last>b</last><count>2</count></set></fin></message>`))
+	fin, ok := DecodeMAMFin(parseXML(t, `<iq type="result" id="q1" from="me@example.com"><fin xmlns="urn:xmpp:mam:2" complete="true"><set xmlns="http://jabber.org/protocol/rsm"><first>a</first><last>b</last><count>2</count></set></fin></iq>`))
 	if !ok || !fin.Complete || fin.QueryID != "" || fin.First != "a" || fin.Last != "b" || fin.Count != 2 {
 		t.Fatalf("fin = %#v, %v", fin, ok)
 	}
@@ -303,11 +305,11 @@ func TestMalformedSenderRejected(t *testing.T) {
 
 func TestDecodeMUCSubject(t *testing.T) {
 	room := identity.MustParseJID("room@conference.example.org")
-	gotRoom, subject, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject>Planning</subject></message>`))
+	gotRoom, subject, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="groupchat"><subject>Planning</subject></message>`))
 	if err != nil || !ok || !gotRoom.EqualBare(room) || subject != "Planning" {
 		t.Fatalf("subject = %q, %v, %v", subject, ok, err)
 	}
-	_, subject, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject></subject></message>`))
+	_, subject, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="groupchat"><subject></subject></message>`))
 	if err != nil || !ok || subject != "" {
 		t.Fatalf("cleared subject = %q, %v, %v", subject, ok, err)
 	}

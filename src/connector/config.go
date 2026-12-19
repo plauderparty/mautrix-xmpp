@@ -14,7 +14,6 @@ var ExampleConfig string
 type Config struct {
 	AllowHTTPAttachments bool     `yaml:"allow_http_attachments"`
 	AllowRealJID         bool     `yaml:"allow_real_jid"`
-	OpenDMs              bool     `yaml:"open_dms"`
 	AutoReceipts         bool     `yaml:"auto_receipts"`
 	EncryptionKeyFile    string   `yaml:"encryption_key_file"`
 	PendingTimeout       Duration `yaml:"pending_timeout"`

@@ -1,0 +1,133 @@
+package connector
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+var (
+	_ bridgev2.UserBlockingNetworkAPI            = (*XMPPClient)(nil)
+	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*XMPPClient)(nil)
+	_ engine.BlocklistSink                       = (*XMPPClient)(nil)
+)
+
+// HandleMatrixBlockUser persists a per-account XMPP block and synchronizes it
+// with XEP-0191 when the server supports blocking. Local enforcement still
+// succeeds when the account is offline or the server lacks XEP-0191.
+func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
+	if msg == nil || msg.Portal == nil || msg.Content == nil {
+		return bridgev2.RespError(mautrix.MBadJSON.WithMessage("Missing block request"))
+	}
+	chat, err := parsePortalID(msg.Portal.ID)
+	if err != nil {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
+	}
+	if chat.Kind != messaging.ChatDirect {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Blocking XMPP users is only supported in direct chats"))
+	}
+	if c.Engine == nil || !c.loggedIn.Load() {
+		return bridgev2.ErrNotLoggedIn
+	}
+	if msg.Content.ReportSpam {
+		c.UserLogin.Log.Debug().Str("jid", chat.Peer.String()).Msg("Ignoring unsupported XMPP spam reporting flag; blocking user locally")
+	}
+	if err := c.Engine.SetBlocked(ctx, chat.Peer.Bare(), msg.Content.Block); err != nil {
+		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not update the XMPP block list")
+	}
+	return nil
+}
+
+// HandleMatrixAcceptMessageRequest validates an accepted message request. XMPP
+// has no network-side request handshake, so accepting is bridge bookkeeping;
+// bridgev2 clears and persists portal.MessageRequest after this returns nil.
+func (c *XMPPClient) HandleMatrixAcceptMessageRequest(_ context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	if msg == nil || msg.Portal == nil {
+		return nil
+	}
+	chat, err := parsePortalID(msg.Portal.ID)
+	if err != nil {
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
+	}
+	if chat.Kind != messaging.ChatDirect {
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Message requests are only supported in direct chats"))
+	}
+	return nil
+}
+
+// HandleBlocklistChange updates an existing Matrix portal when a block or
+// unblock originated on the XMPP server (a push or reconnect reconciliation).
+// It only queues bridge work and never performs Matrix network I/O from the
+// engine goroutine.
+func (c *XMPPClient) HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error {
+	if jid.IsZero() || jid.Local == "" || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
+		return nil
+	}
+	peer := jid.Bare()
+	chat := messaging.DirectChat(peer)
+	key := portalKey(c.UserLogin.ID, chat)
+	portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+	if err != nil {
+		return fmt.Errorf("find direct portal for block state update: %w", err)
+	}
+	if portal == nil || portal.UserBlocked == blocked {
+		return nil
+	}
+	state := blocked
+	c.queueChatInfoChange(key, &bridgev2.ChatInfo{UserBlocked: &state}, "block_state_update")
+	return nil
+}
+
+func (c *XMPPClient) queueChatInfoChange(key networkid.PortalKey, info *bridgev2.ChatInfo, action string) {
+	c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key, OnlyExisting: true,
+			Timestamp: time.Now().UTC(),
+			Sender:    bridgev2.EventSender{Sender: c.GetUserID(), SenderLogin: c.UserLogin.ID},
+			LogContext: func(lc zerolog.Context) zerolog.Context {
+				return lc.Str("xmpp_action", action)
+			},
+		},
+		ChatInfoChange: &bridgev2.ChatInfoChange{ChatInfo: info},
+	})
+}
+
+func (c *XMPPClient) checkDirectNotBlocked(ctx context.Context, chat messaging.Chat) error {
+	if chat.Kind != messaging.ChatDirect || c.Engine == nil {
+		return nil
+	}
+	blocked, err := c.Engine.IsBlocked(ctx, chat.Peer.Bare())
+	if err != nil {
+		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not check the XMPP block list")
+	}
+	if blocked {
+		return bridgev2.WrapErrorInStatus(engine.ErrRecipientBlocked).WithMessage("You have blocked this XMPP user. Unblock them before sending messages.")
+	}
+	return nil
+}
+
+func (c *XMPPClient) eventDirectBlocked(ctx context.Context, ev *messaging.Event) (bool, error) {
+	if c.Engine == nil || ev == nil || ev.Chat.Kind != messaging.ChatDirect {
+		return false, nil
+	}
+	blocked, err := c.Engine.IsBlocked(ctx, ev.Chat.Peer.Bare())
+	if err != nil || blocked {
+		return blocked, err
+	}
+	if !ev.Sender.IsZero() && !ev.Sender.Bare().EqualBare(c.Account) {
+		sender := ev.Sender.Bare()
+		sender.Resource = ev.SenderResource
+		blocked, err = c.Engine.IsBlocked(ctx, sender)
+	}
+	return blocked, err
+}

@@ -130,7 +130,6 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "encryption_key_file")
 	helper.Copy(up.Bool, "allow_http_attachments")
 	helper.Copy(up.Bool, "allow_real_jid")
-	helper.Copy(up.Bool, "open_dms")
 	helper.Copy(up.Bool, "auto_receipts")
 	helper.Copy(up.Str, "pending_timeout")
 	helper.Copy(up.Int, "backfill_count")

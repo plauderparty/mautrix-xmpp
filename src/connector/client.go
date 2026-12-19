@@ -262,16 +262,18 @@ func (c *XMPPClient) HandleConnectionState(_ context.Context, state engine.State
 
 func (c *XMPPClient) GetCapabilities(_ context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
 	isGroup := false
+	isDirect := false
 	if portal != nil {
 		chat, err := parsePortalID(portal.ID)
 		isGroup = err == nil && chat.Kind == messaging.ChatGroup
+		isDirect = err == nil && chat.Kind == messaging.ChatDirect
 	}
 	files := &event.FileFeatures{
 		MimeTypes: map[string]event.CapabilitySupportLevel{"*/*": event.CapLevelFullySupported},
 		Caption:   event.CapLevelFullySupported, MaxCaptionLength: messaging.MaxBodyBytes,
 		MaxSize: media.DefaultMaxFileSize,
 	}
-	return &event.RoomFeatures{
+	features := &event.RoomFeatures{
 		MaxTextLength:       messaging.MaxBodyBytes,
 		Reply:               event.CapLevelFullySupported,
 		Edit:                event.CapLevelFullySupported,
@@ -294,11 +296,19 @@ func (c *XMPPClient) GetCapabilities(_ context.Context, portal *bridgev2.Portal)
 			event.FmtBlockquote: event.CapLevelFullySupported, event.FmtInlineLink: event.CapLevelFullySupported,
 		},
 	}
+	if isDirect {
+		features.BlockUser = true
+		features.MessageRequest = &event.MessageRequestFeatures{
+			AcceptWithMessage: event.CapLevelPartialSupport,
+			AcceptWithButton:  event.CapLevelFullySupported,
+		}
+	}
+	return features
 }
 
 func databaseRoomTypeDM() database.RoomType { return database.RoomTypeDM }
 
-func (c *XMPPClient) GetChatInfo(_ context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
 	chat, err := parsePortalID(portal.ID)
 	if err != nil {
 		return nil, err
@@ -321,6 +331,16 @@ func (c *XMPPClient) GetChatInfo(_ context.Context, portal *bridgev2.Portal) (*b
 	if chat.Kind == messaging.ChatDirect {
 		dm := databaseRoomTypeDM()
 		info.Type = &dm
+		messageRequest := portal.MessageRequest
+		info.MessageRequest = &messageRequest
+		blocked := false
+		if c.Engine != nil {
+			blocked, err = c.Engine.IsBlocked(ctx, chat.Peer.Bare())
+			if err != nil {
+				return nil, fmt.Errorf("load XMPP block state: %w", err)
+			}
+		}
+		info.UserBlocked = &blocked
 		if !chat.Peer.EqualBare(c.Account) {
 			uid := networkid.UserID(identity.UserID(chat.Peer))
 			info.Members.MemberMap.Set(bridgev2.ChatMember{
@@ -393,8 +413,16 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 		key := portalKey(c.UserLogin.ID, chat)
 		name := peer.String()
 		dm := databaseRoomTypeDM()
+		messageRequest := false
+		blocked := false
+		if c.Engine != nil {
+			blocked, err = c.Engine.IsBlocked(ctx, peer.Bare())
+			if err != nil {
+				return nil, fmt.Errorf("load XMPP block state: %w", err)
+			}
+		}
 		info := &bridgev2.ChatInfo{
-			Name: &name, Type: &dm,
+			Name: &name, Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
 			Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
 				EventSender: bridgev2.EventSender{Sender: userID}, Membership: event.MembershipJoin,
 			})},

@@ -14,10 +14,6 @@ allow_http_attachments: false
 # occupants use room-scoped nick identities even in non-anonymous rooms.
 allow_real_jid: true
 
-# Create Matrix rooms for direct messages from XMPP users who are not already
-# bridged. Disabled by default because XMPP direct messages can be unsolicited.
-open_dms: false
-
 # Send XEP-0184 delivery receipts automatically for incoming direct messages
 # that request one.
 auto_receipts: true

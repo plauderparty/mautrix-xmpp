@@ -26,11 +26,18 @@ var (
 	_ bridgev2.TypingHandlingNetworkAPI      = (*XMPPClient)(nil)
 )
 
-func (c *XMPPClient) readyForSend(portal *bridgev2.Portal) (messaging.Chat, error) {
+func (c *XMPPClient) readyForSend(ctx context.Context, portal *bridgev2.Portal) (messaging.Chat, error) {
 	if !c.loggedIn.Load() || c.Engine == nil {
 		return messaging.Chat{}, bridgev2.ErrNotLoggedIn
 	}
-	return parsePortalID(portal.ID)
+	chat, err := parsePortalID(portal.ID)
+	if err != nil {
+		return messaging.Chat{}, err
+	}
+	if err := c.checkDirectNotBlocked(ctx, chat); err != nil {
+		return messaging.Chat{}, err
+	}
+	return chat, nil
 }
 
 func (c *XMPPClient) controlOriginID(chat messaging.Chat, kind, matrixEventID string) string {
@@ -49,7 +56,7 @@ func (c *XMPPClient) enqueueControl(ctx context.Context, chat messaging.Chat, ev
 }
 
 func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -77,7 +84,7 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 }
 
 func (c *XMPPClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -107,7 +114,7 @@ func (c *XMPPClient) PreHandleMatrixReaction(_ context.Context, msg *bridgev2.Ma
 }
 
 func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +150,7 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 }
 
 func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -194,7 +201,7 @@ func sortedReactionValues(set map[string]string) []string {
 }
 
 func (c *XMPPClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -213,7 +220,7 @@ func (c *XMPPClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 }
 
 func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
 	}
@@ -280,7 +287,7 @@ var (
 
 // HandleMatrixRoomTopic maps a Matrix topic change to a MUC subject change.
 func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.MatrixRoomTopic) (bool, error) {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return false, err
 	}
@@ -303,7 +310,7 @@ func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.Ma
 // HandleMatrixRoomName updates the MUC's configured name. The portal remains
 // keyed by the immutable room JID, so renaming never changes the mapping.
 func (c *XMPPClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
-	chat, err := c.readyForSend(msg.Portal)
+	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return false, err
 	}

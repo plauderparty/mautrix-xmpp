@@ -33,7 +33,7 @@ import (
 )
 
 func TestBridgeInboundDirectMessageCreatesPortalAndDeliversOnce(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -69,7 +69,7 @@ func TestBridgeInboundDirectMessageCreatesPortalAndDeliversOnce(t *testing.T) {
 }
 
 func TestBridgeOutboundMessageIsPersistedBeforePendingCompletion(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	if err := client.HandleEvent(tb.ctx, &messaging.Event{
@@ -134,7 +134,7 @@ func TestBridgeOutboundMessageIsPersistedBeforePendingCompletion(t *testing.T) {
 }
 
 func TestBridgePendingSendSuccessDoesNotDuplicateMatrixEvent(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	if err := client.HandleEvent(tb.ctx, &messaging.Event{
@@ -194,7 +194,7 @@ func TestBridgePendingSendSuccessDoesNotDuplicateMatrixEvent(t *testing.T) {
 }
 
 func TestBridgeInboundRichEventsResolveTargetsAndReachMatrix(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
@@ -262,53 +262,249 @@ func TestBridgeInboundRichEventsResolveTargetsAndReachMatrix(t *testing.T) {
 	}
 }
 
-func TestBridgeUnsolicitedDMRequiresOpenDMsButExistingPortalStillBridges(t *testing.T) {
+func TestBridgeUnsolicitedDMCreatesMessageRequestPortal(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	send := func(id, body string) {
-		t.Helper()
-		if err := client.HandleEvent(tb.ctx, &messaging.Event{
-			Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
-			RemoteID: id, Body: body, Timestamp: time.Now().UTC(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	send("ignored-1", "not allowed")
-	if events := tb.matrix.snapshotEvents(); len(events) != 0 {
-		t.Fatalf("unsolicited DM created events with open_dms disabled: %#v", events)
-	}
-	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
-	if err != nil {
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "request-1", RawID: "raw-request-1", Body: "hello stranger", Timestamp: time.Now().UTC(),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if portal != nil {
-		t.Fatal("unsolicited DM created a portal with open_dms disabled")
-	}
-
-	tb.connector.Config.OpenDMs = true
-	send("allowed-1", "first")
-	portal, err = tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
 	if err != nil || portal == nil {
-		t.Fatalf("portal after allowed DM = %#v, %v", portal, err)
+		t.Fatalf("portal after unsolicited DM = %#v, %v", portal, err)
 	}
-	tb.connector.Config.OpenDMs = false
-	send("allowed-2", "second in existing room")
+	if !portal.MessageRequest {
+		t.Fatal("unsolicited DM portal was not marked as a message request")
+	}
+	if portal.UserBlocked {
+		t.Fatal("new unsolicited DM portal is blocked")
+	}
+	info, err := client.GetChatInfo(tb.ctx, portal)
+	if err != nil || info.MessageRequest == nil || !*info.MessageRequest || info.UserBlocked == nil || *info.UserBlocked {
+		t.Fatalf("DM chat info = %#v, %v", info, err)
+	}
 	messages := 0
 	for _, evt := range tb.matrix.snapshotEvents() {
 		if evt.Type == event.EventMessage {
 			messages++
 		}
 	}
-	if messages != 2 {
-		t.Fatalf("messages = %d, want both allowed messages", messages)
+	if messages != 1 {
+		t.Fatalf("unsolicited DM delivered %d messages, want 1", messages)
+	}
+}
+
+func TestBridgeAcceptMessageRequestAndMessageAutoAccepts(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
+	})
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	sendFrom := func(peer identity.JID, id, body string) {
+		t.Helper()
+		if err := client.HandleEvent(tb.ctx, &messaging.Event{
+			Kind: messaging.EventMessage, Account: client.Account, Chat: messaging.DirectChat(peer),
+			Sender: peer, RemoteID: id, RawID: "raw-" + id, Body: body, Timestamp: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := identity.MustParseJID("peer@example.org")
+	sendFrom(peer, "req-1", "first")
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer)))
+	if err != nil || !portal.MessageRequest {
+		t.Fatalf("portal message request = %#v, %v", portal, err)
+	}
+	accept := &event.Event{
+		ID: "$accept:test", Sender: "@alice:test", RoomID: portal.MXID,
+		Type: event.BeeperAcceptMessageRequest, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Parsed: &event.BeeperAcceptMessageRequestEventContent{}},
+	}
+	if res := tb.bridge.QueueMatrixEvent(tb.ctx, accept); !res.Success {
+		t.Fatalf("accept message request failed: %#v", res)
+	}
+	fresh, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer)))
+	if err != nil || fresh.MessageRequest {
+		t.Fatalf("portal after explicit accept = %#v, %v", fresh, err)
+	}
+
+	// Sending a Matrix message in another request room implicitly accepts it.
+	peer2 := identity.MustParseJID("peer2@example.org")
+	sendFrom(peer2, "req-2", "hello")
+	portal2, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer2)))
+	if err != nil || !portal2.MessageRequest {
+		t.Fatalf("second portal message request = %#v, %v", portal2, err)
+	}
+	reply := &event.Event{
+		ID: "$reply:test", Sender: "@alice:test", RoomID: portal2.MXID,
+		Type: event.EventMessage, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgText, Body: "reply"}},
+	}
+	if res := tb.bridge.QueueMatrixEvent(tb.ctx, reply); !res.Success {
+		t.Fatalf("reply in message request failed: %#v", res)
+	}
+	fresh2, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer2)))
+	if err != nil || fresh2.MessageRequest {
+		t.Fatalf("portal after reply auto-accept = %#v, %v", fresh2, err)
+	}
+
+	// Replying from another XMPP client also accepts a pending request.
+	peer3 := identity.MustParseJID("peer3@example.org")
+	sendFrom(peer3, "req-3", "hello")
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: messaging.DirectChat(peer3),
+		Sender: client.Account, RemoteID: "own-reply", RawID: "raw-own-reply", OriginID: "origin-own-reply",
+		Body: "reply from phone", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fresh3, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer3)))
+	if err != nil || fresh3.MessageRequest {
+		t.Fatalf("portal after own XMPP reply = %#v, %v", fresh3, err)
+	}
+}
+
+func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
+	})
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "before-block", RawID: "raw-before-block", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	countMessages := func() int {
+		count := 0
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type == event.EventMessage {
+				count++
+			}
+		}
+		return count
+	}
+	beforeMessages := countMessages()
+
+	blockReq := &event.Event{
+		ID: "$block:test", Sender: "@alice:test", RoomID: portal.MXID,
+		Type: event.BeeperBlockUser, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Parsed: &event.BeeperBlockUserEventContent{Block: true}},
+	}
+	if res := tb.bridge.QueueMatrixEvent(tb.ctx, blockReq); !res.Success {
+		t.Fatalf("block event failed: %#v", res)
+	}
+	fresh, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil || !fresh.UserBlocked {
+		t.Fatalf("portal after block = %#v, %v", fresh, err)
+	}
+	if blocked, err := client.Engine.IsBlocked(tb.ctx, peer); err != nil || !blocked {
+		t.Fatalf("engine block state = %v, %v", blocked, err)
+	}
+	info, err := client.GetChatInfo(tb.ctx, fresh)
+	if err != nil || info.UserBlocked == nil || !*info.UserBlocked {
+		t.Fatalf("blocked chat info = %#v, %v", info, err)
+	}
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "while-blocked", RawID: "raw-while-blocked", Body: "blocked", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := countMessages(); got != beforeMessages {
+		t.Fatalf("blocked inbound created %d new Matrix messages", got-beforeMessages)
+	}
+	if _, err := client.HandleMatrixMessage(tb.ctx, &bridgev2.MatrixMessage{
+		MatrixEventBase: bridgev2.MatrixEventBase[*event.MessageEventContent]{
+			Event:   &event.Event{ID: "$blocked-send:test", Sender: "@alice:test", RoomID: portal.MXID},
+			Content: &event.MessageEventContent{MsgType: event.MsgText, Body: "not allowed"},
+			Portal:  fresh,
+		},
+	}); err == nil {
+		t.Fatal("outbound message to blocked peer was accepted")
+	}
+
+	unblockReq := &event.Event{
+		ID: "$unblock:test", Sender: "@alice:test", RoomID: portal.MXID,
+		Type: event.BeeperBlockUser, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Parsed: &event.BeeperBlockUserEventContent{Block: false}},
+	}
+	if res := tb.bridge.QueueMatrixEvent(tb.ctx, unblockReq); !res.Success {
+		t.Fatalf("unblock event failed: %#v", res)
+	}
+	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil || fresh.UserBlocked {
+		t.Fatalf("portal after unblock = %#v, %v", fresh, err)
+	}
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "after-unblock", RawID: "raw-after-unblock", Body: "back", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := countMessages(); got != beforeMessages+1 {
+		t.Fatalf("post-unblock messages = %d, want %d", got, beforeMessages+1)
+	}
+	var bodies []string
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.Type != event.EventMessage {
+			continue
+		}
+		var content event.MessageEventContent
+		_ = json.Unmarshal(evt.Content, &content)
+		bodies = append(bodies, content.Body)
+	}
+	foundBack := false
+	for _, body := range bodies {
+		if body == "back" {
+			foundBack = true
+		}
+	}
+	if !foundBack {
+		t.Fatalf("post-unblock message not delivered; bodies=%v", bodies)
+	}
+
+	if err := client.HandleBlocklistChange(tb.ctx, peer, true); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil || !fresh.UserBlocked {
+		t.Fatalf("external block state update did not reach portal: %#v, %v", fresh, err)
+	}
+	if err := client.HandleBlocklistChange(tb.ctx, peer, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil || fresh.UserBlocked {
+		t.Fatalf("external unblock state update did not reach portal: %#v, %v", fresh, err)
+	}
+
+	dmCaps := client.GetCapabilities(tb.ctx, portal)
+	if !dmCaps.BlockUser || dmCaps.MessageRequest == nil || dmCaps.MessageRequest.AcceptWithMessage != event.CapLevelPartialSupport {
+		t.Fatalf("DM block/message-request capabilities = %#v", dmCaps)
+	}
+	group := identity.MustParseJID("room@conference.example.org")
+	groupPortal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.GroupChat(group)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupCaps := client.GetCapabilities(tb.ctx, groupPortal)
+	if groupCaps.BlockUser || groupCaps.MessageRequest != nil {
+		t.Fatalf("group portal advertised direct-only capabilities: %#v", groupCaps)
 	}
 }
 
 func TestBridgeMatrixControlsQueueTypedOutboundEvents(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
@@ -1029,7 +1225,7 @@ func TestPasswordLoginRejectsInvalidInputBeforeProbe(t *testing.T) {
 }
 
 func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
@@ -1109,6 +1305,9 @@ func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
 	if resp.Chat == nil || resp.Chat.PortalKey.Receiver != client.UserLogin.ID || resp.Chat.PortalKey.ID != "dm:bob@example.org" {
 		t.Fatalf("resolve with chat = %#v", resp)
 	}
+	if resp.Chat.PortalInfo == nil || resp.Chat.PortalInfo.MessageRequest == nil || *resp.Chat.PortalInfo.MessageRequest {
+		t.Fatalf("explicit chat portal info should not be a message request: %#v", resp.Chat.PortalInfo)
+	}
 	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, resp.Chat.PortalKey)
 	if err != nil || portal == nil || portal.OtherUserID != resp.UserID {
 		t.Fatalf("saved resolved portal = %#v, %v", portal, err)
@@ -1165,7 +1364,6 @@ func TestBridgeInboundAttachmentDownloadsAndUploadsToMatrix(t *testing.T) {
 	}))
 	defer server.Close()
 	tb := newTestBridge(t, func(c *Config) {
-		c.OpenDMs = true
 		c.AllowHTTPAttachments = true
 	})
 	// The test server listens on loopback; production keeps AllowPrivate off.
@@ -1375,7 +1573,7 @@ func TestBridgeMatrixInviteHandlingPersistsAndRejects(t *testing.T) {
 }
 
 func TestBridgeOutboundMessageCompletesThroughEngineWithoutDuplicate(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
@@ -1514,7 +1712,7 @@ func TestBridgeSmallLifecycleAndMetadataHelpers(t *testing.T) {
 }
 
 func TestBridgeMatrixMediaAndAvatarErrorPaths(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
@@ -1776,7 +1974,7 @@ func TestBridgeInboundGroupMessageNeverLeaksHiddenRealJID(t *testing.T) {
 }
 
 func TestBridgeMatrixReactionRemoveQueuesRemainingSet(t *testing.T) {
-	tb := newTestBridge(t, func(c *Config) { c.OpenDMs = true })
+	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)

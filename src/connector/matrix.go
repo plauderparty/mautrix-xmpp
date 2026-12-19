@@ -26,6 +26,9 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	if err != nil {
 		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
 	}
+	if err := c.checkDirectNotBlocked(ctx, chat); err != nil {
+		return nil, err
+	}
 	if msg.Content == nil {
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Missing message content"))
 	}

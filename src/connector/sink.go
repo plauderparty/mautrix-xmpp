@@ -33,6 +33,11 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 	if ev.Kind == messaging.EventInvite {
 		return c.handleMUCInvite(ctx, ev)
 	}
+	if blocked, err := c.eventDirectBlocked(ctx, ev); err != nil {
+		return fmt.Errorf("check XMPP block list: %w", err)
+	} else if blocked {
+		return nil
+	}
 	key := portalKey(c.UserLogin.ID, ev.Chat)
 	sender, senderID := c.senderFor(ev)
 
@@ -41,26 +46,35 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		return fmt.Errorf("find XMPP portal: %w", err)
 	}
 	isOwn := sender.IsFromMe
-	if existing == nil && ev.Chat.Kind == messaging.ChatDirect && !c.Main.Config.OpenDMs && !isOwn {
-		// Unsolicited XMPP direct messages do not create rooms unless the user
-		// opted in. An existing portal still accepts messages normally.
-		return nil
-	}
 	portal, err := c.Main.br.GetPortalByKey(ctx, key)
 	if err != nil {
 		return fmt.Errorf("create XMPP portal: %w", err)
 	}
-	if ev.Chat.Kind == messaging.ChatDirect && portal.OtherUserID == "" {
-		portal.OtherUserID = networkid.UserID(identity.UserID(ev.Chat.Peer))
-		if err := portal.Save(ctx); err != nil {
-			return fmt.Errorf("save direct portal peer: %w", err)
+	changed := false
+	if ev.Chat.Kind == messaging.ChatDirect {
+		if portal.OtherUserID == "" {
+			portal.OtherUserID = networkid.UserID(identity.UserID(ev.Chat.Peer))
+			changed = true
+		}
+		if existing == nil && !isOwn && !portal.MessageRequest {
+			// An unsolicited inbound direct chat creates a room immediately but
+			// is marked as a message request until accepted or replied to.
+			portal.MessageRequest = true
+			changed = true
 		}
 	}
 	if ev.Chat.Kind == messaging.ChatPM && portal.OtherUserID == "" {
 		portal.OtherUserID = networkid.UserID(mucPMGhostID(ev.Chat))
+		changed = true
+	}
+	if changed {
 		if err := portal.Save(ctx); err != nil {
-			return fmt.Errorf("save private-message portal peer: %w", err)
+			return fmt.Errorf("save XMPP portal state: %w", err)
 		}
+	}
+	if ev.Chat.Kind == messaging.ChatDirect && isOwn && existing != nil && portal.MessageRequest {
+		accepted := false
+		c.queueChatInfoChange(key, &bridgev2.ChatInfo{MessageRequest: &accepted}, "message_request_accepted")
 	}
 
 	if ev.Kind == messaging.EventMessage && ev.RawID != "" && ev.RemoteID != "" {

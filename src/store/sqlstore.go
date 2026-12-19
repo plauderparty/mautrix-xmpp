@@ -22,7 +22,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
-//go:embed schema.sql schema_v3.sql schema_v4.sql schema_v5.sql
+//go:embed schema.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().
@@ -99,11 +99,12 @@ type SQLStore struct {
 }
 
 var (
-	_ reliability.EchoOutbox     = (*SQLStore)(nil)
-	_ reliability.ScopedDeduper  = (*SQLStore)(nil)
-	_ reliability.PortalCleanup  = (*SQLStore)(nil)
-	_ reliability.AccountCleanup = (*SQLStore)(nil)
-	_ reliability.ExpiredCleanup = (*SQLStore)(nil)
+	_ reliability.EchoOutbox           = (*SQLStore)(nil)
+	_ reliability.ScopedDeduper        = (*SQLStore)(nil)
+	_ reliability.DeferredInboundStore = (*SQLStore)(nil)
+	_ reliability.PortalCleanup        = (*SQLStore)(nil)
+	_ reliability.AccountCleanup       = (*SQLStore)(nil)
+	_ reliability.ExpiredCleanup       = (*SQLStore)(nil)
 )
 
 func New(db *dbutil.Database, log zerolog.Logger) *SQLStore {
@@ -717,6 +718,62 @@ func (s *SQLStore) DeleteInbox(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *SQLStore) PutDeferredInbound(ctx context.Context, item reliability.DeferredInboundItem) (bool, error) {
+	if err := item.Validate(); err != nil {
+		return false, err
+	}
+	res, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_deferred_inbound
+		(id, account, chat, payload, created_at) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO NOTHING`,
+		item.ID, item.Account.Bare().String(), item.Portal, string(item.Payload), timeToDB(item.CreatedAt))
+	if err != nil {
+		return false, fmt.Errorf("insert deferred inbound item: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (s *SQLStore) ListDeferredInbound(ctx context.Context, account identity.JID, limit int) ([]reliability.DeferredInboundItem, error) {
+	if account.IsZero() || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.Query(ctx, `SELECT id, account, chat, payload, created_at
+		FROM mautrix_xmpp_deferred_inbound WHERE account = $1
+		ORDER BY created_at, id LIMIT $2`, account.Bare().String(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list deferred inbound items: %w", err)
+	}
+	defer rows.Close()
+	var items []reliability.DeferredInboundItem
+	for rows.Next() {
+		var item reliability.DeferredInboundItem
+		var accountID, payload string
+		var created int64
+		if err := rows.Scan(&item.ID, &accountID, &item.Portal, &payload, &created); err != nil {
+			return nil, err
+		}
+		item.Account, err = identity.ParseJID(accountID)
+		if err != nil {
+			return nil, fmt.Errorf("deferred inbound item has invalid account: %w", err)
+		}
+		item.Payload = []byte(payload)
+		item.CreatedAt = timeFromDB(created)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *SQLStore) DeleteDeferredInbound(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_deferred_inbound WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete deferred inbound item: %w", err)
+	}
+	return nil
+}
+
 func (s *SQLStore) SaveCapabilities(ctx context.Context, account identity.JID, set capabilities.Set) error {
 	if account.IsZero() || set.Entity == "" {
 		return errors.New("capability snapshot requires account and entity")
@@ -954,6 +1011,7 @@ func (s *SQLStore) DeletePortalData(ctx context.Context, account identity.JID, p
 			{`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_outbox WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_inbox WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_deferred_inbound WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_seen WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_refs WHERE login = $1 AND chat = $2`, []any{accountID, portal}},
@@ -993,6 +1051,7 @@ func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) 
 			`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_omemo_accounts WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_inbox WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_deferred_inbound WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_seen WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_mucs WHERE account = $1`,
@@ -1040,6 +1099,7 @@ func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
 			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE created_at < $1 OR job_id NOT IN (SELECT id FROM mautrix_xmpp_outbox WHERE state IN ('queued', 'sending'))`, []any{cutoff(reliability.TerminalOutboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_inbox WHERE created_at < $1`, []any{cutoff(reliability.InboxRetention)}},
+			{`DELETE FROM mautrix_xmpp_deferred_inbound WHERE created_at < $1`, []any{cutoff(reliability.DeferredInboundRetention)}},
 			{`DELETE FROM mautrix_xmpp_invites WHERE updated_at < $1`, []any{cutoff(reliability.InviteRetention)}},
 			{`DELETE FROM mautrix_xmpp_caps WHERE expires_at <= $1`, []any{nowNanos}},
 			{`DELETE FROM mautrix_xmpp_stream_sessions WHERE expires_at <= $1`, []any{nowNanos}},

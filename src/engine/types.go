@@ -87,8 +87,62 @@ type ContactRequestSink interface {
 	HandleContactSubscriptionRequest(ctx context.Context, account, jid identity.JID) error
 }
 
-// ErrRecipientBlocked is returned when a send targets a blocked direct peer.
-var ErrRecipientBlocked = errors.New("recipient is blocked")
+// Send failures use stable sentinel errors so the Matrix connector can choose
+// simple user-facing wording without inspecting protocol-specific error text.
+var (
+	ErrRecipientBlocked        = errors.New("recipient is blocked")
+	ErrOMEMOSetupPending       = errors.New("OMEMO setup is still pending")
+	ErrOMEMONotActive          = errors.New("OMEMO is not active for this account")
+	ErrOMEMONoDevices          = errors.New("OMEMO has no usable recipient devices")
+	ErrOMEMOUnsupportedContent = errors.New("this content cannot be protected with OMEMO")
+	ErrRoomNotJoined           = errors.New("the room containing this conversation is no longer joined")
+	ErrRoomOccupantGone        = errors.New("the room occupant is no longer present")
+	ErrMessageExpired          = errors.New("message expired before it could be sent")
+)
+
+// SendFailureKind categorizes a terminal outbound failure for presentation.
+type SendFailureKind string
+
+const (
+	SendFailureUnknown             SendFailureKind = "unknown"
+	SendFailureBlocked             SendFailureKind = "blocked"
+	SendFailureOMEMOTrust          SendFailureKind = "omemo_trust"
+	SendFailureOMEMOIdentity       SendFailureKind = "omemo_identity"
+	SendFailureOMEMOUnavailable    SendFailureKind = "omemo_unavailable"
+	SendFailureOMEMONoDevices      SendFailureKind = "omemo_no_devices"
+	SendFailureOMEMOUnsupported    SendFailureKind = "omemo_unsupported"
+	SendFailureRoomUnavailable     SendFailureKind = "room_unavailable"
+	SendFailureOccupantUnavailable SendFailureKind = "occupant_unavailable"
+	SendFailureExpired             SendFailureKind = "expired"
+)
+
+// ClassifySendFailure maps a send error to a stable presentation category.
+func ClassifySendFailure(err error) SendFailureKind {
+	switch {
+	case err == nil:
+		return SendFailureUnknown
+	case errors.Is(err, ErrRecipientBlocked):
+		return SendFailureBlocked
+	case errors.Is(err, ErrOMEMOUnsupportedContent):
+		return SendFailureOMEMOUnsupported
+	case errors.Is(err, omemo.ErrUntrusted):
+		return SendFailureOMEMOTrust
+	case errors.Is(err, omemo.ErrIdentityChanged):
+		return SendFailureOMEMOIdentity
+	case errors.Is(err, ErrOMEMONoDevices):
+		return SendFailureOMEMONoDevices
+	case errors.Is(err, ErrOMEMONotActive), errors.Is(err, ErrOMEMOSetupPending):
+		return SendFailureOMEMOUnavailable
+	case errors.Is(err, ErrRoomNotJoined):
+		return SendFailureRoomUnavailable
+	case errors.Is(err, ErrRoomOccupantGone):
+		return SendFailureOccupantUnavailable
+	case errors.Is(err, ErrMessageExpired):
+		return SendFailureExpired
+	default:
+		return SendFailureUnknown
+	}
+}
 
 // ResultSink is optionally implemented by a Sink to receive the final outcome
 // of a send. It is called exactly once for sent, dead, uncertain and abandoned

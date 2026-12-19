@@ -37,10 +37,7 @@ var omemoRequiredPEPFeatures = []string{
 	"http://jabber.org/protocol/pubsub#retrieve-items",
 }
 
-var (
-	ErrOMEMOUnavailable  = errors.New("OMEMO is not available for this account")
-	errOMEMOSetupPending = errors.New("OMEMO setup is still pending")
-)
+var ErrOMEMOUnavailable = errors.New("OMEMO is not available for this account")
 
 // OMEMOStatus is a redacted account state snapshot for commands and tests.
 type OMEMOStatus struct {
@@ -108,6 +105,17 @@ func (e *Engine) notifyOMEMOChatEnabled(ctx context.Context, chat messaging.Chat
 	if !ok || chat.Kind != messaging.ChatDirect {
 		return
 	}
+	key := e.cfg.Account.Bare().String() + "\x00" + chat.PortalID()
+	e.omemoChatNoticeMu.Lock()
+	if e.omemoChatNotices == nil {
+		e.omemoChatNotices = make(map[string]struct{})
+	}
+	if _, already := e.omemoChatNotices[key]; already {
+		e.omemoChatNoticeMu.Unlock()
+		return
+	}
+	e.omemoChatNotices[key] = struct{}{}
+	e.omemoChatNoticeMu.Unlock()
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := sink.HandleOMEMOChatEnabled(sendCtx, e.cfg.Account, chat); err != nil {
@@ -170,7 +178,7 @@ func omemoTransientError(err error) bool {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, ErrNotConnected) || errors.Is(err, ErrOMEMOUnavailable) ||
-		errors.Is(err, xmppconn.ErrAmbiguousSend) || errors.Is(err, errOMEMOSetupPending) || errors.Is(err, io.EOF) ||
+		errors.Is(err, xmppconn.ErrAmbiguousSend) || errors.Is(err, ErrOMEMOSetupPending) || errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
 		return true
@@ -852,6 +860,11 @@ func (e *Engine) autoEnableOMEMO(parent context.Context) {
 	e.omemoAutoMu.Unlock()
 
 	for _, chat := range chats {
+		if e.hasDeferredOMEMOForChat(parent, chat) {
+			// The deferred worker delivers the triggering message first and
+			// sends the chat-enabled notice after it.
+			continue
+		}
 		e.notifyOMEMOChatEnabled(parent, chat)
 	}
 	if attempted && err != nil && omemoTransientError(err) && parent.Err() == nil {

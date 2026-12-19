@@ -77,6 +77,7 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `omemo_accounts`: sealed OMEMO 2/legacy identity and ratchet state plus desired/enabled status, failure generation and one-time notice state
 - `omemo_prepared`: exact encrypted stanza bytes for an outbound job, committed atomically with ratchet advancement
 - `omemo_chats`: sticky per-chat encryption policy
+- `deferred_inbound`: bounded encrypted inbound stanzas waiting for OMEMO setup before acknowledgement is complete
 - `blocks`: per-account blocked JIDs and pending XEP-0191 synchronization state
 - `contacts`: accepted XMPP contacts, pending subscription requests and durable subscription/revocation operations
 - `spaces`: whether a user has joined their personal space and a bounded re-invite state

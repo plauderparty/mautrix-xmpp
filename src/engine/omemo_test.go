@@ -1199,7 +1199,7 @@ func TestOMEMOPendingSetupNeverFallsBackToPlaintext(t *testing.T) {
 		OriginID: "pending-1", Kind: messaging.EventMessage, Body: "must wait", Timestamp: time.Now().UTC(),
 	}
 	_, handled, err := eng.prepareOMEMOSend(context.Background(), nil, reliability.Job{ID: "job-pending"}, ev)
-	if !handled || !errors.Is(err, errOMEMOSetupPending) {
+	if !handled || !errors.Is(err, ErrOMEMOSetupPending) {
 		t.Fatalf("pending setup produced handled=%v err=%v, want setup-pending error", handled, err)
 	}
 }

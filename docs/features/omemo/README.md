@@ -23,9 +23,12 @@ notices. An inbound OMEMO direct message (OMEMO 2 or legacy) adds one narrowly
 scoped trigger: for an account auto-disabled by unsupported PEP or setup
 failure, the bridge retries setup once per failure generation in the background,
 without blocking the receive loop. Explicitly user-disabled accounts and
-integrity/key-file failures never recover automatically. The triggering message
-remains a placeholder; later messages decrypt once recovery succeeds. The user
-can inspect state and retry manually with:
+integrity/key-file failures never recover automatically. The triggering
+encrypted message is retained durably while setup runs; once recovery succeeds
+it is decrypted and delivered in arrival order, followed by the local
+chat-enabled notice. If recovery or decryption ultimately fails, the retained
+message falls back to the normal placeholder. Later messages decrypt normally
+once recovery succeeds. The user can inspect state and retry manually with:
 
 ```text
 !xmpp omemo status [account-jid]
@@ -107,8 +110,10 @@ a pin and session so a reinstalled device can be pinned again.
 - MAM/carbon duplicates are suppressed before ratchet use where identifiers are
   available and always treated as silent duplicates by the ratchet. History
   restore/desync recovery uses `omemo reset` for the affected device.
-- Auto-recovery never rewrites a placeholder already delivered for the message
-  that triggered it; subsequent messages use the recovered account state.
+- Deferred triggering messages are processed in arrival order and are bounded
+  by the same retention and size limits as other inbound work. They never
+  rewrite a placeholder already delivered; failed or expired recovery falls
+  back to the placeholder.
 - One active bridge process per account remains required. OMEMO state uses
   optimistic revisions so a second writer cannot silently fork a ratchet.
 - Skipped keys, device lists, prekeys, and XML/base64/protobuf message sizes
@@ -116,10 +121,11 @@ a pin and session so a reinstalled device can be pinned again.
 
 ## Storage
 
-State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared` and
-`mautrix_xmpp_omemo_chats`. Identity keys, legacy keys, ratchet sessions and
-skipped keys are sealed as one account blob under a key derived from
-`encryption_key_file`; AAD binds the ciphertext to the account JID. Prepared
+State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared`,
+`mautrix_xmpp_omemo_chats` and `mautrix_xmpp_deferred_inbound`. Identity keys,
+legacy keys, ratchet sessions and skipped keys are sealed as one account blob
+under a key derived from `encryption_key_file`; AAD binds the ciphertext to the
+account JID. Prepared
 ciphertext lets retries send identical bytes. Backups need the database and
 matching key file; a mismatched key disables OMEMO instead of generating a new
 identity.

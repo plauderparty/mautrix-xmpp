@@ -144,6 +144,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		return nil
 	}
 	opts.Chat = chat
+	var omemoRec *omemo.StoredAccount
 	if store, ok := e.omemoInfra(); ok && chat.Kind == messaging.ChatDirect {
 		rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 		if loadErr != nil {
@@ -153,6 +154,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			rec = &omemo.StoredAccount{Status: omemo.StatusPending, Desired: omemo.DesiredEnabled}
 		}
 		rec.Normalize()
+		omemoRec = rec
 		if rec.Status == omemo.StatusActive && rec.Sealed != "" && rec.DeviceID != 0 {
 			enc, found, parseErr := xmppwire.DecodeEncryptedInbound(stanza, opts, e.cfg.Account, rec.DeviceID)
 			if found && parseErr == nil && enc.Protocol == omemo.Protocol2 {
@@ -201,11 +203,19 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 	}
 	omemoRecoveryCandidate := false
+	encryptedMarker := ""
+	chatModeBefore := ""
 	if _, ok := e.omemoInfra(); ok {
 		for _, unsupported := range event.Unsupported {
 			if strings.HasPrefix(unsupported, "encrypted:") {
-				if modeErr := e.store.(OMEMOStore).SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); modeErr != nil {
-					e.log.Warn().Err(modeErr).Msg("Failed to persist encrypted OMEMO chat policy")
+				encryptedMarker = unsupported
+				if mode, modeErr := e.store.(OMEMOStore).GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID()); modeErr == nil {
+					chatModeBefore = mode
+				}
+				if chatModeBefore != omemo.ChatPlaintext {
+					if modeErr := e.store.(OMEMOStore).SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); modeErr != nil {
+						e.log.Warn().Err(modeErr).Msg("Failed to persist encrypted OMEMO chat policy")
+					}
 				}
 				omemoRecoveryCandidate = chat.Kind == messaging.ChatDirect && !event.IsMAM &&
 					omemoSupportedMarker(unsupported) && !event.Sender.IsZero() &&
@@ -273,7 +283,32 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 	}
 
+	if encryptedMarker != "" {
+		if waiting, err := e.deferredOMEMOBlocked(ctx, event); err != nil {
+			return fmt.Errorf("%w: %v", ErrStorage, err)
+		} else if waiting {
+			acknowledge(conn, stanza)
+			return nil
+		}
+	}
+
 	if omemoRecoveryCandidate {
+		if deferrable, triggerRecovery := omemoInboundDeferDecision(omemoRec); deferrable {
+			event.RemoteID = assignRemoteID(event)
+			notify := chatModeBefore != omemo.ChatPlaintext &&
+				(triggerRecovery || chatModeBefore != omemo.ChatEncrypted)
+			handled, err := e.deferOMEMOInbound(ctx, stanza, event, triggerRecovery, notify)
+			if err != nil {
+				return err
+			}
+			if handled {
+				if triggerRecovery {
+					e.scheduleOMEMOAutoEnable(ctx, chat)
+				}
+				acknowledge(conn, stanza)
+				return nil
+			}
+		}
 		e.scheduleOMEMOAutoEnable(ctx, chat)
 	}
 

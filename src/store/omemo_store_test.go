@@ -219,3 +219,58 @@ func TestSQLOMEMOCleanupRemovesOrphanPrepared(t *testing.T) {
 		t.Fatal("orphan prepared payload was not cleaned up")
 	}
 }
+
+func TestSQLDeferredInboundLifecycleAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	item := reliability.DeferredInboundItem{
+		ID: "def1", Account: acct, Portal: "dm:peer@example.org",
+		Payload: []byte(`{"stanza":"encrypted"}`), CreatedAt: now,
+	}
+	inserted, err := s.PutDeferredInbound(ctx, item)
+	if err != nil || !inserted {
+		t.Fatalf("put deferred: inserted=%v err=%v", inserted, err)
+	}
+	if inserted, err := s.PutDeferredInbound(ctx, item); err != nil || inserted {
+		t.Fatalf("duplicate deferred: inserted=%v err=%v", inserted, err)
+	}
+	item2 := item
+	item2.ID = "def2"
+	item2.Account = other
+	item2.CreatedAt = now.Add(time.Second)
+	if inserted, err := s.PutDeferredInbound(ctx, item2); err != nil || !inserted {
+		t.Fatalf("put other deferred: inserted=%v err=%v", inserted, err)
+	}
+	items, err := s.ListDeferredInbound(ctx, acct, 10)
+	if err != nil || len(items) != 1 || items[0].ID != "def1" || string(items[0].Payload) != `{"stanza":"encrypted"}` {
+		t.Fatalf("deferred items = %+v err=%v", items, err)
+	}
+	if err := s.DeletePortalData(ctx, acct, item.Portal); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 0 {
+		t.Fatalf("portal cleanup left deferred items: %+v", items)
+	}
+	if items, _ := s.ListDeferredInbound(ctx, other, 10); len(items) != 1 {
+		t.Fatalf("portal cleanup affected another account: %+v", items)
+	}
+	if err := s.DeleteAccountData(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := s.ListDeferredInbound(ctx, other, 10); len(items) != 0 {
+		t.Fatalf("account cleanup left deferred items: %+v", items)
+	}
+	old := item
+	old.ID = "old"
+	old.CreatedAt = now.Add(-reliability.DeferredInboundRetention - time.Hour)
+	if inserted, err := s.PutDeferredInbound(ctx, old); err != nil || !inserted {
+		t.Fatalf("put expired deferred: inserted=%v err=%v", inserted, err)
+	}
+	if err := s.CleanupExpired(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 0 {
+		t.Fatalf("expired deferred item survived cleanup: %+v", items)
+	}
+}

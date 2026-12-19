@@ -45,7 +45,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		return nil, false, nil
 	}
 	if event.Kind != messaging.EventMessage {
-		return nil, true, errors.New("legacy OMEMO only supports plain text messages; this content cannot be protected")
+		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
 	}
 	if len(event.Attachments) > 0 {
 		if err := validateOMEMOAttachments(event); err != nil {
@@ -57,7 +57,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		return nil, true, err
 	}
 	if body == "" {
-		return nil, true, errors.New("legacy OMEMO only supports plain text messages; this content cannot be protected")
+		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
 	}
 	peerJID := event.Chat.Peer.Bare()
 	if !encryptedChat {
@@ -80,17 +80,17 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	}
 	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
 		e.omemoMu.Unlock()
-		return nil, true, errors.New("OMEMO is not active for this account")
+		return nil, true, ErrOMEMONotActive
 	}
 	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
 	e.omemoMu.Unlock()
 	if err != nil {
 		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
-		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+		return nil, true, fmt.Errorf("%w: stored OMEMO state cannot be decrypted", ErrOMEMONotActive)
 	}
 	if acct.Legacy == nil {
 		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "legacy OMEMO state is missing", true)
-		return nil, true, errors.New("legacy OMEMO state is missing")
+		return nil, true, fmt.Errorf("%w: legacy OMEMO state is missing", ErrOMEMONotActive)
 	}
 
 	recipients := make([]legacyRecipient, 0, len(peerDevices)+len(ownLegacyDevices))
@@ -115,7 +115,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		recipients = append(recipients, r)
 	}
 	if len(recipients) == 0 || len(recipients) > omemo.MaxDevices*2 {
-		return nil, true, errors.New("OMEMO has no usable recipient devices")
+		return nil, true, ErrOMEMONoDevices
 	}
 	sort.Slice(recipients, func(i, j int) bool { return recipients[i].key() < recipients[j].key() })
 
@@ -159,17 +159,17 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	}
 	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
 		e.omemoMu.Unlock()
-		return nil, true, errors.New("OMEMO was disabled while preparing the message")
+		return nil, true, fmt.Errorf("%w: OMEMO was disabled while preparing the message", ErrOMEMONotActive)
 	}
 	acct, err = e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
 	if err != nil {
 		e.omemoMu.Unlock()
 		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
-		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+		return nil, true, fmt.Errorf("%w: stored OMEMO state cannot be decrypted", ErrOMEMONotActive)
 	}
 	if acct.Legacy == nil {
 		e.omemoMu.Unlock()
-		return nil, true, errors.New("legacy OMEMO state is missing")
+		return nil, true, fmt.Errorf("%w: legacy OMEMO state is missing", ErrOMEMONotActive)
 	}
 	now := e.cfg.Now()
 	var usable []legacyRecipient
@@ -233,7 +233,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	}
 	if len(usable) == 0 {
 		e.omemoMu.Unlock()
-		return nil, true, errors.New("no usable legacy OMEMO recipient devices")
+		return nil, true, fmt.Errorf("%w: no usable legacy OMEMO recipient devices", ErrOMEMONoDevices)
 	}
 
 	key := make([]byte, 16)

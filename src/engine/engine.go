@@ -90,6 +90,9 @@ type Engine struct {
 	omemoAutoTried      bool
 	omemoAutoGeneration uint64
 	omemoAutoChats      map[string]messaging.Chat
+	omemoDeferredMu     sync.Mutex
+	omemoChatNoticeMu   sync.Mutex
+	omemoChatNotices    map[string]struct{}
 
 	// blockNotifyMu orders block-state mutations with their Matrix portal and
 	// user notifications. It is never held across network I/O. blockMu only
@@ -186,6 +189,11 @@ func (e *Engine) Run(ctx context.Context) {
 	go func() {
 		defer background.Done()
 		e.inboxLoop(runCtx)
+	}()
+	background.Add(1)
+	go func() {
+		defer background.Done()
+		e.deferredInboundLoop(runCtx)
 	}()
 	defer func() {
 		stopBackground()

@@ -14,6 +14,7 @@ const (
 	InboxMaxAttempts          = 20
 	InboxRetryMaxAge          = 24 * time.Hour
 	InboxRetention            = 30 * 24 * time.Hour
+	DeferredInboundRetention  = 30 * 24 * time.Hour
 	InviteRetention           = 30 * 24 * time.Hour
 	TerminalOutboxRetention   = 7 * 24 * time.Hour
 	QueuedOutboxRetention     = 30 * 24 * time.Hour

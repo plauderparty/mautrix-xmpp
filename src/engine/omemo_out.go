@@ -98,7 +98,7 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 	}
 	if chat.Kind != messaging.ChatDirect {
 		if chatMode == omemo.ChatEncrypted {
-			return nil, fmt.Errorf("%w: encrypted group chats are not supported", omemo.ErrUntrusted)
+			return nil, fmt.Errorf("%w: encrypted group chats are not supported", ErrOMEMOUnsupportedContent)
 		}
 		return nil, nil
 	}
@@ -117,12 +117,12 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 	rec.Normalize()
 	if rec.Status != omemo.StatusActive {
 		if chatMode == omemo.ChatEncrypted {
-			return nil, fmt.Errorf("OMEMO is not active for this account (%s)", statusReason(rec))
+			return nil, fmt.Errorf("%w (%s)", ErrOMEMONotActive, statusReason(rec))
 		}
 		if rec.Status == omemo.StatusPending && rec.Desired == omemo.DesiredEnabled {
 			// Setup has not completed yet. Hold the message instead of
 			// falling back to plaintext for a contact whose support is unknown.
-			return nil, errOMEMOSetupPending
+			return nil, ErrOMEMOSetupPending
 		}
 		return nil, nil
 	}
@@ -149,7 +149,7 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 		return &omemoOutboundPlan{chatMode: chatMode, rec: rec, legacyDevices: legacyDevices}, nil
 	}
 	if chatMode == omemo.ChatEncrypted {
-		return nil, errors.New("OMEMO chat has no recipient devices")
+		return nil, ErrOMEMONoDevices
 	}
 	// Peer advertises neither OMEMO version: normal plaintext messaging.
 	return nil, nil
@@ -237,7 +237,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	if rec == nil || rec.Status != omemo.StatusActive || rec.Sealed == "" {
 		e.omemoMu.Unlock()
 		if encryptedChat {
-			return nil, true, errors.New("OMEMO is not active for this account")
+			return nil, true, ErrOMEMONotActive
 		}
 		return nil, false, nil
 	}
@@ -245,7 +245,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	e.omemoMu.Unlock()
 	if err != nil {
 		_ = e.omemoDisable(context.Background(), omemo.ReasonIntegrity, "stored OMEMO state cannot be decrypted", true)
-		return nil, true, errors.New("stored OMEMO state cannot be decrypted")
+		return nil, true, fmt.Errorf("%w: stored OMEMO state cannot be decrypted", ErrOMEMONotActive)
 	}
 
 	recipients := make([]omemoRecipient, 0, len(peerDevices)+len(ownDevices))
@@ -410,7 +410,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	}
 	if len(usable) == 0 {
 		e.omemoMu.Unlock()
-		return nil, true, errors.New("no usable OMEMO recipient devices")
+		return nil, true, ErrOMEMONoDevices
 	}
 
 	contentEl, err := xmppwire.BuildMessageContent(event)

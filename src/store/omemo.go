@@ -208,6 +208,7 @@ func (s *SQLStore) DeleteOMEMOAccount(ctx context.Context, account identity.JID)
 			`DELETE FROM mautrix_xmpp_omemo_prepared WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_omemo_accounts WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_deferred_inbound WHERE account = $1`,
 		} {
 			if _, err := s.Exec(ctx, q, id); err != nil {
 				return err

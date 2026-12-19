@@ -8,7 +8,7 @@ SQLite transactions without making protocol or Matrix policy decisions.
 
 ## Owns
 
-- `sqlstore.go`: outbox jobs, inbound claims, echo markers, references, cursors,
+- `sqlstore.go`: outbox jobs, inbound claims, deferred inbound work, echo markers, references, cursors,
   capabilities, invitations, sessions and account cleanup queries.
 - `lifecycle.go`, `omemo.go`: deletion/cleanup and OMEMO row persistence.
 - `schema*.sql`: immutable numbered migrations managed through `dbutil`.

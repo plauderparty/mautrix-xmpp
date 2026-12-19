@@ -22,37 +22,40 @@ const (
 )
 
 type MemoryStore struct {
-	mu      sync.Mutex
-	jobs    map[string]Job
-	seen    map[string]seenState
-	origins map[string]struct{}
-	mucs    map[string]MUCSubscription
-	cursors map[string]string
-	inbox   map[string]InboxItem
-	blocks  map[string]blocking.Entry
+	mu       sync.Mutex
+	jobs     map[string]Job
+	seen     map[string]seenState
+	origins  map[string]struct{}
+	mucs     map[string]MUCSubscription
+	cursors  map[string]string
+	inbox    map[string]InboxItem
+	deferred map[string]DeferredInboundItem
+	blocks   map[string]blocking.Entry
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		jobs:    make(map[string]Job),
-		seen:    make(map[string]seenState),
-		origins: make(map[string]struct{}),
-		mucs:    make(map[string]MUCSubscription),
-		cursors: make(map[string]string),
-		inbox:   make(map[string]InboxItem),
-		blocks:  make(map[string]blocking.Entry),
+		jobs:     make(map[string]Job),
+		seen:     make(map[string]seenState),
+		origins:  make(map[string]struct{}),
+		mucs:     make(map[string]MUCSubscription),
+		cursors:  make(map[string]string),
+		inbox:    make(map[string]InboxItem),
+		deferred: make(map[string]DeferredInboundItem),
+		blocks:   make(map[string]blocking.Entry),
 	}
 }
 
 var (
-	_ Outbox          = (*MemoryStore)(nil)
-	_ Deduper         = (*MemoryStore)(nil)
-	_ EchoStore       = (*MemoryStore)(nil)
-	_ MUCStore        = (*MemoryStore)(nil)
-	_ CursorStore     = (*MemoryStore)(nil)
-	_ InboxStore      = (*MemoryStore)(nil)
-	_ UncertainOutbox = (*MemoryStore)(nil)
-	_ EchoOutbox      = (*MemoryStore)(nil)
+	_ Outbox               = (*MemoryStore)(nil)
+	_ Deduper              = (*MemoryStore)(nil)
+	_ EchoStore            = (*MemoryStore)(nil)
+	_ MUCStore             = (*MemoryStore)(nil)
+	_ CursorStore          = (*MemoryStore)(nil)
+	_ InboxStore           = (*MemoryStore)(nil)
+	_ DeferredInboundStore = (*MemoryStore)(nil)
+	_ UncertainOutbox      = (*MemoryStore)(nil)
+	_ EchoOutbox           = (*MemoryStore)(nil)
 )
 
 func echoKey(account identity.JID, chat, originID string) string {
@@ -385,6 +388,52 @@ func (m *MemoryStore) DeleteInbox(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.inbox, id)
+	return nil
+}
+
+func (m *MemoryStore) PutDeferredInbound(_ context.Context, item DeferredInboundItem) (bool, error) {
+	if err := item.Validate(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.deferred[item.ID]; exists {
+		return false, nil
+	}
+	item.Payload = append([]byte(nil), item.Payload...)
+	m.deferred[item.ID] = item
+	return true, nil
+}
+
+func (m *MemoryStore) ListDeferredInbound(_ context.Context, account identity.JID, limit int) ([]DeferredInboundItem, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := make([]DeferredInboundItem, 0)
+	for _, item := range m.deferred {
+		if item.Account.Bare().EqualBare(account.Bare()) {
+			item.Payload = append([]byte(nil), item.Payload...)
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.Before(items[j].CreatedAt)
+		}
+		return items[i].ID < items[j].ID
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func (m *MemoryStore) DeleteDeferredInbound(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.deferred, id)
 	return nil
 }
 

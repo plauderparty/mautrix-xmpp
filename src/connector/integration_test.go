@@ -1524,11 +1524,16 @@ func TestBridgeDeleteChatCleansOnlyThatPortal(t *testing.T) {
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
 	otherChat := messaging.DirectChat(identity.MustParseJID("other@example.org"))
-	if err := tb.connector.Store.MarkBridgeOrigin(tb.ctx, client.Account, chat.PortalID(), "origin-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tb.connector.Store.MarkBridgeOrigin(tb.ctx, client.Account, otherChat.PortalID(), "origin-2"); err != nil {
-		t.Fatal(err)
+	now := time.Now().UTC()
+	for i, c := range []messaging.Chat{chat, otherChat} {
+		origin := fmt.Sprintf("origin-%d", i+1)
+		job := reliability.Job{
+			ID: "echo-" + origin, Account: client.Account, Kind: "message", DedupKey: origin,
+			Portal: c.PortalID(), State: reliability.JobQueued, CreatedAt: now, NextAttempt: now, UpdatedAt: now,
+		}
+		if err := tb.connector.Store.EnqueueWithEcho(tb.ctx, job, client.Account, c.PortalID(), origin); err != nil {
+			t.Fatal(err)
+		}
 	}
 	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
 	if err != nil {

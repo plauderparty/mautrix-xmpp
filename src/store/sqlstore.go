@@ -516,15 +516,6 @@ func (s *SQLStore) Release(ctx context.Context, keys []string) error {
 	return nil
 }
 
-func (s *SQLStore) MarkBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) error {
-	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_bridge_origins (account, chat, origin_id, created_at)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (account, chat, origin_id) DO NOTHING`, account.Bare().String(), chat, originID, timeToDB(time.Now()))
-	if err != nil {
-		return fmt.Errorf("mark bridge origin: %w", err)
-	}
-	return nil
-}
-
 func (s *SQLStore) IsBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) (bool, error) {
 	var one int
 	err := s.QueryRow(ctx, `SELECT 1 FROM mautrix_xmpp_bridge_origins WHERE account = $1 AND chat = $2 AND origin_id = $3`,

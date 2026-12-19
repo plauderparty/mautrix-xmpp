@@ -59,16 +59,6 @@ func echoKey(account identity.JID, chat, originID string) string {
 	return account.Bare().String() + "\x00" + chat + "\x00" + originID
 }
 
-func (m *MemoryStore) MarkBridgeOrigin(_ context.Context, account identity.JID, chat, originID string) error {
-	if account.IsZero() || chat == "" || originID == "" {
-		return errors.New("bridge origin mark requires account, chat and origin ID")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.origins[echoKey(account, chat, originID)] = struct{}{}
-	return nil
-}
-
 func (m *MemoryStore) IsBridgeOrigin(_ context.Context, account identity.JID, chat, originID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

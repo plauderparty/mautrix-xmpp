@@ -116,7 +116,6 @@ type Deduper interface {
 // copy. Bridge origin IDs are randomly generated, so a mark cannot collide
 // with an unrelated user's chosen origin ID in practice.
 type EchoStore interface {
-	MarkBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) error
 	IsBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) (bool, error)
 }
 

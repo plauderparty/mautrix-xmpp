@@ -195,7 +195,9 @@ func TestSQLDedupEchoAndCursors(t *testing.T) {
 		t.Fatal("rejected duplicate committed a new key")
 	}
 
-	if err := s.MarkBridgeOrigin(ctx, acct, "muc:room@example.com", "origin-1"); err != nil {
+	echoJob := testJob("echo-marker", acct, now)
+	echoJob.Portal = "muc:room@example.com"
+	if err := s.EnqueueWithEcho(ctx, echoJob, acct, "muc:room@example.com", "origin-1"); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := s.IsBridgeOrigin(ctx, acct, "muc:room@example.com", "origin-1")
@@ -646,10 +648,9 @@ func TestSQLPortalCleanupIsScopedAndComplete(t *testing.T) {
 		if id == "o" {
 			p = otherPortal
 		}
-		if err := s.Enqueue(ctx, testJob("job-"+id, acct, now)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET portal = $1 WHERE id = $2`, p, "job-"+id); err != nil {
+		job := testJob("job-"+id, acct, now)
+		job.Portal = p
+		if err := s.EnqueueWithEcho(ctx, job, acct, p, "origin"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.PutInbox(ctx, reliability.InboxItem{
@@ -661,9 +662,6 @@ func TestSQLPortalCleanupIsScopedAndComplete(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.CommitScoped(ctx, acct, p, []string{"key-" + id}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.MarkBridgeOrigin(ctx, acct, p, "origin"); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.PutRef(ctx, acct.String(), p, "raw", "sender", "bridge"); err != nil {
@@ -727,16 +725,15 @@ func TestSQLAccountCleanupRemovesOnlyThatAccount(t *testing.T) {
 	now := time.Now().UTC()
 	for i, a := range []identity.JID{acct, other} {
 		portal := "dm:peer@example.org"
-		if err := s.Enqueue(ctx, testJob(fmt.Sprintf("job-%d", i), a, now)); err != nil {
+		job := testJob(fmt.Sprintf("job-%d", i), a, now)
+		job.Portal = portal
+		if err := s.EnqueueWithEcho(ctx, job, a, portal, "origin"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.PutInbox(ctx, reliability.InboxItem{ID: fmt.Sprintf("inbox-%d", i), Account: a, Portal: portal, Payload: []byte("x"), CreatedAt: now, NextAttempt: now}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.ClaimScoped(ctx, a, portal, []string{fmt.Sprintf("key-%d", i)}, now); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.MarkBridgeOrigin(ctx, a, portal, "origin"); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.PutRef(ctx, a.String(), portal, "raw", "sender", "bridge"); err != nil {
@@ -859,7 +856,9 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_seen SET updated_at = $1`, timeToDB(old)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkBridgeOrigin(ctx, acct, "dm:p", "old-origin"); err != nil {
+	echoJob := testJob("echo-expiry", acct, base.Add(-time.Hour))
+	echoJob.Portal = "dm:p"
+	if err := s.EnqueueWithEcho(ctx, echoJob, acct, "dm:p", "old-origin"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_bridge_origins SET created_at = $1`, timeToDB(old)); err != nil {

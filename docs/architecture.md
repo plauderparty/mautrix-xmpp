@@ -32,6 +32,8 @@ The bridge must not reveal a real JID that the MUC hides.
 
 A message can arrive directly, through a carbon, through MAM, or through more than one of these. It is delivered to Matrix at most once. The runtime tests all of a stanza's stable identifiers against the dedup store, and records every identifier as one event.
 
+Direct messages, MAM copies and MUC private messages from a blocked JID are discarded before decryption or inbox persistence. Blocks are scoped to one account, enforced locally on inbound and outbound traffic, and optionally synchronized with XEP-0191. Server-originated block pushes update the local list and existing portal state.
+
 The other direction uses a durable outbox while the bridge process is alive:
 
 1. The connector registers bridgev2's pending transaction and persists an intent with a bridge-generated origin ID.
@@ -73,6 +75,7 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `omemo_accounts`: sealed OMEMO 2/legacy identity and ratchet state plus desired/enabled status, failure generation and one-time notice state
 - `omemo_prepared`: exact encrypted stanza bytes for an outbound job, committed atomically with ratchet advancement
 - `omemo_chats`: sticky per-chat encryption policy
+- `blocks`: per-account blocked JIDs and pending XEP-0191 synchronization state
 
 Outbox payloads are the source of truth for retries and must remain backwards-compatible across releases. Once a job is terminal its payload is cleared, and terminal bookkeeping rows, delivered or expired inbox rows, expired capabilities and stream sessions, stale invitations and old echo markers are removed by a periodic maintenance loop. Leaving a room, having membership ended by the room, deleting a chat or logging out removes all connector-owned rows for that conversation or account. Active queued jobs and unexpired resumption state are never removed by age. Schema changes are numbered migrations in `src/store/schema.sql`, not edits to released tables. See [operations/upgrades.md](operations/upgrades.md). History backfill is paginated through MAM; a stored MAM cursor is caught up after reconnect for chats that have been backfilled.
 

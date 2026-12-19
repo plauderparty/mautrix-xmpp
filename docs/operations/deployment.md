@@ -82,7 +82,7 @@ Start the bridge. On first start it runs `bridgev2` migrations and the connector
 4. Join a group room: `!xmpp start-chat muc:<room>@<service>`. Prefix with the XMPP login ID when the user has more than one account.
 5. Each login gets a private space in the user's Matrix client. Portals are account-scoped and are added to that space.
 
-Unsolicited XMPP DMs are ignored until a portal exists unless `open_dms` is enabled. MUC invitations are not accepted automatically.
+Unsolicited XMPP DMs create portal rooms marked as message requests; accepting or replying clears the request. Blocking a direct peer is enforced locally and synchronized with XEP-0191 when the server supports it. Servers without XEP-0191 still support local blocking. MUC invitations are not accepted automatically.
 
 ## 4. Backups and monitoring
 

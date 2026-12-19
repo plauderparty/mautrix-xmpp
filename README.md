@@ -23,7 +23,8 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 
 - Connect multiple XMPP accounts per Matrix user. Accounts are never merged: a chat or room reached through two accounts produces two independent Matrix rooms.
 - Log in with a bare JID and password. The bridge verifies the credentials over TLS/SASL before saving them.
-- Bridge direct chats and MUC group rooms, including persistent room joins, occupant membership and power levels, room topics, and room-name changes. MUC invitations appear as Matrix invitations and are only joined after you accept.
+- Bridge direct chats and MUC group rooms, including persistent room joins, occupant membership and power levels, room topics, and room-name changes. Incoming direct messages create rooms automatically; first contacts appear as message requests until accepted or replied to. MUC invitations appear as Matrix invitations and are only joined after you accept.
+- Block and unblock XMPP users from their direct chat, with local filtering and optional XEP-0191 server synchronization.
 - Create MUC rooms explicitly, use occupant-scoped private messages, and sync passive room avatars where the XMPP server advertises support.
 - Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
 - Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.
@@ -126,7 +127,7 @@ Full deployment instructions, including homeserver registration details, are in 
 
 When you have more than one XMPP login, pass the login's bare JID as the first argument so the bridge uses the right account.
 
-Unsolicited XMPP direct messages do not create a new Matrix room unless `open_dms` is enabled in the configuration; existing rooms continue to bridge. Incoming MUC invitations are never accepted automatically.
+Unsolicited XMPP direct messages create a Matrix room marked as a message request; accepting the request or replying clears the request state. XMPP has no network-side message-request handshake, so this state is tracked by the bridge. Use the bridge block-user command or a supporting Matrix client to block a direct peer; blocking is enforced locally and synchronized with XEP-0191 when the server supports it. Incoming MUC invitations are never accepted automatically.
 
 ## Operations
 

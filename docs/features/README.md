@@ -11,6 +11,7 @@ Every feature area has a short README for operators and an `AGENTS.md` colocated
 | attachment safety | [media](media/README.md) | [media](../../src/features/media/AGENTS.md) |
 | OMEMO encryption | [omemo](omemo/README.md) | [omemo](../../src/features/omemo/AGENTS.md) |
 | MUC rooms | [groups](groups/README.md) | [groups](../../src/features/groups/AGENTS.md) |
+| blocking and message requests | [blocking](blocking/README.md) | [blocking](../../src/features/blocking/AGENTS.md) |
 | XMPP runtime and transport | [runtime](runtime/README.md) | [engine](../../src/engine/AGENTS.md), [wire](../../src/xmppwire/AGENTS.md), [transport](../../src/xmppclient/AGENTS.md) |
 | credentials at rest | [security](security/README.md) | [security](../../src/features/security/AGENTS.md) |
 | optional protocols and fallbacks | [advanced](advanced/README.md) | [advanced](advanced/AGENTS.md) |

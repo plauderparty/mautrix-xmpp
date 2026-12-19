@@ -78,12 +78,11 @@ func (c *XMPPClient) HandleOMEMOChatEnabled(_ context.Context, account identity.
 	if c.UserLogin == nil || c.UserLogin.User == nil || c.Main == nil || c.Main.br == nil {
 		return errors.New("cannot deliver OMEMO chat notice without a Matrix user")
 	}
-	chatCopy := chat
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := c.sendOMEMOChatEnabledNotice(ctx, chatCopy); err != nil {
-			c.UserLogin.Log.Warn().Err(err).Str("portal", chatCopy.PortalID()).Msg("Failed to deliver OMEMO chat-enabled notice")
+		if err := c.sendOMEMOChatEnabledNotice(ctx, chat); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to deliver OMEMO chat-enabled notice")
 		}
 	}()
 	return nil

@@ -23,7 +23,7 @@ type omemoSeenChecker interface {
 
 func omemoPlaceholder(base *messaging.Event, marker string) *messaging.Event {
 	if marker == "" {
-		marker = "encrypted:urn:xmpp:omemo:2"
+		marker = omemo2PlaceholderMarker
 	}
 	ev := *base
 	ev.Kind = messaging.EventMessage
@@ -141,23 +141,23 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 		if omemo.IsEmptyKeyMaterial(keyMaterial) {
 			// Empty OMEMO message: protocol control only, no Matrix event.
 		} else {
-			event = omemoPlaceholder(base, "encrypted:urn:xmpp:omemo:2")
+			event = omemoPlaceholder(base, omemo2PlaceholderMarker)
 		}
 	} else if len(keyMaterial) != 48 {
-		event = omemoPlaceholder(base, "encrypted:urn:xmpp:omemo:2")
+		event = omemoPlaceholder(base, omemo2PlaceholderMarker)
 	} else {
 		plaintext, decErr := omemo.DecryptContent(enc.OMEMO2.Payload, keyMaterial)
 		if decErr != nil {
-			event = omemoPlaceholder(base, "encrypted:urn:xmpp:omemo:2")
+			event = omemoPlaceholder(base, omemo2PlaceholderMarker)
 		} else {
 			content, parseErr := xmppwire.DecodeSCEEnvelope(plaintext, senderBare.String(), "", false)
 			if parseErr != nil {
-				event = omemoPlaceholder(base, "encrypted:urn:xmpp:omemo:2")
+				event = omemoPlaceholder(base, omemo2PlaceholderMarker)
 			} else {
 				decoded, decodeErr := xmppwire.DecodeDecryptedContent(base, content, opts)
 				if decodeErr != nil {
 					if !errors.Is(decodeErr, xmppwire.ErrNotMessage) {
-						event = omemoPlaceholder(base, "encrypted:urn:xmpp:omemo:2")
+						event = omemoPlaceholder(base, omemo2PlaceholderMarker)
 					}
 				} else {
 					event = decoded

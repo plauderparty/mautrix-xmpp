@@ -16,8 +16,6 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
-const legacyPlaceholderMarker = "encrypted:eu.siacs.conversations.axolotl"
-
 func openLegacyPayload(keyMaterial, iv, payload []byte) ([]byte, error) {
 	if (len(keyMaterial) != 32 && len(keyMaterial) != 16) || len(iv) != 12 {
 		return nil, fmt.Errorf("%w: legacy payload parameters", omemo.ErrMalformed)

@@ -71,8 +71,13 @@ func (e *Engine) omemoInfra() (OMEMOStore, bool) {
 	return store, ok && e.cfg.OMEMOBox != nil
 }
 
+const (
+	omemo2PlaceholderMarker = "encrypted:urn:xmpp:omemo:2"
+	legacyPlaceholderMarker = "encrypted:eu.siacs.conversations.axolotl"
+)
+
 func omemoSupportedMarker(marker string) bool {
-	return marker == "encrypted:urn:xmpp:omemo:2" || marker == "encrypted:eu.siacs.conversations.axolotl"
+	return marker == omemo2PlaceholderMarker || marker == legacyPlaceholderMarker
 }
 
 // markOMEMOChatEncrypted persists the sticky per-chat policy and reports
@@ -729,6 +734,16 @@ func (e *Engine) bootstrapOMEMOLocked(ctx context.Context, notify bool) error {
 	return nil
 }
 
+func (e *Engine) trackOMEMOAutoChatLocked(chat messaging.Chat) {
+	if chat.Kind != messaging.ChatDirect {
+		return
+	}
+	if e.omemoAutoChats == nil {
+		e.omemoAutoChats = make(map[string]messaging.Chat)
+	}
+	e.omemoAutoChats[chat.PortalID()] = chat
+}
+
 // scheduleOMEMOAutoEnable retries a previously auto-disabled account once per
 // failure generation after a peer sends OMEMO in a direct chat. The caller is
 // the receive loop, so it only transitions the record to pending and starts
@@ -741,12 +756,7 @@ func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context, chat messaging.Cha
 	e.omemoAutoMu.Lock()
 	defer e.omemoAutoMu.Unlock()
 	if e.omemoAutoInFlight {
-		if chat.Kind == messaging.ChatDirect {
-			if e.omemoAutoChats == nil {
-				e.omemoAutoChats = make(map[string]messaging.Chat)
-			}
-			e.omemoAutoChats[chat.PortalID()] = chat
-		}
+		e.trackOMEMOAutoChatLocked(chat)
 		return false
 	}
 	e.omemoMu.Lock()
@@ -787,10 +797,8 @@ func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context, chat messaging.Cha
 	e.omemoAutoInFlight = true
 	e.omemoAutoTried = true
 	e.omemoAutoGeneration = generation
-	e.omemoAutoChats = make(map[string]messaging.Chat)
-	if chat.Kind == messaging.ChatDirect {
-		e.omemoAutoChats[chat.PortalID()] = chat
-	}
+	e.omemoAutoChats = nil
+	e.trackOMEMOAutoChatLocked(chat)
 	go e.autoEnableOMEMO(ctx)
 	return true
 }

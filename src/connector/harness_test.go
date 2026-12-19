@@ -537,7 +537,10 @@ func (tb *testBridge) replaceEngineWithTestConnection(client *XMPPClient) *testE
 	client.Engine = engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
 		AutoReceipts: tb.connector.Config.AutoReceipts, OutboundTimeout: 2 * time.Second,
-		MAMPageSize: tb.connector.Config.BackfillCount,
+		MAMPageSize:      tb.connector.Config.BackfillCount,
+		AllowHTTP:        tb.connector.Config.AllowHTTPAttachments,
+		AllowPrivateHTTP: true,
+		UploadService:    tb.connector.Config.UploadService,
 	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
 	return conn
 }

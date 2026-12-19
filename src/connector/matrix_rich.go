@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"maunium.net/go/mautrix"
@@ -232,6 +233,7 @@ func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 }
 
 // handleMatrixMedia downloads Matrix media and rehosts it via XEP-0363.
+// Direct chats that use OMEMO upload only an XEP-0454 encrypted copy.
 func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.MatrixMessage, chat messaging.Chat) (*bridgev2.MatrixMessageResponse, error) {
 	content := msg.Content
 	if content.URL == "" && content.File == nil {
@@ -245,39 +247,65 @@ func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.Matrix
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Matrix attachment is empty"))
 	}
 	filename := content.FileName
-	if filename == "" {
+	caption := ""
+	if filename != "" {
+		if content.Body != "" && content.Body != content.FileName {
+			caption = content.Body
+		}
+	} else {
 		filename = content.Body
 	}
 	filename = media.SafeFilename(filename)
 	if filename == "" {
 		filename = "attachment"
 	}
-	caption := ""
-	if content.FileName != "" {
-		caption = content.Body
+	mimeType := ""
+	var width, height int
+	if content.Info != nil {
+		mimeType = content.Info.MimeType
+		width, height = content.Info.Width, content.Info.Height
 	}
-	mimeType := content.Info.MimeType
 	if mimeType == "" {
 		mimeType = http.DetectContentType(data)
 	}
-	url, err := c.Engine.UploadFile(ctx, filename, mimeType, data)
+	attachment, err := c.Engine.PrepareOutboundMedia(ctx, chat, filename, mimeType, data)
 	if err != nil {
-		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("XMPP server file upload failed")
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("XMPP attachment upload failed")
 	}
+	attachment.Width, attachment.Height = width, height
 	ev := &messaging.Event{
 		Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
-		Body: caption, Timestamp: time.Now().UTC(), Markable: true, ReceiptRequested: true,
-		Attachments: []media.Attachment{{
-			URL: url, Filename: filename, MIMEType: mimeType, Size: int64(len(data)),
-			Width: content.Info.Width, Height: content.Info.Height,
-		}},
+		Timestamp: time.Now().UTC(), Markable: true, ReceiptRequested: true,
+		Attachments: []media.Attachment{attachment},
 	}
 	eventID := ""
 	if msg.Event != nil {
 		eventID = string(msg.Event.ID)
 	}
 	ev.OriginID = c.matrixOriginID(chat, eventID)
-	return c.dispatchOutbound(ctx, msg, chat, ev)
+	resp, err := c.dispatchOutbound(ctx, msg, chat, ev)
+	if err != nil {
+		return nil, err
+	}
+	if caption != "" {
+		// XEP-0454 reserves the body for the media URL. Send a Matrix caption
+		// as a separate message so Gajim still displays it without breaking
+		// attachment recognition.
+		captionEv := &messaging.Event{
+			Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
+			Body: strings.TrimSpace(caption), Timestamp: time.Now().UTC(),
+			Markable: true, ReceiptRequested: true,
+			OriginID: c.originID(chat, "matrix-caption", "", eventID),
+		}
+		if captionEv.Body != "" {
+			if _, queueErr := c.Engine.Enqueue(ctx, captionEv); queueErr != nil {
+				if c.UserLogin != nil {
+					c.UserLogin.Log.Warn().Err(queueErr).Str("origin_id", captionEv.OriginID).Msg("Failed to queue XMPP media caption")
+				}
+			}
+		}
+	}
+	return resp, nil
 }
 
 var (

@@ -36,7 +36,7 @@ MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Witho
 
 ### Not supported
 
-- OMEMO in group chats, attachments inside OMEMO chats, and edits/reactions/replies in legacy OMEMO 0.3 chats. Encrypted MUC content appears as a placeholder and such rooms fail closed for outbound content.
+- OMEMO in group chats, and edits/reactions/replies in legacy OMEMO 0.3 chats. Encrypted MUC content appears as a placeholder and such rooms fail closed for outbound content.
 - MIX.
 - Voice/video calls, polls, and disappearing messages.
 - Full cross-protocol formatting parity. Formatting is limited to a safe subset with a plain-text fallback.

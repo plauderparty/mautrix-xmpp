@@ -269,7 +269,7 @@ func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal
 }
 
 func (c *XMPPClient) convertAttachment(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event, attachment media.Attachment, index int) (*bridgev2.ConvertedMessagePart, error) {
-	fetched, err := c.Main.fetcher.Fetch(ctx, attachment.URL)
+	fetched, err := c.Main.fetcher.FetchAttachment(ctx, attachment)
 	if err != nil {
 		return nil, fmt.Errorf("download XMPP attachment: %w", err)
 	}

@@ -50,8 +50,16 @@ or trust state and is never sent over XMPP.
   sender/group recipient, AES-256-CBC + HMAC-SHA256 payload.
 - **Legacy OMEMO 0.3** (`eu.siacs.conversations.axolotl`): libsignal-compatible
   Curve25519/XEdDSA sessions and AES-128-GCM payload. Only a plain text body is
-  protected; reactions, edits, retractions, replies and attachments are not
-  leaked outside encryption and fail visibly instead.
+  protected; reactions, edits, retractions and replies are not leaked outside
+  encryption and fail visibly instead. Attachments are protected as an
+  XEP-0454 `aesgcm://` URL in the encrypted body.
+- **OMEMO media sharing** (XEP-0454): a direct-chat attachment is encrypted with
+  a random AES-256-GCM key and IV before XEP-0363 upload. The `aesgcm://` URL
+  carrying the 88-character hex IV+key fragment is sent only inside OMEMO:
+  OMEMO 2 places the body and OOB element inside SCE, while legacy OMEMO places
+  only the encrypted body. Inbound `aesgcm://` media is fetched and decrypted
+  only after authenticated OMEMO decryption. XEP-0447/0448 stateless file
+  sharing is not implemented.
 
 The bridge publishes both versions. Outbound chooses OMEMO 2 when a peer lists
 any OMEMO 2 devices, otherwise legacy OMEMO when it lists legacy devices, and
@@ -85,9 +93,8 @@ a pin and session so a reinstalled device can be pinned again.
 
 - Direct chats only. Encrypted group chats are not supported; an encrypted MUC
   message makes that room fail closed for outbound plaintext.
-- Attachments are rejected in OMEMO chats until encrypted media is implemented.
-- OMEMO 2 supports text, formatting, replies, edits, retractions and reactions
-  inside SCE content.
+- Attachments in OMEMO chats use XEP-0454 `aesgcm://` media sharing; XEP-0447/0448 stateless file sharing metadata is not parsed. An encrypted attachment is always uploaded over HTTPS and fails visibly if encryption or upload is unavailable.
+- OMEMO 2 supports text, formatting, replies, edits, retractions, reactions and encrypted attachments inside SCE content.
 - MAM/carbon duplicates are suppressed before ratchet use where identifiers are
   available and always treated as silent duplicates by the ratchet. History
   restore/desync recovery uses `omemo reset` for the affected device.

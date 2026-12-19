@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -59,6 +61,9 @@ type DecodeOptions struct {
 	Chat      messaging.Chat
 	AllowHTTP bool
 	Now       time.Time
+	// Decrypted is set only after authenticated OMEMO content has been
+	// decrypted. XEP-0454 aesgcm:// URLs are fetched only in this context.
+	Decrypted bool
 }
 
 type unwrapped struct {
@@ -290,26 +295,81 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 
 	if encrypted {
 		event.Attachments = nil
-	}
-	for _, oob := range inner.ChildrenNamed(NSOOB, "x") {
-		if encrypted {
-			break
+	} else {
+		var attachments []media.Attachment
+		for _, oob := range inner.ChildrenNamed(NSOOB, "x") {
+			urlEl := oob.Child(NSOOB, "url")
+			if urlEl == nil {
+				continue
+			}
+			rawURL := strings.TrimSpace(urlEl.Text)
+			if rawURL == "" {
+				continue
+			}
+			explicitName := media.SafeFilename(oob.Attr("filename"))
+			parsed, parseErr := url.Parse(rawURL)
+			if parseErr == nil && strings.EqualFold(parsed.Scheme, "aesgcm") {
+				if !opts.Decrypted {
+					event.Unsupported = append(event.Unsupported, "encrypted-attachment-without-omemo")
+					continue
+				}
+				httpURL, enc, aesErr := media.ParseAESGCMURL(rawURL)
+				if aesErr != nil {
+					event.Unsupported = append(event.Unsupported, "unsafe-attachment")
+					continue
+				}
+				att := media.Attachment{
+					URL:        httpURL,
+					Filename:   attachmentFilename(httpURL, explicitName),
+					Encryption: enc,
+				}
+				if err := att.Validate(media.DefaultMaxFileSize, opts.AllowHTTP); err != nil {
+					event.Unsupported = append(event.Unsupported, "unsafe-attachment")
+					continue
+				}
+				attachments = appendUniqueAttachment(attachments, att)
+				continue
+			}
+			att := media.Attachment{
+				URL:      rawURL,
+				Filename: attachmentFilename(rawURL, explicitName),
+			}
+			if err := att.Validate(media.DefaultMaxFileSize, opts.AllowHTTP); err != nil {
+				event.Unsupported = append(event.Unsupported, "unsafe-attachment")
+				continue
+			}
+			attachments = appendUniqueAttachment(attachments, att)
 		}
-		urlEl := oob.Child(NSOOB, "url")
-		if urlEl == nil || strings.TrimSpace(urlEl.Text) == "" {
-			continue
-		}
-		att := media.Attachment{URL: strings.TrimSpace(urlEl.Text), Filename: media.SafeFilename(oob.Attr("filename"))}
-		if att.Filename == "" {
-			if idx := strings.LastIndexByte(att.URL, '/'); idx >= 0 {
-				att.Filename = media.SafeFilename(att.URL[idx+1:])
+		bodyConsumed := false
+		if event.Kind == messaging.EventMessage && body != "" && opts.Decrypted {
+			if httpURL, enc, ok := media.ParseAESGCMBody(body); ok {
+				att := media.Attachment{
+					URL:        httpURL,
+					Filename:   attachmentFilename(httpURL, ""),
+					Encryption: enc,
+				}
+				if err := att.Validate(media.DefaultMaxFileSize, opts.AllowHTTP); err != nil {
+					event.Unsupported = append(event.Unsupported, "unsafe-attachment")
+				} else {
+					attachments = appendUniqueAttachment(attachments, att)
+					bodyConsumed = true
+				}
 			}
 		}
-		if err := att.Validate(media.DefaultMaxFileSize, opts.AllowHTTP); err != nil {
-			event.Unsupported = append(event.Unsupported, "unsafe-attachment")
-			continue
+		if event.Kind == messaging.EventMessage && body != "" && !bodyConsumed {
+			trimmed := strings.TrimSpace(body)
+			for _, att := range attachments {
+				if att.Encryption == nil && att.URL == trimmed {
+					bodyConsumed = true
+					break
+				}
+			}
 		}
-		event.Attachments = append(event.Attachments, att)
+		if bodyConsumed {
+			event.Body = ""
+			event.Formatting = nil
+		}
+		event.Attachments = attachments
 	}
 	if inner.Child(NSFileShare, "file-sharing") != nil {
 		event.Unsupported = append(event.Unsupported, "xep-0447-file-sharing")
@@ -333,6 +393,40 @@ func childAttr(el *Element, space, child, attr string) string {
 		return ""
 	}
 	return c.Attr(attr)
+}
+
+func attachmentFilename(rawURL, explicit string) string {
+	if name := media.SafeFilename(explicit); name != "" {
+		return name
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Path == "" {
+		return ""
+	}
+	base := path.Base(u.Path)
+	if base == "." || base == "/" {
+		return ""
+	}
+	return media.SafeFilename(base)
+}
+
+func sameAttachmentEncryption(a, b *media.AttachmentEncryption) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Scheme == b.Scheme && bytes.Equal(a.Key, b.Key) && bytes.Equal(a.IV, b.IV)
+}
+
+func appendUniqueAttachment(attachments []media.Attachment, att media.Attachment) []media.Attachment {
+	for i := range attachments {
+		if attachments[i].URL == att.URL && sameAttachmentEncryption(attachments[i].Encryption, att.Encryption) {
+			if attachments[i].Filename == "" {
+				attachments[i].Filename = att.Filename
+			}
+			return attachments
+		}
+	}
+	return append(attachments, att)
 }
 
 func retractionTarget(el *Element) string {

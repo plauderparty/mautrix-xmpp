@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
@@ -26,10 +27,45 @@ func BuildMessage(event *messaging.Event) (*Element, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := buildMessageContent(msg, event); err != nil {
+	if err := buildMessageContent(msg, event, false); err != nil {
 		return nil, err
 	}
 	return msg, nil
+}
+
+// BuildMessageBody returns the XMPP message body for an outbound event.
+// Attachments use their download URL as the body so clients such as Gajim,
+// which require body text to render a message, can display them. Encrypted
+// attachments yield an aesgcm:// URL only when allowEncrypted is true; the
+// plaintext builder must never leak the key fragment.
+func BuildMessageBody(event *messaging.Event, allowEncrypted bool) (string, error) {
+	if event == nil {
+		return "", errors.New("nil message")
+	}
+	if err := event.Validate(); err != nil {
+		return "", err
+	}
+	return messageBody(event, allowEncrypted)
+}
+
+func messageBody(event *messaging.Event, allowEncrypted bool) (string, error) {
+	if event.Kind != messaging.EventMessage {
+		return event.Body, nil
+	}
+	if len(event.Attachments) == 0 {
+		return event.Body, nil
+	}
+	if len(event.Attachments) > 1 {
+		return "", errors.New("OOB carries one attachment per XMPP message")
+	}
+	att := event.Attachments[0]
+	if att.Encrypted() {
+		if !allowEncrypted {
+			return "", errors.New("encrypted attachment requires OMEMO")
+		}
+		return media.FormatAESGCMURL(att.URL, att.Encryption.IV, att.Encryption.Key)
+	}
+	return att.URL, nil
 }
 
 func buildMessageEnvelope(event *messaging.Event) (*Element, error) {
@@ -57,11 +93,15 @@ func buildMessageEnvelope(event *messaging.Event) (*Element, error) {
 	return msg, nil
 }
 
-func buildMessageContent(msg *Element, event *messaging.Event) error {
+func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bool) error {
 	switch event.Kind {
 	case messaging.EventMessage:
-		if event.Body != "" {
-			msg.Add(WithText(NSClient, "body", event.Body))
+		body, err := messageBody(event, allowEncrypted)
+		if err != nil {
+			return err
+		}
+		if body != "" {
+			msg.Add(WithText(NSClient, "body", body))
 		}
 		addXHTML(msg, event.Formatting)
 		if event.ReplyTo != "" {
@@ -79,8 +119,12 @@ func buildMessageContent(msg *Element, event *messaging.Event) error {
 			return errors.New("OOB carries one attachment per XMPP message")
 		}
 		for _, att := range event.Attachments {
+			attURL, err := att.ContentURL(allowEncrypted)
+			if err != nil {
+				return err
+			}
 			oob := New(NSOOB, "x").SetAttr("filename", att.Filename)
-			oob.Add(WithText(NSOOB, "url", att.URL))
+			oob.Add(WithText(NSOOB, "url", attURL))
 			msg.Add(oob)
 		}
 		if event.Markable {
@@ -138,7 +182,7 @@ func BuildMessageContent(event *messaging.Event) (*Element, error) {
 		return nil, err
 	}
 	msg := New(NSClient, "message")
-	if err := buildMessageContent(msg, event); err != nil {
+	if err := buildMessageContent(msg, event, true); err != nil {
 		return nil, err
 	}
 	return msg, nil

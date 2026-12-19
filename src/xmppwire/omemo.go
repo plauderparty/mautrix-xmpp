@@ -838,6 +838,7 @@ func DecodeDecryptedContent(base *messaging.Event, content *Element, opts Decode
 	event.Replaces = ""
 	event.ReactsTo = ""
 	event.ReplyTo = ""
+	opts.Decrypted = true
 	return decodeMessageContent(content, &event, opts)
 }
 

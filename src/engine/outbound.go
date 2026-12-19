@@ -76,6 +76,18 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		return
 	}
 
+	if event.Chat.Kind == messaging.ChatDirect {
+		blocked, err := e.IsBlocked(ctx, event.Chat.Peer.Bare())
+		if err != nil {
+			delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
+			e.retryJob(job, delay, fmt.Sprintf("check XMPP block list: %v", err))
+			return
+		}
+		if blocked {
+			e.finishJob(job, &event, reliability.JobDead, ErrRecipientBlocked)
+			return
+		}
+	}
 	if event.Chat.Kind == messaging.ChatGroup && !e.isRoomJoined(event.Chat.Peer) {
 		e.requestJoin(ctx, conn, event.Chat.Peer)
 		e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")

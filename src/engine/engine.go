@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -62,6 +63,15 @@ type Engine struct {
 	// omemoSetupMu serializes PEP setup, re-enable and unpublish operations,
 	// which do perform network requests.
 	omemoSetupMu sync.Mutex
+
+	// blockNetMu serializes block-list network operations between the connect
+	// sync and Matrix block actions. It is never acquired while holding
+	// blockMu and never blocks the receive loop's XEP-0191 push handling.
+	blockNetMu   sync.Mutex
+	blockMu      sync.Mutex
+	blocks       map[string]blocking.Entry
+	blocksLoaded bool
+	blockVersion uint64
 }
 
 func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) *Engine {
@@ -97,6 +107,7 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		queries:  make(map[string]*mamQuery),
 		requests: make(map[string]chan iqResponse),
 		syncing:  make(map[string]struct{}),
+		blocks:   make(map[string]blocking.Entry),
 	}
 }
 
@@ -117,6 +128,9 @@ func (e *Engine) Run(ctx context.Context) {
 	e.mu.Unlock()
 	if firstRun {
 		e.abandonPreviousProcess(ctx)
+	}
+	if err := e.ensureBlocksLoaded(ctx); err != nil {
+		e.log.Warn().Err(err).Msg("Failed to load XMPP block list")
 	}
 	e.loadCapabilities(ctx)
 	e.loadMUCSubscriptions(ctx)
@@ -194,12 +208,18 @@ func (e *Engine) Run(ctx context.Context) {
 		if resumed == nil || !resumed.Resumed() {
 			e.rejoinRooms(runCtx, conn)
 		}
+		blockSyncDone := make(chan struct{})
+		go func() {
+			defer close(blockSyncDone)
+			e.syncBlocks(runCtx)
+		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		e.startAllArchiveSyncs(runCtx)
 		firstErr := <-results
 		cancel()
 		_ = conn.Close()
 		<-results
+		<-blockSyncDone
 		e.failQueries(errors.New("XMPP connection closed"))
 		e.failRequests(errors.New("XMPP connection closed"))
 

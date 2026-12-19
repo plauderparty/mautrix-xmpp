@@ -17,12 +17,13 @@ import (
 	"go.mau.fi/util/dbutil"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
-//go:embed schema.sql schema_v3.sql
+//go:embed schema.sql schema_v3.sql schema_v4.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().
@@ -843,6 +844,73 @@ func (s *SQLStore) DeleteStreamSession(ctx context.Context, login string) error 
 	return nil
 }
 
+func (s *SQLStore) ListBlockStates(ctx context.Context, account identity.JID) ([]blocking.Entry, error) {
+	if account.IsZero() {
+		return nil, errors.New("block list requires an account")
+	}
+	rows, err := s.Query(ctx, `SELECT jid, blocked, dirty FROM mautrix_xmpp_blocks WHERE account = $1 ORDER BY jid`,
+		account.Bare().String())
+	if err != nil {
+		return nil, fmt.Errorf("list XMPP block states: %w", err)
+	}
+	defer rows.Close()
+	var out []blocking.Entry
+	for rows.Next() {
+		var raw string
+		var blocked, dirty int
+		if err := rows.Scan(&raw, &blocked, &dirty); err != nil {
+			return nil, err
+		}
+		jid, err := identity.ParseJID(raw)
+		if err != nil {
+			return nil, fmt.Errorf("stored block state has invalid JID: %w", err)
+		}
+		entry := blocking.Entry{JID: jid, Blocked: blocked != 0, Dirty: dirty != 0}
+		if err := entry.Validate(); err != nil {
+			return nil, fmt.Errorf("stored block state is invalid: %w", err)
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLStore) PutBlockState(ctx context.Context, account identity.JID, entry blocking.Entry) error {
+	if account.IsZero() {
+		return errors.New("block state requires an account")
+	}
+	if err := entry.Validate(); err != nil {
+		return err
+	}
+	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_blocks (account, jid, blocked, dirty, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (account, jid) DO UPDATE SET
+			blocked = excluded.blocked, dirty = excluded.dirty, updated_at = excluded.updated_at`,
+		account.Bare().String(), entry.JID.String(), boolInt(entry.Blocked), boolInt(entry.Dirty), timeToDB(time.Now()))
+	if err != nil {
+		return fmt.Errorf("save XMPP block state: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLStore) DeleteBlockState(ctx context.Context, account identity.JID, jid identity.JID) error {
+	if account.IsZero() || jid.IsZero() {
+		return nil
+	}
+	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_blocks WHERE account = $1 AND jid = $2`,
+		account.Bare().String(), jid.String())
+	if err != nil {
+		return fmt.Errorf("delete XMPP block state: %w", err)
+	}
+	return nil
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 type cleanupStatement struct {
 	query string
 	args  []any
@@ -913,6 +981,7 @@ func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) 
 			`DELETE FROM mautrix_xmpp_caps WHERE account = $1`,
 			`DELETE FROM mautrix_xmpp_invites WHERE login = $1`,
 			`DELETE FROM mautrix_xmpp_stream_sessions WHERE login = $1`,
+			`DELETE FROM mautrix_xmpp_blocks WHERE account = $1`,
 		} {
 			if _, err := s.Exec(ctx, query, accountID); err != nil {
 				return err

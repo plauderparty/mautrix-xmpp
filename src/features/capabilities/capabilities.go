@@ -13,6 +13,7 @@ type Feature string
 const (
 	XHTMLIM    Feature = "http://jabber.org/protocol/xhtml-im"
 	MAM        Feature = "urn:xmpp:mam:2"
+	Blocking   Feature = "urn:xmpp:blocking"
 	MUC        Feature = "http://jabber.org/protocol/muc"
 	HTTPUpload Feature = "urn:xmpp:http:upload:0"
 	// XEP-0486 advertises room-avatar support as vCard-temp support on the

@@ -45,6 +45,12 @@ func (e *Engine) persistInbound(ctx context.Context, event *messaging.Event) (st
 // second Matrix message. An inbox row is deleted only after the bridge has
 // accepted the event and its identifiers are committed.
 func (e *Engine) deliverEvent(ctx context.Context, event *messaging.Event) error {
+	if blocked, err := e.eventBlocked(ctx, event); err != nil {
+		return err
+	} else if blocked {
+		e.log.Debug().Str("portal", event.Chat.PortalID()).Msg("Dropping queued inbound event from blocked XMPP user")
+		return nil
+	}
 	e.deliverMu.Lock()
 	defer e.deliverMu.Unlock()
 	keys := event.DedupKeys()

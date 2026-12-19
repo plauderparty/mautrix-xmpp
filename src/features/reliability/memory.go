@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
@@ -28,6 +29,7 @@ type MemoryStore struct {
 	mucs    map[string]MUCSubscription
 	cursors map[string]string
 	inbox   map[string]InboxItem
+	blocks  map[string]blocking.Entry
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -38,6 +40,7 @@ func NewMemoryStore() *MemoryStore {
 		mucs:    make(map[string]MUCSubscription),
 		cursors: make(map[string]string),
 		inbox:   make(map[string]InboxItem),
+		blocks:  make(map[string]blocking.Entry),
 	}
 }
 
@@ -392,5 +395,43 @@ func (m *MemoryStore) MarkUncertain(_ context.Context, id, cause string) error {
 	job.LeaseUntil = time.Time{}
 	job.UpdatedAt = time.Now()
 	m.jobs[id] = job
+	return nil
+}
+
+func blockStateKey(account identity.JID, jid identity.JID) string {
+	return account.Bare().String() + "\x00" + jid.String()
+}
+
+func (m *MemoryStore) ListBlockStates(_ context.Context, account identity.JID) ([]blocking.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prefix := account.Bare().String() + "\x00"
+	out := make([]blocking.Entry, 0)
+	for key, entry := range m.blocks {
+		if strings.HasPrefix(key, prefix) {
+			out = append(out, entry)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].JID.String() < out[j].JID.String() })
+	return out, nil
+}
+
+func (m *MemoryStore) PutBlockState(_ context.Context, account identity.JID, entry blocking.Entry) error {
+	if account.IsZero() {
+		return errors.New("block state requires an account")
+	}
+	if err := entry.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.blocks[blockStateKey(account, entry.JID)] = entry
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *MemoryStore) DeleteBlockState(_ context.Context, account identity.JID, jid identity.JID) error {
+	m.mu.Lock()
+	delete(m.blocks, blockStateKey(account, jid))
+	m.mu.Unlock()
 	return nil
 }

@@ -11,6 +11,15 @@ import (
 )
 
 func (e *Engine) handleMUCInvite(ctx context.Context, conn Connection, invite *xmppwire.MUCInvite, stanza *xmppwire.Element) error {
+	blocked, err := e.IsBlocked(ctx, invite.Inviter.Bare())
+	if err != nil {
+		return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, err)
+	}
+	if blocked {
+		e.log.Debug().Str("from", invite.Inviter.String()).Msg("Dropping MUC invitation from blocked XMPP user")
+		acknowledge(conn, stanza)
+		return nil
+	}
 	ev := &messaging.Event{
 		Kind:         messaging.EventInvite,
 		Account:      e.cfg.Account,

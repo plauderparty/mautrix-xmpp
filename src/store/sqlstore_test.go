@@ -16,6 +16,7 @@ import (
 	"go.mau.fi/util/dbutil"
 	_ "modernc.org/sqlite"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
@@ -880,5 +881,89 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 	}
 	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins`) != 0 {
 		t.Fatal("old echo markers were retained")
+	}
+}
+
+func TestSQLBlockStatesPersistAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	peer := identity.MustParseJID("Peer@Example.org")
+	full := identity.MustParseJID("domain@example.net/resource")
+	if err := s.PutBlockState(ctx, acct, blocking.Entry{JID: peer, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutBlockState(ctx, acct, blocking.Entry{JID: full, Blocked: true, Dirty: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutBlockState(ctx, other, blocking.Entry{JID: peer, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutBlockState(ctx, acct, blocking.Entry{JID: peer}); err == nil {
+		t.Fatal("clean unblocked block state was persisted")
+	}
+	entries, err := s.ListBlockStates(ctx, acct)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("block states = %#v, %v", entries, err)
+	}
+	if entries[0].JID.String() != full.String() || entries[1].JID.String() != peer.String() {
+		t.Fatalf("block state ordering = %#v", entries)
+	}
+	if err := s.PutBlockState(ctx, acct, blocking.Entry{JID: full, Blocked: false, Dirty: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBlockState(ctx, acct, peer); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBlockState(ctx, acct, peer); err != nil {
+		t.Fatalf("block delete is not idempotent: %v", err)
+	}
+	entries, err = s.ListBlockStates(ctx, acct)
+	if err != nil || len(entries) != 1 || entries[0].JID.String() != full.String() || entries[0].Blocked || !entries[0].Dirty {
+		t.Fatalf("updated block states = %#v, %v", entries, err)
+	}
+	if entries, err := s.ListBlockStates(ctx, other); err != nil || len(entries) != 1 {
+		t.Fatalf("other account block states = %#v, %v", entries, err)
+	}
+	if err := s.DeleteAccountData(ctx, acct); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := s.ListBlockStates(ctx, acct); err != nil || len(entries) != 0 {
+		t.Fatalf("block states survived account cleanup: %#v, %v", entries, err)
+	}
+	if entries, err := s.ListBlockStates(ctx, other); err != nil || len(entries) != 1 {
+		t.Fatalf("account cleanup removed another account's block: %#v, %v", entries, err)
+	}
+}
+
+func TestSchemaV4CreatesBlockTableFromV3(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "store-v3.db")
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	db, err := dbutil.NewWithDB(raw, "sqlite")
+	if err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (3, 3)`); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, zerolog.Nop())
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("upgrade v3 database: %v", err)
+	}
+	exists, err := s.TableExists(ctx, "mautrix_xmpp_blocks")
+	if err != nil || !exists {
+		t.Fatalf("v4 migration did not create block table: exists=%v err=%v", exists, err)
+	}
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("repeat upgrade failed: %v", err)
 	}
 }

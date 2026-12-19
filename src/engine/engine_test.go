@@ -81,6 +81,23 @@ func (f *fakeConn) Close() error {
 	return nil
 }
 
+func (f *fakeConn) snapshot() []*xmppwire.Element {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		return nil
+	}
+	out := make([]*xmppwire.Element, 0, len(f.sent))
+	for {
+		select {
+		case stanza := <-f.sent:
+			out = append(out, stanza)
+		default:
+			return out
+		}
+	}
+}
+
 type fakeDialer struct {
 	mu    sync.Mutex
 	conns []Connection
@@ -99,15 +116,34 @@ func (d *fakeDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 	return conn, nil
 }
 
+type blocklistChange struct {
+	JID     identity.JID
+	Blocked bool
+}
+
 type collectingSink struct {
 	mu             sync.Mutex
 	events         []*messaging.Event
 	groupPresences []*groups.Presence
+	blockChanges   []blocklistChange
 	fail           int
 	ch             chan struct{}
 }
 
 func newSink() *collectingSink { return &collectingSink{ch: make(chan struct{}, 32)} }
+
+func (s *collectingSink) HandleBlocklistChange(_ context.Context, jid identity.JID, blocked bool) error {
+	s.mu.Lock()
+	s.blockChanges = append(s.blockChanges, blocklistChange{JID: jid, Blocked: blocked})
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *collectingSink) blockCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.blockChanges)
+}
 
 func (s *collectingSink) HandleGroupPresence(_ context.Context, presence *groups.Presence) error {
 	s.mu.Lock()

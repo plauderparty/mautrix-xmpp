@@ -36,6 +36,10 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 			}
 		case "iq":
+			if e.handleBlockingIQ(ctx, conn, stanza) {
+				acknowledge(conn, stanza)
+				continue
+			}
 			e.handleIQ(stanza)
 			acknowledge(conn, stanza)
 		case "presence":
@@ -82,6 +86,13 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	chat, err := e.resolveChat(info)
 	if err != nil {
 		return err
+	}
+	if blocked, err := e.inboundDirectBlocked(ctx, info, chat); err != nil {
+		return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, err)
+	} else if blocked {
+		e.log.Debug().Str("from", info.From.String()).Msg("Dropping direct message from blocked XMPP user")
+		acknowledge(conn, stanza)
+		return nil
 	}
 	opts := xmppwire.DecodeOptions{
 		Account:   e.cfg.Account,
@@ -142,6 +153,17 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if chat.Kind == messaging.ChatPM {
 		if occ, ok := e.occupantByID(chat.Peer, chat.OccupantID); ok {
 			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
+			if occ.RealJID != nil {
+				blocked, blockErr := e.IsBlocked(ctx, *occ.RealJID)
+				if blockErr != nil {
+					return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, blockErr)
+				}
+				if blocked {
+					e.log.Debug().Str("from", occ.RealJID.String()).Str("room", chat.Peer.String()).Msg("Dropping MUC private message from blocked XMPP user")
+					acknowledge(conn, stanza)
+					return nil
+				}
+			}
 		}
 	}
 	if chat.Kind == messaging.ChatGroup {
@@ -293,4 +315,34 @@ func iqErrorCondition(stanza *xmppwire.Element) string {
 		}
 	}
 	return "unknown error"
+}
+
+func (e *Engine) inboundDirectBlocked(ctx context.Context, info *xmppwire.MessageInfo, chat messaging.Chat) (bool, error) {
+	if chat.Kind != messaging.ChatDirect {
+		return false, nil
+	}
+	blocked, err := e.IsBlocked(ctx, chat.Peer.Bare())
+	if err != nil || blocked {
+		return blocked, err
+	}
+	if info != nil && !info.From.IsZero() && !info.From.Bare().EqualBare(e.cfg.Account) {
+		blocked, err = e.IsBlocked(ctx, info.From)
+	}
+	return blocked, err
+}
+
+func (e *Engine) eventBlocked(ctx context.Context, event *messaging.Event) (bool, error) {
+	if event == nil || event.Chat.Kind != messaging.ChatDirect {
+		return false, nil
+	}
+	blocked, err := e.IsBlocked(ctx, event.Chat.Peer.Bare())
+	if err != nil || blocked {
+		return blocked, err
+	}
+	if !event.Sender.IsZero() && !event.Sender.Bare().EqualBare(e.cfg.Account) {
+		sender := event.Sender.Bare()
+		sender.Resource = event.SenderResource
+		blocked, err = e.IsBlocked(ctx, sender)
+	}
+	return blocked, err
 }

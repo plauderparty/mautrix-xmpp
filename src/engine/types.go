@@ -5,8 +5,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -58,6 +60,15 @@ type StateSink interface {
 	HandleConnectionState(ctx context.Context, state State, err error)
 }
 
+// BlocklistSink is optionally implemented by a Sink to update Matrix portal
+// block state after a server-originated XEP-0191 change or reconnect sync.
+type BlocklistSink interface {
+	HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error
+}
+
+// ErrRecipientBlocked is returned when a send targets a blocked direct peer.
+var ErrRecipientBlocked = errors.New("recipient is blocked")
+
 // ResultSink is optionally implemented by a Sink to receive the final outcome
 // of a send. It is called exactly once for sent, dead, uncertain and abandoned
 // jobs, from a single engine worker rather than a goroutine per message.
@@ -73,6 +84,7 @@ type Store interface {
 	reliability.MUCStore
 	reliability.CursorStore
 	reliability.InboxStore
+	blocking.Store
 }
 
 // OMEMOStore persists encrypted OMEMO account state, prepared outbound

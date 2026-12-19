@@ -372,6 +372,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
 	})
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	client.UserLogin.User.ManagementRoom = "!management:test"
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
 	if err := client.HandleEvent(tb.ctx, &messaging.Event{
@@ -384,16 +385,44 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	countMessages := func() int {
+	countMessages := func(roomID id.RoomID) int {
 		count := 0
 		for _, evt := range tb.matrix.snapshotEvents() {
-			if evt.Type == event.EventMessage {
+			if evt.Type == event.EventMessage && evt.RoomID == roomID {
 				count++
 			}
 		}
 		return count
 	}
-	beforeMessages := countMessages()
+	noticeBodies := func() []string {
+		var bodies []string
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type != event.EventMessage || evt.RoomID != "!management:test" {
+				continue
+			}
+			var content event.MessageEventContent
+			if json.Unmarshal(evt.Content, &content) == nil {
+				bodies = append(bodies, content.Body)
+			}
+		}
+		return bodies
+	}
+	waitForNotice := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			for _, body := range noticeBodies() {
+				if strings.Contains(body, want) {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("notice %q not sent; notices=%v", want, noticeBodies())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	beforeMessages := countMessages(portal.MXID)
 
 	blockReq := &event.Event{
 		ID: "$block:test", Sender: "@alice:test", RoomID: portal.MXID,
@@ -410,6 +439,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if blocked, err := client.Engine.IsBlocked(tb.ctx, peer); err != nil || !blocked {
 		t.Fatalf("engine block state = %v, %v", blocked, err)
 	}
+	waitForNotice("XMPP block entry added for account me@example.com: peer@example.org")
 	info, err := client.GetChatInfo(tb.ctx, fresh)
 	if err != nil || info.UserBlocked == nil || !*info.UserBlocked {
 		t.Fatalf("blocked chat info = %#v, %v", info, err)
@@ -420,7 +450,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := countMessages(); got != beforeMessages {
+	if got := countMessages(portal.MXID); got != beforeMessages {
 		t.Fatalf("blocked inbound created %d new Matrix messages", got-beforeMessages)
 	}
 	if _, err := client.HandleMatrixMessage(tb.ctx, &bridgev2.MatrixMessage{
@@ -445,18 +475,19 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err != nil || fresh.UserBlocked {
 		t.Fatalf("portal after unblock = %#v, %v", fresh, err)
 	}
+	waitForNotice("XMPP block entry removed for account me@example.com: peer@example.org")
 	if err := client.HandleEvent(tb.ctx, &messaging.Event{
 		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
 		RemoteID: "after-unblock", RawID: "raw-after-unblock", Body: "back", Timestamp: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := countMessages(); got != beforeMessages+1 {
+	if got := countMessages(portal.MXID); got != beforeMessages+1 {
 		t.Fatalf("post-unblock messages = %d, want %d", got, beforeMessages+1)
 	}
 	var bodies []string
 	for _, evt := range tb.matrix.snapshotEvents() {
-		if evt.Type != event.EventMessage {
+		if evt.Type != event.EventMessage || evt.RoomID != portal.MXID {
 			continue
 		}
 		var content event.MessageEventContent
@@ -480,12 +511,29 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err != nil || !fresh.UserBlocked {
 		t.Fatalf("external block state update did not reach portal: %#v, %v", fresh, err)
 	}
+	// External pushes are delivered off the engine loop; wait for the notice
+	// before triggering the inverse change so the assertions are unambiguous.
+	waitForNoticeCount := len(noticeBodies()) + 1
+	deadline := time.Now().Add(2 * time.Second)
+	for len(noticeBodies()) < waitForNoticeCount && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(noticeBodies()) < waitForNoticeCount {
+		t.Fatalf("external block notice not sent; notices=%v", noticeBodies())
+	}
 	if err := client.HandleBlocklistChange(tb.ctx, peer, false); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
 	if err != nil || fresh.UserBlocked {
 		t.Fatalf("external unblock state update did not reach portal: %#v, %v", fresh, err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for len(noticeBodies()) < waitForNoticeCount+1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(noticeBodies()) < waitForNoticeCount+1 {
+		t.Fatalf("external unblock notice not sent; notices=%v", noticeBodies())
 	}
 
 	dmCaps := client.GetCapabilities(tb.ctx, portal)

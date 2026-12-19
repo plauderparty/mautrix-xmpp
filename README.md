@@ -24,7 +24,7 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 - Connect multiple XMPP accounts per Matrix user. Accounts are never merged: a chat or room reached through two accounts produces two independent Matrix rooms.
 - Log in with a bare JID and password. The bridge verifies the credentials over TLS/SASL before saving them.
 - Bridge direct chats and MUC group rooms, including persistent room joins, occupant membership and power levels, room topics, and room-name changes. Incoming direct messages create rooms automatically; first contacts appear as message requests until accepted or replied to. MUC invitations appear as Matrix invitations and are only joined after you accept.
-- Block and unblock XMPP users from their direct chat, with local filtering and optional XEP-0191 server synchronization.
+- Block and unblock XMPP users from their direct chat, with local filtering and optional XEP-0191 server synchronization. The bridge bot notifies you in its management room whenever a block entry is added or removed.
 - Create MUC rooms explicitly, use occupant-scoped private messages, and sync passive room avatars where the XMPP server advertises support.
 - Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
 - Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.

@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
+	"maunium.net/go/mautrix/event"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -42,8 +43,18 @@ func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Ma
 	if msg.Content.ReportSpam {
 		c.UserLogin.Log.Debug().Str("jid", chat.Peer.String()).Msg("Ignoring unsupported XMPP spam reporting flag; blocking user locally")
 	}
-	if err := c.Engine.SetBlocked(ctx, chat.Peer.Bare(), msg.Content.Block); err != nil {
+	peer := chat.Peer.Bare()
+	wasBlocked, err := c.Engine.IsBlocked(ctx, peer)
+	if err != nil {
+		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not read the XMPP block list")
+	}
+	if err := c.Engine.SetBlocked(ctx, peer, msg.Content.Block); err != nil {
 		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not update the XMPP block list")
+	}
+	if wasBlocked != msg.Content.Block {
+		if err := c.sendBlocklistNotice(ctx, peer, msg.Content.Block); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("jid", peer.String()).Bool("blocked", msg.Content.Block).Msg("Failed to send XMPP block-list notice")
+		}
 	}
 	return nil
 }
@@ -70,21 +81,56 @@ func (c *XMPPClient) HandleMatrixAcceptMessageRequest(_ context.Context, msg *br
 // It only queues bridge work and never performs Matrix network I/O from the
 // engine goroutine.
 func (c *XMPPClient) HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error {
-	if jid.IsZero() || jid.Local == "" || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
+	if jid.IsZero() || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
 		return nil
 	}
-	peer := jid.Bare()
-	chat := messaging.DirectChat(peer)
-	key := portalKey(c.UserLogin.ID, chat)
-	portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+	if jid.Local != "" {
+		peer := jid.Bare()
+		key := portalKey(c.UserLogin.ID, messaging.DirectChat(peer))
+		portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+		if err != nil {
+			return fmt.Errorf("find direct portal for block state update: %w", err)
+		}
+		if portal != nil && portal.UserBlocked != blocked {
+			state := blocked
+			c.queueChatInfoChange(key, &bridgev2.ChatInfo{UserBlocked: &state}, "block_state_update")
+		}
+	}
+	// Bot notices use Matrix network I/O, so send them off the engine loop.
+	go func() {
+		noticeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := c.sendBlocklistNotice(noticeCtx, jid, blocked); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("jid", jid.String()).Bool("blocked", blocked).Msg("Failed to send XMPP block-list notice")
+		}
+	}()
+	return nil
+}
+
+func blocklistNoticeBody(account, jid identity.JID, blocked bool) string {
+	if blocked {
+		return fmt.Sprintf("XMPP block entry added for account %s: %s. Messages from this address are now blocked.",
+			account.Bare(), jid)
+	}
+	return fmt.Sprintf("XMPP block entry removed for account %s: %s. Messages from this address are no longer blocked.",
+		account.Bare(), jid)
+}
+
+func (c *XMPPClient) sendBlocklistNotice(ctx context.Context, jid identity.JID, blocked bool) error {
+	if c.UserLogin == nil || c.UserLogin.User == nil || c.Main == nil || c.Main.br == nil {
+		return fmt.Errorf("cannot deliver XMPP block-list notice without a Matrix user")
+	}
+	roomID, err := c.UserLogin.User.GetManagementRoom(ctx)
 	if err != nil {
-		return fmt.Errorf("find direct portal for block state update: %w", err)
+		return fmt.Errorf("get management room: %w", err)
 	}
-	if portal == nil || portal.UserBlocked == blocked {
-		return nil
+	content := &event.MessageEventContent{
+		MsgType: event.MsgNotice,
+		Body:    blocklistNoticeBody(c.Account, jid, blocked),
 	}
-	state := blocked
-	c.queueChatInfoChange(key, &bridgev2.ChatInfo{UserBlocked: &state}, "block_state_update")
+	if _, err := c.Main.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content}, nil); err != nil {
+		return fmt.Errorf("send XMPP block-list notice: %w", err)
+	}
 	return nil
 }
 

@@ -10,6 +10,7 @@ Invariants:
 - An inbound event is queued through `QueueRemoteEvent`; do not call Matrix send methods from the engine goroutine.
 - Incoming direct messages always create a portal. A first inbound DM from an unknown peer is marked as a `MessageRequest`; explicitly started chats and outbound messages are accepted. Accepting or replying (from Matrix or another XMPP client) clears the request.
 - Blocking is scoped to an account and a bare peer JID. Local enforcement must work without XEP-0191; server synchronization is best effort and changes pushed by the server update existing portal `UserBlocked` state via queued bridge events, never direct Matrix calls.
+- Block-list addition/removal notices are sent by the bridge bot to the user's management room, never to a bridged portal room. Notices triggered from engine sink callbacks must not block the XMPP receive loop.
 - A secret is decrypted only in `LoadUserLogin`; it is never logged or placed in an event. A missing/decrypted failure leaves the login unauthenticated, not the bridge crashed.
 - `LoadUserLogin` and `Init` perform no network I/O. Connection starts in `Connect` and is cancellable with `Disconnect`.
 - Outbound text is durable before it becomes pending. Pending completion may link the original Matrix event to the remote ID, but must never post a duplicate room message if its pending mapping has expired.

@@ -65,6 +65,12 @@ type Engine struct {
 	// omemoSetupMu serializes PEP setup, re-enable and unpublish operations,
 	// which do perform network requests.
 	omemoSetupMu sync.Mutex
+	// omemoAutoMu tracks the one automatic setup allowed per failure
+	// generation when inbound OMEMO proves the peer expects encryption.
+	omemoAutoMu         sync.Mutex
+	omemoAutoInFlight   bool
+	omemoAutoTried      bool
+	omemoAutoGeneration uint64
 
 	// blockNotifyMu orders block-state mutations with their Matrix portal and
 	// user notifications. It is never held across network I/O. blockMu only

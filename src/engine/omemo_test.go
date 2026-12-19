@@ -635,6 +635,139 @@ func TestOMEMOSetupAcceptsMissingIQSenderFromOwnServer(t *testing.T) {
 	}
 }
 
+func encryptedTriggerStanza(namespace, id string) *xmppwire.Element {
+	msg := xmppwire.New(xmppwire.NSClient, "message").
+		SetAttr("from", peer.String()+"/phone").SetAttr("to", account.String()).
+		SetAttr("type", "chat").SetAttr("id", "raw-"+id)
+	msg.Add(xmppwire.New(xmppwire.NSStanzaID, "origin-id").SetAttr("id", id))
+	enc := xmppwire.New(namespace, "encrypted")
+	enc.Add(xmppwire.New(namespace, "header").SetAttr("sid", "1"))
+	msg.Add(enc)
+	return msg
+}
+
+func TestOMEMOAutoRecoveryOnInboundOMEMO(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		namespace string
+	}{
+		{"omemo2", xmppwire.NSOMEMO2},
+		{"legacy", xmppwire.NSLegacyOMEMO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newOMEMOTestServer()
+			server.setSupported(account.String(), false)
+			conn := newOMEMOTestConn(server, account.String())
+			eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+			startEngine(t, eng)
+			waitFor(t, 2*time.Second, "auto-disabled", func() bool {
+				st, _ := eng.OMEMOStatus(context.Background())
+				return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported
+			})
+			if sink.noticeCount() != 1 {
+				t.Fatalf("initial notices = %d", sink.noticeCount())
+			}
+			server.setSupported(account.String(), true)
+			conn.in <- encryptedTriggerStanza(tc.namespace, "trigger-1")
+			waitFor(t, 3*time.Second, "automatic recovery", func() bool {
+				st, _ := eng.OMEMOStatus(context.Background())
+				return st.Status == omemo.StatusActive && st.DeviceID != 0
+			})
+			if sink.count() != 1 {
+				t.Fatalf("placeholder delivery count = %d, want 1", sink.count())
+			}
+			if sink.noticeCount() != 1 {
+				t.Fatalf("automatic recovery sent an extra disable notice: %d", sink.noticeCount())
+			}
+			mode, err := store.GetOMEMOChatMode(context.Background(), account, messaging.DirectChat(peer).PortalID())
+			if err != nil || mode != omemo.ChatEncrypted {
+				t.Fatalf("chat mode = %q, err=%v", mode, err)
+			}
+		})
+	}
+}
+
+func TestOMEMOAutoRecoveryRunsOncePerFailureGeneration(t *testing.T) {
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), false)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	waitFor(t, 2*time.Second, "auto-disabled", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusDisabled && st.Reason == omemo.ReasonUnsupported
+	})
+	before, _ := store.LoadOMEMOAccount(context.Background(), account)
+	conn.in <- encryptedTriggerStanza(xmppwire.NSOMEMO2, "trigger-1")
+	waitFor(t, 3*time.Second, "first automatic attempt", func() bool {
+		rec, _ := store.LoadOMEMOAccount(context.Background(), account)
+		return rec != nil && rec.Revision > before.Revision && rec.Status == omemo.StatusDisabled
+	})
+	after, _ := store.LoadOMEMOAccount(context.Background(), account)
+	conn.in <- encryptedTriggerStanza(xmppwire.NSOMEMO2, "trigger-2")
+	waitFor(t, 2*time.Second, "second placeholder", func() bool { return sink.count() == 2 })
+	time.Sleep(100 * time.Millisecond)
+	again, _ := store.LoadOMEMOAccount(context.Background(), account)
+	if again.Revision != after.Revision {
+		t.Fatalf("automatic recovery retried in the same generation: revision %d->%d", after.Revision, again.Revision)
+	}
+	if sink.noticeCount() != 1 {
+		t.Fatalf("disable notices = %d, want 1", sink.noticeCount())
+	}
+	// An explicit enable attempt clears the automatic guard so a later
+	// inbound OMEMO message can try again after the server becomes usable.
+	if err := eng.EnableOMEMO(context.Background()); err == nil {
+		t.Fatal("explicit enable succeeded against unsupported server")
+	}
+	server.setSupported(account.String(), true)
+	conn.in <- encryptedTriggerStanza(xmppwire.NSOMEMO2, "trigger-3")
+	waitFor(t, 3*time.Second, "automatic recovery after explicit attempt", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive
+	})
+	if sink.noticeCount() != 1 {
+		t.Fatalf("recovery after explicit attempt sent a notice: %d", sink.noticeCount())
+	}
+}
+
+func TestOMEMOAutoRecoverySkipsUserDisabledAndIntegrityFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		desired    string
+		reason     string
+		generation uint64
+	}{
+		{"user disabled", omemo.DesiredDisabled, omemo.ReasonUserDisabled, 0},
+		{"integrity failure", omemo.DesiredEnabled, omemo.ReasonIntegrity, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newOMEMOTestServer()
+			conn := newOMEMOTestConn(server, account.String())
+			eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+			_, err := store.CreateOMEMOAccount(context.Background(), omemo.StoredAccount{
+				Account: account.String(), Desired: tc.desired, Status: omemo.StatusDisabled,
+				Reason: tc.reason, Generation: tc.generation, Sealed: "v1:AAAA", UpdatedAt: time.Now().UTC(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, _ := store.LoadOMEMOAccount(context.Background(), account)
+			startEngine(t, eng)
+			waitFor(t, 2*time.Second, "connected", func() bool { return eng.connection() != nil })
+			conn.in <- encryptedTriggerStanza(xmppwire.NSOMEMO2, "trigger")
+			waitFor(t, 2*time.Second, "placeholder delivery", func() bool { return sink.count() == 1 })
+			time.Sleep(100 * time.Millisecond)
+			st, _ := eng.OMEMOStatus(context.Background())
+			after, _ := store.LoadOMEMOAccount(context.Background(), account)
+			if st.Status != omemo.StatusDisabled || st.Reason != tc.reason || after.Revision != before.Revision {
+				t.Fatalf("ineligible account changed: status=%+v revision %d->%d",
+					st, before.Revision, after.Revision)
+			}
+		})
+	}
+}
+
 func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())

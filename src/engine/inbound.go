@@ -148,12 +148,16 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if err != nil {
 		return err
 	}
+	omemoRecoveryCandidate := false
 	if _, ok := e.omemoInfra(); ok {
 		for _, unsupported := range event.Unsupported {
 			if strings.HasPrefix(unsupported, "encrypted:") {
 				if modeErr := e.store.(OMEMOStore).SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); modeErr != nil {
 					e.log.Warn().Err(modeErr).Msg("Failed to persist encrypted OMEMO chat policy")
 				}
+				omemoRecoveryCandidate = chat.Kind == messaging.ChatDirect && !event.IsMAM &&
+					omemoSupportedMarker(unsupported) && !event.Sender.IsZero() &&
+					!event.Sender.EqualBare(e.cfg.Account)
 				break
 			}
 		}
@@ -206,6 +210,10 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			acknowledge(conn, stanza)
 			return nil
 		}
+	}
+
+	if omemoRecoveryCandidate {
+		e.scheduleOMEMOAutoEnable(ctx)
 	}
 
 	event.RemoteID = assignRemoteID(event)

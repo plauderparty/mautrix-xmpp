@@ -70,6 +70,10 @@ func (e *Engine) omemoInfra() (OMEMOStore, bool) {
 	return store, ok && e.cfg.OMEMOBox != nil
 }
 
+func omemoSupportedMarker(marker string) bool {
+	return marker == "encrypted:urn:xmpp:omemo:2" || marker == "encrypted:eu.siacs.conversations.axolotl"
+}
+
 func omemoAccountAAD(account identity.JID) []byte {
 	return []byte("mautrix-xmpp-omemo-account-v1\x00" + account.Bare().String())
 }
@@ -694,6 +698,99 @@ func (e *Engine) bootstrapOMEMOLocked(ctx context.Context, notify bool) error {
 	return nil
 }
 
+// scheduleOMEMOAutoEnable retries a previously auto-disabled account once per
+// failure generation after a peer sends OMEMO in a direct chat. The caller is
+// the receive loop, so it only transitions the record to pending and starts
+// setup asynchronously; IQ requests must never run synchronously there.
+func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context) bool {
+	store, ok := e.omemoInfra()
+	if !ok {
+		return false
+	}
+	e.omemoAutoMu.Lock()
+	defer e.omemoAutoMu.Unlock()
+	if e.omemoAutoInFlight {
+		return false
+	}
+	e.omemoMu.Lock()
+	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		e.omemoMu.Unlock()
+		e.log.Warn().Err(err).Msg("Failed to load OMEMO state for automatic recovery")
+		return false
+	}
+	if rec == nil {
+		e.omemoMu.Unlock()
+		return false
+	}
+	rec.Normalize()
+	if rec.Desired != omemo.DesiredEnabled || rec.Status != omemo.StatusDisabled ||
+		(rec.Reason != omemo.ReasonUnsupported && rec.Reason != omemo.ReasonSetupFailed) {
+		e.omemoMu.Unlock()
+		return false
+	}
+	if e.omemoAutoTried && e.omemoAutoGeneration == rec.Generation {
+		e.omemoMu.Unlock()
+		return false
+	}
+	generation := rec.Generation
+	rec.Status = omemo.StatusPending
+	rec.Reason = omemo.ReasonNone
+	rec.Detail = ""
+	rec.UpdatedAt = e.cfg.Now()
+	_, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+	e.omemoMu.Unlock()
+	if saveErr != nil {
+		e.log.Warn().Err(saveErr).Msg("Failed to transition OMEMO to pending for automatic recovery")
+		return false
+	}
+	// A pending disable notice is obsolete once recovery starts. Failure of the
+	// automatic attempt stays silent so it never repeats the disable notice.
+	_ = store.SetOMEMONoticeState(ctx, e.cfg.Account, generation, omemo.NoticeNone)
+	e.omemoAutoInFlight = true
+	e.omemoAutoTried = true
+	e.omemoAutoGeneration = generation
+	go e.autoEnableOMEMO(ctx)
+	return true
+}
+
+func (e *Engine) autoEnableOMEMO(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	attempted := false
+	var err error
+	e.omemoSetupMu.Lock()
+	if store, ok := e.omemoInfra(); ok {
+		e.omemoMu.Lock()
+		rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+		eligible := loadErr == nil && rec != nil && rec.Desired == omemo.DesiredEnabled && rec.Status == omemo.StatusPending
+		e.omemoMu.Unlock()
+		if loadErr != nil {
+			err = loadErr
+		} else if eligible {
+			attempted = true
+			err = e.bootstrapOMEMOLocked(ctx, false)
+		}
+	}
+	e.omemoSetupMu.Unlock()
+
+	e.omemoAutoMu.Lock()
+	e.omemoAutoInFlight = false
+	e.omemoAutoMu.Unlock()
+
+	if attempted && err != nil && omemoTransientError(err) && parent.Err() == nil {
+		e.log.Debug().Err(err).Msg("Automatic OMEMO recovery deferred after transient failure")
+		go e.retryOMEMOSetup(parent)
+	}
+}
+
+func (e *Engine) resetOMEMOAutoRecovery() {
+	e.omemoAutoMu.Lock()
+	e.omemoAutoTried = false
+	e.omemoAutoGeneration = 0
+	e.omemoAutoMu.Unlock()
+}
+
 // retryOMEMOSetup retries setup after a transient failure on the current
 // connection. It stops when the connection closes, OMEMO becomes active or is
 // disabled, or a definitive failure has already transitioned the account.
@@ -834,6 +931,7 @@ func (e *Engine) EnableOMEMO(ctx context.Context) error {
 		rec.Revision = rev
 	}
 	e.omemoMu.Unlock()
+	e.resetOMEMOAutoRecovery()
 	// A pending failure notice is superseded by the user's explicit command.
 	_ = store.SetOMEMONoticeState(ctx, accountJID, rec.Generation, omemo.NoticeNone)
 	if e.connection() == nil {

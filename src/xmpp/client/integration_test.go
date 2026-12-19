@@ -451,6 +451,44 @@ func TestLiveSessionAnswersPingAndRejectsUnknownIQ(t *testing.T) {
 	}
 }
 
+func TestLiveSessionDoesNotAutoReplyToInboundIQSet(t *testing.T) {
+	srv := newScriptedXMPPServer(t, defaultPeerConfig())
+	dialer := srv.dialer("secret")
+	dialer.PingInterval = time.Hour
+	dialer.AckTimeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := dialer.Dial(ctx, identity.MustParseJID("me@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	srv.sendRawStanza(`<iq xmlns='jabber:client' type='set' id='server-set-1' from='example.com'><unknown xmlns='urn:example:test'/></iq>`)
+	stanza, err := conn.Next(ctx)
+	if err != nil {
+		t.Fatalf("Next failed: %v", err)
+	}
+	if stanza.Attr("type") != "set" || stanza.Attr("id") != "server-set-1" {
+		t.Fatalf("received stanza = %#v", stanza)
+	}
+	// The transport must leave IQ set handling to the engine. A synthetic
+	// Mellium service-unavailable reply here would be uncounted by XEP-0198 and
+	// make the server's next acknowledgement exceed the client's sent count.
+	time.Sleep(100 * time.Millisecond)
+	for _, node := range srv.receivedLocal("iq") {
+		if node.attr("id") == "server-set-1" {
+			t.Fatalf("transport sent an unexpected IQ response: %#v", node)
+		}
+	}
+
+	msg := xmppwire.New(xmppwire.NSClient, "message").SetAttr("to", "peer@example.com").SetAttr("id", "after-set")
+	if err := conn.Send(ctx, msg); err != nil {
+		t.Fatalf("stream became unusable after inbound IQ set: %v", err)
+	}
+}
+
 func TestLiveSessionLivenessFailureClosesConnection(t *testing.T) {
 	cfg := defaultPeerConfig()
 	cfg.answerPings = false
@@ -560,6 +598,7 @@ func TestLiveSessionAnswersServerAcknowledgementRequest(t *testing.T) {
 	srv := newScriptedXMPPServer(t, defaultPeerConfig())
 	dialer := srv.dialer("secret")
 	dialer.PingInterval = time.Hour
+	dialer.AckTimeout = time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -571,6 +610,10 @@ func TestLiveSessionAnswersServerAcknowledgementRequest(t *testing.T) {
 	srv.requestAck()
 	if !srv.waitFor(time.Second, func() bool { return len(srv.incomingAcks()) > 0 }) {
 		t.Fatal("client did not answer a server acknowledgement request")
+	}
+	msg := xmppwire.New(xmppwire.NSClient, "message").SetAttr("to", "peer@example.com").SetAttr("id", "after-r")
+	if err := conn.Send(ctx, msg); err != nil {
+		t.Fatalf("stream did not remain usable after answering <r/>: %v", err)
 	}
 }
 

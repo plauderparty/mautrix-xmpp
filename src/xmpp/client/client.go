@@ -20,7 +20,6 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/net/idna"
 	"mellium.im/sasl"
-	"mellium.im/xmlstream"
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
 
@@ -364,30 +363,11 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 		c.writeMu.Unlock()
 		return errors.New("XMPP connection is closed")
 	}
-	c.resumeSaveMu.Lock()
-	c.smMu.Lock()
-	seq, wait, enabled, err := c.registerUnackedLocked(stanza, true)
-	c.smMu.Unlock()
+	seq, wait, enabled, err := c.prepareOutboundLocked(stanza, true)
 	if err != nil {
-		c.resumeSaveMu.Unlock()
 		c.writeMu.Unlock()
 		return err
 	}
-	if enabled {
-		// Persist the stanza before writing so a reconnect can retransmit it
-		// without re-encrypting or changing its origin ID. resumeSaveMu is
-		// held across sequence assignment and persistence so no concurrent
-		// snapshot can observe an unpersisted sequence.
-		if err := c.persistResumeStateLocked(nil); err != nil {
-			c.smMu.Lock()
-			c.rollbackUnackedLocked(seq)
-			c.smMu.Unlock()
-			c.resumeSaveMu.Unlock()
-			c.writeMu.Unlock()
-			return fmt.Errorf("persist outbound XMPP stanza: %w", err)
-		}
-	}
-	c.resumeSaveMu.Unlock()
 	// Keep the transport failure distinguishable from a pre-write error.
 	// Once a stream write is attempted, a returned error may hide a partial
 	// write that the server accepted, so the engine must not retry it as if
@@ -686,15 +666,8 @@ func (c *connection) sendAcknowledgement(h uint64) error {
 	if !c.smActive() {
 		return nil
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.closed.Load() {
-		return nil
-	}
 	el := xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return c.session.Send(ctx, xmppwire.NewTokenReader(el))
+	return c.writeNonStanza(el)
 }
 
 func (c *connection) smActive() bool {
@@ -837,9 +810,64 @@ func (c *connection) closeTransport() {
 
 func (c *connection) serve() {
 	defer close(c.serveEnded)
-	err := c.session.Serve(xmpp.HandlerFunc(c.handle))
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err := c.receiveLoop(); err != nil && !errors.Is(err, io.EOF) {
 		c.fail(err)
+	}
+}
+
+// receiveLoop owns all reads from the negotiated Mellium stream. It
+// deliberately does not use xmpp.Session.Serve: Serve synthesizes a
+// service-unavailable IQ error whenever a handler returns without writing a
+// response. Engine-owned IQ set requests are answered asynchronously through
+// Send, so that synthetic reply would both duplicate the real response and
+// bypass stream-management counting and persistence, corrupting the server's
+// handled count relative to smSent.
+func (c *connection) receiveLoop() error {
+	for {
+		reader := c.session.TokenReader()
+		err := c.receiveElement(reader)
+		if closeErr := reader.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (c *connection) receiveElement(reader xml.TokenReader) error {
+	token, err := reader.Token()
+	if err != nil {
+		return err
+	}
+	switch token := token.(type) {
+	case xml.StartElement:
+		c.normalizeInboundStart(&token)
+		return c.handle(reader, &token)
+	case xml.CharData:
+		// Mellium's stream reader only allows whitespace keepalive here.
+		return nil
+	default:
+		return fmt.Errorf("XMPP stream in a bad state, expected start element or whitespace but got %T", token)
+	}
+}
+
+// normalizeInboundStart preserves Mellium's client-side normalization of a
+// stanza's 'from' attribute when it names the local bare JID. The engine relies
+// on an absent sender for server-originated requests such as roster pushes.
+func (c *connection) normalizeInboundStart(start *xml.StartElement) {
+	if !isStanza(start.Name.Local) || start.Name.Space != c.session.In().XMLNS {
+		return
+	}
+	local := c.session.LocalAddr().Bare().String()
+	for i := range start.Attr {
+		attr := &start.Attr[i]
+		if attr.Name.Local == "from" {
+			if attr.Value == local {
+				attr.Value = ""
+			}
+			return
+		}
 	}
 }
 
@@ -850,7 +878,7 @@ func (c *connection) fail(err error) {
 	}
 }
 
-func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) error {
 	if start.Name.Space == xmppwire.NSStreamManagement {
 		return c.handleStreamManagement(reader, start)
 	}
@@ -871,8 +899,8 @@ func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartE
 			}
 		}
 		// IQ results for our liveness pings are consumed here and never reach
-		// the account engine. All IQ gets, including unknown ones, are answered
-		// here so Serve does not write an uncounted automatic error.
+		// the account engine. Unknown IQ gets are answered here so receiveLoop
+		// does not need any automatic stanza reply path.
 		if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
 			if ch := c.takePing(el.Attr("id")); ch != nil {
 				close(ch)
@@ -882,10 +910,10 @@ func (c *connection) handle(reader xmlstream.TokenReadEncoder, start *xml.StartE
 		}
 		if el.Name.Local == "iq" && el.Attr("type") == "get" {
 			if el.Child(xmppwire.NSPing, "ping") != nil {
-				if err := c.writeStanza(reader, xmppwire.BuildIQResult(el)); err != nil {
+				if err := c.writeStanza(xmppwire.BuildIQResult(el)); err != nil {
 					return err
 				}
-			} else if err := c.writeStanza(reader, xmppwire.BuildIQError(el, "cancel", "service-unavailable")); err != nil {
+			} else if err := c.writeStanza(xmppwire.BuildIQError(el, "cancel", "service-unavailable")); err != nil {
 				return err
 			}
 			c.markInboundHandled(seq)
@@ -930,7 +958,7 @@ func (c *connection) markInboundHandled(seq uint64) {
 	c.inboundMu.Unlock()
 }
 
-func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.StartElement) error {
 	switch start.Name.Local {
 	case "enabled":
 		var id string
@@ -984,10 +1012,10 @@ func (c *connection) handleStreamManagement(reader xmlstream.TokenReadEncoder, s
 		c.inboundMu.Lock()
 		h := c.inboundAcked
 		c.inboundMu.Unlock()
-		c.writeMu.Lock()
-		err := writeTokens(reader, xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h)))
-		c.writeMu.Unlock()
-		return err
+		if err := c.writeNonStanza(xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))); err != nil {
+			return err
+		}
+		return c.skipElement(reader, start)
 	default:
 		return c.skipElement(reader, start)
 	}
@@ -1073,7 +1101,7 @@ func (c *connection) applyOutboundAck(h uint64) bool {
 	return true
 }
 
-func (c *connection) skipElement(reader xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+func (c *connection) skipElement(reader xml.TokenReader, start *xml.StartElement) error {
 	for {
 		token, err := reader.Token()
 		if err != nil {
@@ -1085,28 +1113,52 @@ func (c *connection) skipElement(reader xmlstream.TokenReadEncoder, start *xml.S
 	}
 }
 
-func (c *connection) writeStanza(writer xmlstream.TokenWriter, el *xmppwire.Element) error {
+func (c *connection) writeStanza(el *xmppwire.Element) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	c.resumeSaveMu.Lock()
-	c.smMu.Lock()
-	seq, _, enabled, err := c.registerUnackedLocked(el, false)
-	c.smMu.Unlock()
-	if err != nil {
-		c.resumeSaveMu.Unlock()
+	if _, _, _, err := c.prepareOutboundLocked(el, false); err != nil {
 		return err
 	}
-	if enabled {
-		if err := c.persistResumeStateLocked(nil); err != nil {
-			c.smMu.Lock()
-			c.rollbackUnackedLocked(seq)
-			c.smMu.Unlock()
-			c.resumeSaveMu.Unlock()
-			return fmt.Errorf("persist outbound XMPP stanza: %w", err)
-		}
+	return c.sendElementLocked(el)
+}
+
+func (c *connection) writeNonStanza(el *xmppwire.Element) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return nil
 	}
-	c.resumeSaveMu.Unlock()
-	return writeTokens(writer, el)
+	return c.sendElementLocked(el)
+}
+
+func (c *connection) sendElementLocked(el *xmppwire.Element) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return c.session.Send(ctx, xmppwire.NewTokenReader(el))
+}
+
+// prepareOutboundLocked assigns the next stream-management sequence and
+// persists the stanza before it can be written. The caller holds writeMu.
+func (c *connection) prepareOutboundLocked(stanza *xmppwire.Element, withWaiter bool) (uint64, chan struct{}, bool, error) {
+	c.resumeSaveMu.Lock()
+	defer c.resumeSaveMu.Unlock()
+	c.smMu.Lock()
+	seq, wait, enabled, err := c.registerUnackedLocked(stanza, withWaiter)
+	c.smMu.Unlock()
+	if err != nil || !enabled {
+		return 0, nil, false, err
+	}
+	// Persist the stanza before writing so a reconnect can retransmit it
+	// without re-encrypting or changing its origin ID. resumeSaveMu is held
+	// across sequence assignment and persistence so no concurrent snapshot can
+	// observe an unpersisted sequence.
+	if err := c.persistResumeStateLocked(nil); err != nil {
+		c.smMu.Lock()
+		c.rollbackUnackedLocked(seq)
+		c.smMu.Unlock()
+		return 0, nil, false, fmt.Errorf("persist outbound XMPP stanza: %w", err)
+	}
+	return seq, wait, true, nil
 }
 
 // registerUnackedLocked assigns the next stream-management sequence and
@@ -1156,20 +1208,4 @@ func (c *connection) takePing(id string) chan struct{} {
 	ch := c.pings[id]
 	delete(c.pings, id)
 	return ch
-}
-
-func writeTokens(writer xmlstream.TokenWriter, el *xmppwire.Element) error {
-	reader := xmppwire.NewTokenReader(el)
-	for {
-		token, err := reader.ReadToken()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := writer.EncodeToken(token); err != nil {
-			return err
-		}
-	}
 }

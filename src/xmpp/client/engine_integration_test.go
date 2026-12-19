@@ -156,6 +156,82 @@ func TestRealEngineSendsAndReceivesThroughRealMelliumSession(t *testing.T) {
 	}
 }
 
+func TestRealEngineAnswersInboundIQSetExactlyOnce(t *testing.T) {
+	srv := newScriptedXMPPServer(t, defaultPeerConfig())
+	dialer := srv.dialer("secret")
+	dialer.PingInterval = time.Hour
+	dialer.AckTimeout = 2 * time.Second
+	dialer.Store = &memoryResumeStore{}
+	account := identity.MustParseJID("me@example.com")
+	peer := identity.MustParseJID("peer@example.org")
+	sink := newEngineTestSink()
+	eng := engine.New(engine.Config{
+		Account: account, OutboundTimeout: 2 * time.Second,
+	}, dialer, openEngineTestStore(t), sink, zerolog.Nop())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan struct{})
+	go func() {
+		eng.Run(ctx)
+		close(runDone)
+	}()
+	waitForChannel(t, sink.states, 3*time.Second, "initial connection attempt")
+	waitForChannel(t, sink.states, 3*time.Second, "connected state")
+	if !srv.waitFor(time.Second, func() bool { return srv.streamManagementEnabled() }) {
+		t.Fatal("stream management did not enable")
+	}
+
+	srv.sendRawStanza(`<iq xmlns='jabber:client' type='set' id='engine-set-1' from='example.com'><unknown xmlns='urn:example:test'/></iq>`)
+	if !srv.waitFor(2*time.Second, func() bool {
+		for _, node := range srv.receivedLocal("iq") {
+			if node.attr("id") == "engine-set-1" {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("engine did not answer inbound IQ set")
+	}
+	// Give Mellium's former automatic response path time to produce a duplicate.
+	time.Sleep(100 * time.Millisecond)
+	var responses []peerNode
+	for _, node := range srv.receivedLocal("iq") {
+		if node.attr("id") == "engine-set-1" {
+			responses = append(responses, node)
+		}
+	}
+	if len(responses) != 1 {
+		t.Fatalf("IQ set responses = %d, want exactly 1: %#v", len(responses), responses)
+	}
+	if responses[0].attr("type") != "error" {
+		t.Fatalf("IQ set response type = %q, want error", responses[0].attr("type"))
+	}
+
+	// The counted response must keep the stream-management sequence aligned.
+	outbound := &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Sender: account,
+		Chat: messaging.DirectChat(peer), OriginID: "after-engine-set",
+		Body: "still connected", Timestamp: time.Now().UTC(), Markable: true,
+	}
+	if _, err := eng.Enqueue(context.Background(), outbound); err != nil {
+		t.Fatalf("Enqueue failed: %v", err)
+	}
+	result := waitForChannel(t, sink.results, 3*time.Second, "outbound completion after IQ set")
+	if result.state != reliability.JobSent || result.err != nil {
+		t.Fatalf("outbound result after IQ set = %#v", result)
+	}
+	if srv.connectionCount() != 1 {
+		t.Fatalf("connection attempts = %d, want 1", srv.connectionCount())
+	}
+
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("engine did not stop after cancellation")
+	}
+}
+
 func TestEnginePermanentAuthFailureStopsWithoutReconnectStorm(t *testing.T) {
 	cfg := defaultPeerConfig()
 	cfg.password = "different"

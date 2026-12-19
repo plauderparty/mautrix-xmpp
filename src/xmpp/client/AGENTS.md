@@ -44,12 +44,16 @@ queue through this package.
   it with `xmppconn.ErrAmbiguousSend` so the engine never blindly retries a
   stanza that may have partially reached the server. Only pre-write checks may
   return ordinary retriable errors.
-- Serve owns reading the stream. Send is allowed concurrently; the handler must
-  not call Send because Mellium holds stream locks during the callback.
-- Ping IQ gets must be answered by writing inside the handler. Returning without
-  a response makes Mellium send service-unavailable.
-- A handler callback must return quickly. Hand events to the engine through the
-  channel and let backpressure block the stream.
+- The transport owns stream reads with Mellium's token reader rather than
+  `Session.Serve`, which synthesizes uncounted IQ error replies for handlers that
+  return without writing one. Hand events to the engine through the channel and
+  let backpressure block the stream.
+- Every outbound stanza, including ping replies and engine IQ responses, must use
+  the same sequence assignment, persist-before-write and write serialization
+  path. A synchronous reply from the receive loop must not wait for its
+  stream-management acknowledgement, because that loop is what reads the
+  acknowledgement. IQ sets belong to the engine and must not get a transport
+  error reply.
 - Capability booleans must reflect what this implementation can speak, and must
   be narrowed per room. OMEMO is implemented by the engine/connector with
   per-account server evidence, not advertised unconditionally by the transport;
@@ -57,6 +61,7 @@ queue through this package.
 - Changes require at least credential validation tests and an integration run
   against Prosody or ejabberd.
 - Stream management counters and the unacknowledged outbound queue must be
-  configured before `Serve` consumes resumed stanzas. Persist an outbound stanza
-  before writing it; after resumption retransmit exactly the unacknowledged
-  stanzas reported by the server, preserving sequence numbers and bytes.
+  configured before the receive loop consumes resumed stanzas. Persist an
+  outbound stanza before writing it; after resumption retransmit exactly the
+  unacknowledged stanzas reported by the server, preserving sequence numbers and
+  bytes.

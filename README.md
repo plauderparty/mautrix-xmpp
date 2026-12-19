@@ -138,6 +138,25 @@ Unsolicited XMPP direct messages create a Matrix room marked as a message reques
 - **Single process:** Run one bridge process for a given set of XMPP logins. Running multiple replicas opens duplicate XMPP resources and races archive cursors.
 - **Network exposure:** Expose the appservice listener only to the homeserver or a trusted reverse proxy. The provisioning API can add accounts and start chats and must be authenticated by the homeserver/appservice token.
 
+## Reset the bridge database
+
+Resetting the bridge database permanently deletes all bridge state, including XMPP logins and encrypted passwords, portal and message mappings, OMEMO state, queued messages, and deduplication data. Back it up first if you need any of it. The separate encryption key file is not removed.
+
+The bridge uses the PostgreSQL database configured in `database.uri` in `data/config.yaml` (or `/var/lib/mautrix-xmpp/config.yaml` for a source install). Every table in that database belongs to the bridge—including the `bridgev2` tables (`user`, `portal`, `message`, and so on), the `mx_*` Matrix state tables, the `crypto_*` tables, and the `mautrix_xmpp_*` tables—so do not share the database with another application. To start over with an empty schema, stop the bridge and run:
+
+```sh
+docker compose stop mautrix-xmpp
+
+psql "postgres://user:password@host/database?sslmode=disable" <<'SQL'
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+SQL
+
+docker compose start mautrix-xmpp
+```
+
+Replace the connection string with `database.uri` from your configuration and, for a source installation, stop the bridge process instead of using `docker compose`. Run `psql` as the role in `database.uri`; if you use an administrator role instead, make sure the bridge role can create objects in the recreated `public` schema (for example, by transferring schema ownership to it). The bridge recreates all tables and runs migrations on its next start. Users must log in to their XMPP accounts again, and previously created Matrix rooms and ghosts remain on the homeserver until you clean them up.
+
 ## Documentation
 
 - [Deployment](docs/operations/deployment.md) — setup, configuration, registration, backups, and monitoring

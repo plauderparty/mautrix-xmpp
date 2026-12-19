@@ -1,6 +1,7 @@
 > [!WARNING]
 > **This project is AI-generated, experimental, and not suitable for usage yet.**
 > Do not rely on it for real or important conversations. Use it for testing and evaluation only.
+> Data WILL BE LOST eventually. So DO NOT USE.
 
 # mautrix-xmpp
 

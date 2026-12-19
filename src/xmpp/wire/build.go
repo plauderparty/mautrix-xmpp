@@ -313,16 +313,6 @@ func BuildMUCLeave(room, nick string) *Element {
 	return presence
 }
 
-// BuildPresence sends initial available presence. A non-empty status may be
-// supplied as the account's configured status message.
-func BuildPresence(status string) *Element {
-	presence := New(NSClient, "presence")
-	if strings.TrimSpace(status) != "" {
-		presence.Add(WithText(NSClient, "status", status))
-	}
-	return presence
-}
-
 // BuildReceipt acknowledges a received message. The target is the original
 // sender's full JID and raw stanza ID, not a bridge or archive ID.
 func BuildReceipt(to, rawStanzaID string) *Element {

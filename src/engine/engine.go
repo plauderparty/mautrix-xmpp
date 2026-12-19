@@ -224,7 +224,8 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		connectedAt := e.cfg.Now()
 		resumable, _ := conn.(xmppconn.ResumableConnection)
-		if resumable == nil || !resumable.Resumed() {
+		resumed := resumable != nil && resumable.Resumed()
+		if !resumed {
 			e.resetPresence()
 		}
 		e.mu.Lock()
@@ -254,7 +255,7 @@ func (e *Engine) Run(ctx context.Context) {
 		// cannot overtake the presence that joins their room. A resumed stream
 		// already has the server-side presence and room state, so replaying joins
 		// would create a second presence transition.
-		if resumable == nil || !resumable.Resumed() {
+		if !resumed {
 			e.rejoinRooms(runCtx, conn)
 		}
 		blockSyncDone := make(chan struct{})

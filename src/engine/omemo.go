@@ -956,7 +956,7 @@ func (e *Engine) SetOMEMOChatMode(ctx context.Context, chat messaging.Chat, mode
 	if chat.Kind != messaging.ChatDirect {
 		return errors.New("OMEMO chat policy applies only to direct chats")
 	}
-	if mode != omemo.ChatPlain && mode != omemo.ChatPlaintext && mode != omemo.ChatEncrypted {
+	if mode != omemo.ChatAuto && mode != omemo.ChatPlaintext && mode != omemo.ChatEncrypted {
 		return errors.New("invalid OMEMO chat policy")
 	}
 	store, ok := e.omemoInfra()

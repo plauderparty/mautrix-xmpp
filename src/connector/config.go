@@ -63,7 +63,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("connector timing and backfill values cannot be negative")
 	}
 	switch strings.ToLower(strings.TrimSpace(c.PresenceShow)) {
-	case "", "online", "available", "chat", "away", "xa", "dnd":
+	case "", "chat", "away", "xa", "dnd":
 	default:
 		return fmt.Errorf("connector.presence_show must be empty, chat, away, xa or dnd")
 	}

@@ -15,7 +15,8 @@ func (e *Engine) resetPresence() {
 }
 
 // Presence returns the aggregated roster availability seen on the current
-// connection. Without a live connection every contact is offline.
+// connection. Without a live connection, or before presence is observed, the
+// result has Known=false.
 func (e *Engine) Presence(jid identity.JID) presence.Summary {
 	if jid.IsZero() || jid.Local == "" {
 		return presence.Summary{}
@@ -52,7 +53,7 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	}
 	if blocked {
 		e.presenceMu.Lock()
-		e.presence.Update(bare.String(), info.From.Resource, false, "", "", 0)
+		e.presence.Forget(bare.String())
 		e.presenceMu.Unlock()
 		return
 	}

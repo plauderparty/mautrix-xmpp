@@ -23,9 +23,9 @@ const (
 	NoticePending = "pending"
 	NoticeSent    = "sent"
 
-	// ChatPlain means automatic policy: encrypt when the peer advertises
-	// OMEMO devices and remain encrypted after the first encrypted use.
-	ChatPlain = ""
+	// ChatAuto encrypts when the peer advertises OMEMO devices and remains
+	// encrypted after the first encrypted use. An empty stored value is auto.
+	ChatAuto = ""
 	// ChatPlaintext is an explicit per-chat choice to send cleartext.
 	ChatPlaintext = "plain"
 	// ChatEncrypted is a required encryption policy and the sticky state

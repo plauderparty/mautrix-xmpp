@@ -456,7 +456,7 @@ func formatOMEMOChatMode(mode string) string {
 func parseOMEMOChatMode(raw string) (string, bool) {
 	switch strings.ToLower(raw) {
 	case "auto", "automatic":
-		return omemo.ChatPlain, true
+		return omemo.ChatAuto, true
 	case "encrypted", "required", "on":
 		return omemo.ChatEncrypted, true
 	case "plaintext", "plain", "cleartext", "off":

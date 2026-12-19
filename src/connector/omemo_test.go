@@ -182,7 +182,7 @@ func TestOMEMOChatModeParsing(t *testing.T) {
 	if got, ok := parseOMEMOChatMode("required"); !ok || got != omemo.ChatEncrypted {
 		t.Fatalf("required mode = %q, %v", got, ok)
 	}
-	if got, ok := parseOMEMOChatMode("auto"); !ok || got != omemo.ChatPlain {
+	if got, ok := parseOMEMOChatMode("auto"); !ok || got != omemo.ChatAuto {
 		t.Fatalf("auto mode = %q, %v", got, ok)
 	}
 	if _, ok := parseOMEMOChatMode("sometimes"); ok {

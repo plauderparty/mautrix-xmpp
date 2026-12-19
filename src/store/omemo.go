@@ -243,10 +243,10 @@ func (s *SQLStore) SetOMEMOChatMode(ctx context.Context, account identity.JID, c
 	if account.IsZero() || chat == "" {
 		return errors.New("OMEMO chat mode requires account and chat")
 	}
-	if mode != omemo.ChatEncrypted && mode != omemo.ChatPlain && mode != omemo.ChatPlaintext {
+	if mode != omemo.ChatEncrypted && mode != omemo.ChatAuto && mode != omemo.ChatPlaintext {
 		return errors.New("invalid OMEMO chat mode")
 	}
-	if mode == omemo.ChatPlain {
+	if mode == omemo.ChatAuto {
 		_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1 AND chat = $2`, account.Bare().String(), chat)
 		if err != nil {
 			return fmt.Errorf("clear OMEMO chat mode: %w", err)

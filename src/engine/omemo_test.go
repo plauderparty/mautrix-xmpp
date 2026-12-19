@@ -155,7 +155,7 @@ func (s *testOMEMOStore) SetOMEMOChatMode(_ context.Context, account identity.JI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := account.Bare().String() + "\x00" + chat
-	if mode == omemo.ChatPlain {
+	if mode == omemo.ChatAuto {
 		delete(s.chats, key)
 	} else {
 		s.chats[key] = mode

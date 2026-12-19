@@ -71,7 +71,7 @@ There is one connection loop and one outbox worker per login. Messages within a 
 - `cursors`: archive positions per account and conversation
 - `caps`: expiring disco#info evidence for rooms and other entities
 - `invites`: pending MUC invitations and their encrypted room passwords
-- `stream_sessions`: encrypted XEP-0198 resumption identifiers and handled counts
+- `stream_sessions`: encrypted XEP-0198 resumption identifiers, handled counts and unacknowledged outbound stanza queue
 - `omemo_accounts`: sealed OMEMO 2/legacy identity and ratchet state plus desired/enabled status, failure generation and one-time notice state
 - `omemo_prepared`: exact encrypted stanza bytes for an outbound job, committed atomically with ratchet advancement
 - `omemo_chats`: sticky per-chat encryption policy

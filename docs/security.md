@@ -16,7 +16,7 @@ XMPP passwords are stored encrypted at rest using a key supplied separately from
 
 The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS.
 
-XEP-0198 resumption identifiers can continue an authenticated stream without SASL, so they are encrypted with the same key and bound to the account. They are never logged and are removed on logout or server refusal. Invitation passwords are encrypted before entering the inbound spool, bound to the account and room, and cleared after acceptance or decline.
+XEP-0198 resumption identifiers and the associated unacknowledged outbound stanza queue can continue an authenticated stream without SASL and contain message content, so they are encrypted with the same key and bound to the account. They are never logged and are removed on logout or server refusal. Invitation passwords are encrypted before entering the inbound spool, bound to the account and room, and cleared after acceptance or decline.
 
 ## Sender identity
 
@@ -38,6 +38,6 @@ Message bodies, passwords, tokens and full stanza payloads are excluded from log
 
 ## Stored data
 
-XMPP passwords, invitation passwords, resumable stream identifiers and OMEMO private keys/ratchet sessions are encrypted with the separately stored key (OMEMO uses a purpose-derived subkey and account-bound AAD). OMEMO 2 and legacy OMEMO state is deleted on logout after a best-effort removal of this bridge device from PEP.
+XMPP passwords, invitation passwords, resumable stream identifiers, unacknowledged resumption stanzas and OMEMO private keys/ratchet sessions are encrypted with the separately stored key (OMEMO uses a purpose-derived subkey and account-bound AAD). OMEMO 2 and legacy OMEMO state is deleted on logout after a best-effort removal of this bridge device from PEP.
 
 OMEMO device identities are pinned on first sight, but new or changed devices cannot receive outbound content until trusted. A changed identity or a rejected device blocks encrypted traffic rather than replacing the pinned key. Failed decryption and unsupported encrypted content never expose fallback bodies or clear-text attachments. Disabling OMEMO for a chat is sticky: plaintext is not sent in a conversation that has used OMEMO. Automatic disable notices are sent once per failure generation and contain no keys, ciphertext or message content. Inbound OMEMO may trigger one asynchronous recovery attempt per failure generation for accounts auto-disabled by unsupported PEP or setup failure; it never overrides explicit user disablement or integrity failures and never auto-trusts a peer device. Chat-enabled notices are local Matrix notices in the direct chat and contain no account JID, device identifier or trust details. Message content in pending queues is deleted when its delivery reaches a terminal outcome, not merely hidden from the user. Leaving a room, having room membership ended, deleting a chat and logging out remove the connector-owned rows scoped to that room or account. Expired invitations, capabilities, stream sessions, abandoned retry state and old echo markers are removed regularly, while active queued deliveries, unexpired resumable sessions and per-account block lists are preserved.

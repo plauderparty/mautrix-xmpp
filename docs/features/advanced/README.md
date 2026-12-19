@@ -31,6 +31,6 @@ Formatting is translated through a small allowlist rather than by forwarding HTM
 
 ## Resumption limits
 
-XEP-0198 resumption is used only when the server advertises it and a stored, unexpired stream identifier exists for the same account. The identifier is encrypted at rest and removed on logout or server refusal. The bridge does not automatically resend user-visible stanzas that were unacknowledged when the stream broke, because the server may already have routed them; those sends remain uncertain. Control state and Matrix delivery use their existing deduplication rules.
+XEP-0198 resumption is used only when the server advertises it and a stored, unexpired stream identifier exists for the same account. The identifier, handled count and unacknowledged outbound stanza queue are encrypted at rest and removed on logout or server refusal. On resumption the bridge retransmits exactly the stanzas the server did not acknowledge, with their original sequence numbers and bytes, before new sends. The server's handled count prevents replay of stanzas it already accepted; an individual Matrix send whose acknowledgement was still outstanding when the connection dropped remains marked uncertain while protocol-level retransmission proceeds. Control state and Matrix delivery use their existing deduplication rules.
 
 Resumption preserves the server-side resource and presence. Although the stream is restored, an application-level send is not exactly-once: an acknowledged stanza may still be lost after the server's stream acknowledgement.

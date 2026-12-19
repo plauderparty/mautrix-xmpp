@@ -14,4 +14,4 @@ Invariants:
 - Capability evidence is scoped per entity and expires. Unknown is never supported, and an advertisement never grants permission or changes privacy policy.
 - Private-message portals are scoped to a room occupancy and must not use a disclosed real JID. Sending follows the live roster and fails when the occupant is gone.
 - Invitation passwords are encrypted before entering the inbound spool and cleared after acceptance or decline. An invitation never joins a room before explicit acceptance.
-- A resumable stream identifier is a credential: encrypt at rest, never log it, and delete it on logout or server refusal. Resumption must not replay presence or user-visible unacknowledged sends.
+- A resumable stream identifier and unacknowledged outbound stanza queue are credentials/content: encrypt at rest, never log them, and delete them on logout or server refusal. Resumption must not replay presence or room joins, and may retransmit only unacknowledged stanzas using their exact persisted bytes and original sequence numbers after reconciling the server handled count.

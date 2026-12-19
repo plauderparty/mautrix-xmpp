@@ -12,9 +12,11 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 )
 
@@ -55,6 +57,75 @@ func omemoNoticeBody(account string, rec *omemo.StoredAccount, commandPrefix str
 
 func omemoNoticeTransactionID(account string, generation uint64) string {
 	return identity.StableID("omemo-disabled-notice", account, strconv.FormatUint(generation, 10))
+}
+
+const omemoChatEnabledNoticeBody = "OMEMO encryption is now enabled for this chat. Messages you send here will be encrypted on XMPP."
+
+func omemoChatEnabledNoticeTransactionID(account identity.JID, chat messaging.Chat) string {
+	return identity.StableID("omemo-chat-enabled-notice", account.Bare().String(), chat.PortalID())
+}
+
+// HandleOMEMOChatEnabled queues one local Matrix notice in the direct chat's
+// portal. It never sends the notice over XMPP, includes no account JIDs or
+// device details, and returns before doing Matrix network I/O.
+func (c *XMPPClient) HandleOMEMOChatEnabled(_ context.Context, account identity.JID, chat messaging.Chat) error {
+	if chat.Kind != messaging.ChatDirect {
+		return nil
+	}
+	if account.IsZero() || !account.Bare().EqualBare(c.Account) {
+		return errors.New("cannot deliver OMEMO chat notice for another account")
+	}
+	if c.UserLogin == nil || c.UserLogin.User == nil || c.Main == nil || c.Main.br == nil {
+		return errors.New("cannot deliver OMEMO chat notice without a Matrix user")
+	}
+	chatCopy := chat
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.sendOMEMOChatEnabledNotice(ctx, chatCopy); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("portal", chatCopy.PortalID()).Msg("Failed to deliver OMEMO chat-enabled notice")
+		}
+	}()
+	return nil
+}
+
+func (c *XMPPClient) sendOMEMOChatEnabledNotice(ctx context.Context, chat messaging.Chat) error {
+	key := portalKey(c.UserLogin.ID, chat)
+	var portalMXID id.RoomID
+	for attempt := 0; attempt < 50; attempt++ {
+		portal, err := c.Main.br.GetExistingPortalByKey(ctx, key)
+		if err != nil {
+			return fmt.Errorf("find direct portal: %w", err)
+		}
+		if portal != nil && portal.MXID != "" {
+			portalMXID = portal.MXID
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if portalMXID == "" {
+		return errors.New("direct portal was not created in time")
+	}
+	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: omemoChatEnabledNoticeBody}
+	extra := &bridgev2.MatrixSendExtra{TransactionID: omemoChatEnabledNoticeTransactionID(c.Account, chat)}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, err := c.Main.br.Bot.SendMessage(ctx, portalMXID, event.EventMessage, &event.Content{Parsed: content}, extra); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("send OMEMO chat-enabled notice: %w", lastErr)
 }
 
 func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.JID, rec *omemo.StoredAccount) error {

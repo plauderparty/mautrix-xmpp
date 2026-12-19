@@ -213,7 +213,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	}
 
 	if omemoRecoveryCandidate {
-		e.scheduleOMEMOAutoEnable(ctx)
+		e.scheduleOMEMOAutoEnable(ctx, chat)
 	}
 
 	event.RemoteID = assignRemoteID(event)

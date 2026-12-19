@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
@@ -72,6 +73,36 @@ func (e *Engine) omemoInfra() (OMEMOStore, bool) {
 
 func omemoSupportedMarker(marker string) bool {
 	return marker == "encrypted:urn:xmpp:omemo:2" || marker == "encrypted:eu.siacs.conversations.axolotl"
+}
+
+// markOMEMOChatEncrypted persists the sticky per-chat policy and reports
+// whether this call made the transition. Callers must not hold omemoMu when
+// passing a store that could block; the OMEMO inbound handlers call it while
+// serializing ratchet state.
+func markOMEMOChatEncrypted(ctx context.Context, store OMEMOStore, account identity.JID, chat messaging.Chat) (bool, error) {
+	mode, err := store.GetOMEMOChatMode(ctx, account, chat.PortalID())
+	if err != nil {
+		return false, err
+	}
+	if mode == omemo.ChatEncrypted {
+		return false, nil
+	}
+	if err := store.SetOMEMOChatMode(ctx, account, chat.PortalID(), omemo.ChatEncrypted); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (e *Engine) notifyOMEMOChatEnabled(ctx context.Context, chat messaging.Chat) {
+	sink, ok := e.sink.(OMEMOChatSink)
+	if !ok || chat.Kind != messaging.ChatDirect {
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := sink.HandleOMEMOChatEnabled(sendCtx, e.cfg.Account, chat); err != nil {
+		e.log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to deliver OMEMO chat-enabled notice")
+	}
 }
 
 func omemoAccountAAD(account identity.JID) []byte {
@@ -702,7 +733,7 @@ func (e *Engine) bootstrapOMEMOLocked(ctx context.Context, notify bool) error {
 // failure generation after a peer sends OMEMO in a direct chat. The caller is
 // the receive loop, so it only transitions the record to pending and starts
 // setup asynchronously; IQ requests must never run synchronously there.
-func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context) bool {
+func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context, chat messaging.Chat) bool {
 	store, ok := e.omemoInfra()
 	if !ok {
 		return false
@@ -710,6 +741,12 @@ func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context) bool {
 	e.omemoAutoMu.Lock()
 	defer e.omemoAutoMu.Unlock()
 	if e.omemoAutoInFlight {
+		if chat.Kind == messaging.ChatDirect {
+			if e.omemoAutoChats == nil {
+				e.omemoAutoChats = make(map[string]messaging.Chat)
+			}
+			e.omemoAutoChats[chat.PortalID()] = chat
+		}
 		return false
 	}
 	e.omemoMu.Lock()
@@ -750,6 +787,10 @@ func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context) bool {
 	e.omemoAutoInFlight = true
 	e.omemoAutoTried = true
 	e.omemoAutoGeneration = generation
+	e.omemoAutoChats = make(map[string]messaging.Chat)
+	if chat.Kind == messaging.ChatDirect {
+		e.omemoAutoChats[chat.PortalID()] = chat
+	}
 	go e.autoEnableOMEMO(ctx)
 	return true
 }
@@ -774,10 +815,32 @@ func (e *Engine) autoEnableOMEMO(parent context.Context) {
 	}
 	e.omemoSetupMu.Unlock()
 
+	active := false
+	if attempted {
+		if store, ok := e.omemoInfra(); ok {
+			e.omemoMu.Lock()
+			rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+			if loadErr == nil && rec != nil {
+				rec.Normalize()
+				active = rec.Status == omemo.StatusActive && rec.Desired == omemo.DesiredEnabled
+			}
+			e.omemoMu.Unlock()
+		}
+	}
+	var chats []messaging.Chat
 	e.omemoAutoMu.Lock()
+	if active {
+		for _, chat := range e.omemoAutoChats {
+			chats = append(chats, chat)
+		}
+	}
+	e.omemoAutoChats = nil
 	e.omemoAutoInFlight = false
 	e.omemoAutoMu.Unlock()
 
+	for _, chat := range chats {
+		e.notifyOMEMOChatEnabled(parent, chat)
+	}
 	if attempted && err != nil && omemoTransientError(err) && parent.Err() == nil {
 		e.log.Debug().Err(err).Msg("Automatic OMEMO recovery deferred after transient failure")
 		go e.retryOMEMOSetup(parent)

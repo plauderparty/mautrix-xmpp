@@ -57,6 +57,7 @@ var (
 	_ bridgev2.DeleteChatHandlingNetworkAPI  = (*XMPPClient)(nil)
 	_ engine.StateSink                       = (*XMPPClient)(nil)
 	_ engine.OMEMOSink                       = (*XMPPClient)(nil)
+	_ engine.OMEMOChatSink                   = (*XMPPClient)(nil)
 )
 
 func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {

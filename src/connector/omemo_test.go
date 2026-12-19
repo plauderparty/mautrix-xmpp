@@ -1,11 +1,18 @@
 package connector
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 )
 
@@ -62,6 +69,89 @@ func TestOMEMONoticeContentAndIdempotencyKey(t *testing.T) {
 	}
 	if !strings.Contains(omemoReasonText(omemo.ReasonIntegrity), "decrypted") {
 		t.Fatalf("integrity reason text = %q", omemoReasonText(omemo.ReasonIntegrity))
+	}
+}
+
+func TestOMEMOChatEnabledNoticeDeliveredLocallyInDM(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "remote-1", RawID: "raw-1", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var portal *bridgev2.Portal
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		portal, _ = tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+		if portal != nil && portal.MXID != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if portal == nil || portal.MXID == "" {
+		t.Fatalf("portal was not created: %#v", portal)
+	}
+	txnID := omemoChatEnabledNoticeTransactionID(client.Account, chat)
+	if txnID == "" || len(txnID) > 255 || txnID != omemoChatEnabledNoticeTransactionID(client.Account, chat) {
+		t.Fatalf("invalid transaction ID %q", txnID)
+	}
+	if other := omemoChatEnabledNoticeTransactionID(client.Account, messaging.DirectChat(identity.MustParseJID("other@example.org"))); other == txnID {
+		t.Fatal("chat notice transaction ID collided across chats")
+	}
+	if err := client.HandleOMEMOChatEnabled(tb.ctx, client.Account, chat); err != nil {
+		t.Fatal(err)
+	}
+	var notice *recordedMatrixEvent
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && notice == nil {
+		for _, evt := range tb.matrix.snapshotEvents() {
+			var content struct {
+				MsgType string `json:"msgtype"`
+				Body    string `json:"body"`
+			}
+			if json.Unmarshal(evt.Content, &content) == nil && content.Body == omemoChatEnabledNoticeBody {
+				copy := evt
+				notice = &copy
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if notice == nil {
+		t.Fatal("OMEMO chat-enabled notice was not delivered")
+	}
+	if notice.RoomID != portal.MXID {
+		t.Fatalf("notice room = %s, want portal %s", notice.RoomID, portal.MXID)
+	}
+	if notice.TxnID != txnID {
+		t.Fatalf("notice transaction ID = %q, want %q", notice.TxnID, txnID)
+	}
+	if notice.Sender != id.UserID("@xmppbot:test") && !strings.Contains(string(notice.Sender), "xmpp") {
+		t.Fatalf("notice sender = %q, want bridge bot", notice.Sender)
+	}
+	var content struct {
+		MsgType string `json:"msgtype"`
+		Body    string `json:"body"`
+	}
+	if err := json.Unmarshal(notice.Content, &content); err != nil {
+		t.Fatal(err)
+	}
+	if content.MsgType != string(event.MsgNotice) {
+		t.Fatalf("notice msgtype = %q, want %q", content.MsgType, event.MsgNotice)
+	}
+	for _, forbidden := range []string{client.Account.String(), peer.String(), "fingerprint", "device", "trust"} {
+		if strings.Contains(content.Body, forbidden) {
+			t.Fatalf("notice body leaked %q: %s", forbidden, content.Body)
+		}
+	}
+	// The notice is strictly local: no outbound XMPP work was queued.
+	jobs, err := tb.connector.Store.ClaimDue(tb.ctx, client.Account, time.Now().Add(time.Minute), 10)
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("chat notice queued XMPP jobs: %d, err=%v", len(jobs), err)
 	}
 }
 

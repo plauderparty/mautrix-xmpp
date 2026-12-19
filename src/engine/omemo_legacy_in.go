@@ -153,7 +153,8 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 			}
 		}
 	}
-	if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, base.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
+	chatChanged, err := markOMEMOChatEncrypted(ctx, store, e.cfg.Account, base.Chat)
+	if err != nil {
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: persist OMEMO chat policy: %v", ErrStorage, err)
 	}
@@ -193,6 +194,8 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 	if err := e.deliverEvent(ctx, event); err != nil {
 		e.log.Warn().Err(err).Str("inbox_id", inboxItem.ID).Msg("Inbound legacy OMEMO event delivery deferred")
 		e.scheduleInboxRetry(inboxItem.ID, 1, err)
+	} else if chatChanged && !base.IsMAM && len(event.Unsupported) == 0 {
+		e.notifyOMEMOChatEnabled(ctx, base.Chat)
 	}
 	return true, nil
 }

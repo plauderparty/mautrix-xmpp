@@ -169,12 +169,31 @@ func (s *testOMEMOStore) GetOMEMOChatMode(_ context.Context, account identity.JI
 	return s.chats[account.Bare().String()+"\x00"+chat], nil
 }
 
+type omemoChatNotice struct {
+	Account identity.JID
+	Chat    messaging.Chat
+}
+
 type omemoTestSink struct {
 	*collectingSink
 	mu          sync.Mutex
 	notices     []omemo.StoredAccount
+	chatNotices []omemoChatNotice
 	failNotices int
 	attempts    int
+}
+
+func (s *omemoTestSink) HandleOMEMOChatEnabled(_ context.Context, account identity.JID, chat messaging.Chat) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chatNotices = append(s.chatNotices, omemoChatNotice{Account: account.Bare(), Chat: chat})
+	return nil
+}
+
+func (s *omemoTestSink) chatNoticeSnapshot() []omemoChatNotice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]omemoChatNotice(nil), s.chatNotices...)
 }
 
 func (s *omemoTestSink) noticeAttempts() int {
@@ -679,6 +698,13 @@ func TestOMEMOAutoRecoveryOnInboundOMEMO(t *testing.T) {
 			if sink.noticeCount() != 1 {
 				t.Fatalf("automatic recovery sent an extra disable notice: %d", sink.noticeCount())
 			}
+			waitFor(t, 2*time.Second, "chat-enabled notice", func() bool {
+				return len(sink.chatNoticeSnapshot()) == 1
+			})
+			chatNotices := sink.chatNoticeSnapshot()
+			if chatNotices[0].Account != account.Bare() || chatNotices[0].Chat.Kind != messaging.ChatDirect || !chatNotices[0].Chat.Peer.EqualBare(peer) {
+				t.Fatalf("chat-enabled notice = %+v", chatNotices[0])
+			}
 			mode, err := store.GetOMEMOChatMode(context.Background(), account, messaging.DirectChat(peer).PortalID())
 			if err != nil || mode != omemo.ChatEncrypted {
 				t.Fatalf("chat mode = %q, err=%v", mode, err)
@@ -764,6 +790,9 @@ func TestOMEMOAutoRecoverySkipsUserDisabledAndIntegrityFailures(t *testing.T) {
 				t.Fatalf("ineligible account changed: status=%+v revision %d->%d",
 					st, before.Revision, after.Revision)
 			}
+			if len(sink.chatNoticeSnapshot()) != 0 {
+				t.Fatalf("ineligible account sent chat-enabled notice: %+v", sink.chatNoticeSnapshot())
+			}
 		})
 	}
 }
@@ -818,6 +847,10 @@ func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 3*time.Second, "bob receives decrypted message", func() bool { return sinkB.count() == 1 })
+	waitFor(t, 2*time.Second, "bob chat-enabled notice", func() bool { return len(sinkB.chatNoticeSnapshot()) == 1 })
+	if got := sinkB.chatNoticeSnapshot()[0]; got.Account != peer.Bare() || got.Chat.Kind != messaging.ChatDirect || !got.Chat.Peer.EqualBare(account) {
+		t.Fatalf("bob chat-enabled notice = %+v", got)
+	}
 	sinkB.mu.Lock()
 	got := sinkB.events[0]
 	sinkB.mu.Unlock()
@@ -909,6 +942,9 @@ func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 	if sinkB.count() != 1 {
 		t.Fatalf("duplicate delivered twice: %d", sinkB.count())
 	}
+	if len(sinkB.chatNoticeSnapshot()) != 1 || len(sinkA.chatNoticeSnapshot()) != 0 {
+		t.Fatalf("chat notices after duplicate: bob=%+v alice=%+v", sinkB.chatNoticeSnapshot(), sinkA.chatNoticeSnapshot())
+	}
 }
 
 func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
@@ -960,6 +996,7 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	if sinkB.events[0].Body != "legacy secret" {
 		t.Fatalf("legacy body = %q", sinkB.events[0].Body)
 	}
+	waitFor(t, 2*time.Second, "bob legacy chat-enabled notice", func() bool { return len(sinkB.chatNoticeSnapshot()) == 1 })
 	server.mu.Lock()
 	for _, msg := range server.messages {
 		if msg.Child(xmppwire.NSLegacyOMEMO, "encrypted") != nil {

@@ -135,6 +135,13 @@ type OMEMOSink interface {
 	HandleOMEMODisabled(ctx context.Context, account identity.JID, record *omemo.StoredAccount) error
 }
 
+// OMEMOChatSink receives a notification when OMEMO becomes active for a direct
+// chat. Implementations must queue their work and return promptly; callbacks
+// run from inbound handling and must not block the receive loop.
+type OMEMOChatSink interface {
+	HandleOMEMOChatEnabled(ctx context.Context, account identity.JID, chat messaging.Chat) error
+}
+
 // CapabilityStore optionally persists discovered entity capabilities. It is
 // optional so minimal test stores and older implementations remain valid.
 type CapabilityStore interface {

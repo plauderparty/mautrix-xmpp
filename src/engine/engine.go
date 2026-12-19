@@ -71,6 +71,7 @@ type Engine struct {
 	omemoAutoInFlight   bool
 	omemoAutoTried      bool
 	omemoAutoGeneration uint64
+	omemoAutoChats      map[string]messaging.Chat
 
 	// blockNotifyMu orders block-state mutations with their Matrix portal and
 	// user notifications. It is never held across network I/O. blockMu only

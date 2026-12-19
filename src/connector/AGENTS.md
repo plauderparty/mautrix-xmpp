@@ -13,6 +13,7 @@ Invariants:
 - Block-list addition/removal notices are sent by the bridge bot to the user's management room, never to a bridged portal room. Notices triggered from engine sink callbacks must not block the XMPP receive loop: queue portal updates and notice delivery off the callback, preserve their order, batch large server changes, and use a stable Matrix transaction ID for retries.
 - A secret is decrypted only in `LoadUserLogin`; it is never logged or placed in an event. A missing/decrypted failure leaves the login unauthenticated, not the bridge crashed.
 - `LoadUserLogin` and `Init` perform no network I/O. Connection starts in `Connect` and is cancellable with `Disconnect`.
+- Automatic history sync is enabled by default. It imports only recently contacted users on first sync, bounds history for conversations new to the bridge, and must not bypass blocking, message-request or end-to-end-encryption policy.
 - Outbound text is durable before it becomes pending. Pending completion may link the original Matrix event to the remote ID, but must never post a duplicate room message if its pending mapping has expired.
 - A capability may be advertised as fully supported only when both inbound conversion and the corresponding Matrix handler exist. Inbound parsing alone is not sufficient.
 - HTML/formatting input is reduced to text until a restricted formatter is implemented. Never inject Matrix HTML into XMPP XML.

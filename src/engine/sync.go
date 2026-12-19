@@ -8,8 +8,6 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-const maxArchiveSyncPages = 20
-
 func chatFromCursorScope(scope string) (messaging.Chat, bool) {
 	portalID, ok := strings.CutPrefix(scope, "mam:")
 	if !ok {
@@ -74,7 +72,7 @@ func (e *Engine) startArchiveSync(ctx context.Context, chat messaging.Chat) {
 
 func (e *Engine) syncChat(ctx context.Context, chat messaging.Chat) {
 	scope := MAMCursorScope(chat)
-	for page := 0; page < maxArchiveSyncPages && ctx.Err() == nil; page++ {
+	for ctx.Err() == nil {
 		cursor, ok, err := e.store.GetCursor(ctx, e.cfg.Account, scope)
 		if err != nil || !ok || cursor == "" {
 			return

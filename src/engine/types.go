@@ -183,8 +183,14 @@ type Config struct {
 	OutboundTimeout  time.Duration
 	ClaimInterval    time.Duration
 	MAMPageSize      int
-	Now              func() time.Time
-	RandomFloat      func() float64
+	// HistorySync enables automatic recent-conversation discovery and
+	// account-archive catch-up. The Connector defaults this to true.
+	HistorySync            bool
+	HistoryRecentUsers     int
+	HistoryInitialMessages int
+	HistoryScanInterval    time.Duration
+	Now                    func() time.Time
+	RandomFloat            func() float64
 }
 
 // FetchResult is the result of one MAM page. The messages from the page were

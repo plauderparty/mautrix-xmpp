@@ -101,15 +101,18 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 		plain[i] = 0
 	}
 	cfg := engine.Config{
-		Account:         account,
-		InviteBox:       c.box,
-		OMEMOBox:        c.omemoBox,
-		AllowRealJID:    c.Config.AllowRealJID,
-		AllowHTTP:       c.Config.AllowHTTPAttachments,
-		AutoReceipts:    c.Config.AutoReceipts,
-		UploadService:   c.Config.UploadService,
-		MAMPageSize:     c.Config.BackfillCount,
-		OutboundTimeout: c.Config.pendingTimeout(),
+		Account:                account,
+		InviteBox:              c.box,
+		OMEMOBox:               c.omemoBox,
+		AllowRealJID:           c.Config.AllowRealJID,
+		AllowHTTP:              c.Config.AllowHTTPAttachments,
+		AutoReceipts:           c.Config.AutoReceipts,
+		UploadService:          c.Config.UploadService,
+		MAMPageSize:            c.Config.BackfillCount,
+		OutboundTimeout:        c.Config.pendingTimeout(),
+		HistorySync:            c.Config.historySyncEnabled() && c.Config.BackfillCount > 0,
+		HistoryRecentUsers:     c.Config.syncRecentUsers(),
+		HistoryInitialMessages: c.Config.syncInitialMessages(),
 		Reconnect: reliability.BackoffConfig{
 			Base:   reliability.DefaultBackoffBase,
 			Max:    reliability.DefaultBackoffMax,

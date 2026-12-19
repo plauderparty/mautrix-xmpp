@@ -28,7 +28,7 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 - Block and unblock XMPP users from their direct chat, with local filtering and optional XEP-0191 server synchronization. The bridge bot notifies you in its management room whenever a block entry is added or removed.
 - Create MUC rooms explicitly, use occupant-scoped private messages, and sync passive room avatars where the XMPP server advertises support.
 - Exchange text, replies, edits, retractions, reaction sets, delivery and read receipts, read markers, typing notifications, and attachments via XEP-0363 uploads or OOB links.
-- Backfill history through MAM and catch up on archives after reconnecting when the XMPP server supports it.
+- Backfill history through MAM, automatically discover recently contacted direct chats, and catch up on missed messages after reconnecting when the XMPP server supports it.
 - Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
 - OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup and recovery, one-time failure notices, local chat-enabled notices, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset`).
 

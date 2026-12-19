@@ -11,7 +11,10 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-var _ bridgev2.BackfillingNetworkAPI = (*XMPPClient)(nil)
+var (
+	_ bridgev2.BackfillingNetworkAPI = (*XMPPClient)(nil)
+	_ engine.DirectChatPresence      = (*XMPPClient)(nil)
+)
 
 // FetchMessages implements bounded MAM history pagination. Only ordinary
 // messages are returned as backfill entries; archived edits/reactions are not
@@ -100,4 +103,18 @@ func (c *XMPPClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		}
 	}
 	return out, nil
+}
+
+// HasDirectChat implements engine.DirectChatPresence. A live-created portal
+// counts as established even before its archive cursor exists, so reconnect
+// catch-up imports every missed message instead of applying the new-chat cap.
+func (c *XMPPClient) HasDirectChat(ctx context.Context, chat messaging.Chat) (bool, error) {
+	if chat.Kind != messaging.ChatDirect || c.Main == nil || c.Main.br == nil {
+		return false, nil
+	}
+	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, chat))
+	if err != nil {
+		return false, err
+	}
+	return portal != nil, nil
 }

@@ -26,6 +26,19 @@ pending_timeout: 2m
 # backfill. MAM must be supported by the account or room server.
 backfill_count: 50
 
+# Automatically discover recently contacted direct-chat users and import
+# messages missed while the bridge was offline. Turning this off leaves manual
+# history backfill available.
+sync_history: true
+
+# Number of recently contacted direct-chat users whose latest messages are
+# imported when an account is first synchronised.
+sync_recent_users: 20
+
+# Maximum number of recent messages imported for a conversation discovered by
+# automatic history sync. Established conversations catch up without this cap.
+sync_initial_messages: 50
+
 # Optional XEP-0363 upload component JID. Leave empty to discover it with
 # service discovery on the account's server domain.
 upload_service: ""

@@ -83,7 +83,7 @@ func (e *Engine) deliverEvent(ctx context.Context, event *messaging.Event) error
 	}
 	e.log.Debug().Str("portal", event.Chat.PortalID()).Str("remote_id", event.RemoteID).Msg("Inbound XMPP event handed to bridgev2")
 	// Receipts are best-effort. Recovered events may not have a live connection.
-	if e.cfg.AutoReceipts && event.Kind == messaging.EventMessage && event.ReceiptRequested &&
+	if e.cfg.AutoReceipts && !event.IsMAM && event.Kind == messaging.EventMessage && event.ReceiptRequested &&
 		event.Chat.Kind == messaging.ChatDirect && event.RawID != "" && !event.Sender.Bare().EqualBare(e.cfg.Account) {
 		if conn := e.connection(); conn != nil {
 			to := event.Sender

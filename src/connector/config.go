@@ -18,8 +18,23 @@ type Config struct {
 	EncryptionKeyFile    string   `yaml:"encryption_key_file"`
 	PendingTimeout       Duration `yaml:"pending_timeout"`
 	BackfillCount        int      `yaml:"backfill_count"`
-	UploadService        string   `yaml:"upload_service"`
+	// SyncHistory enables automatic discovery of recent direct conversations
+	// and catch-up of messages missed while the bridge was offline. A nil value
+	// keeps the feature enabled so older configuration files get the default.
+	SyncHistory *bool `yaml:"sync_history"`
+	// SyncRecentUsers is the number of recently contacted direct-chat users
+	// seeded on an account. Non-positive values use DefaultSyncRecentUsers.
+	SyncRecentUsers int `yaml:"sync_recent_users"`
+	// SyncInitialMessages bounds the history imported for a newly discovered
+	// conversation. Non-positive values use DefaultSyncInitialMessages.
+	SyncInitialMessages int    `yaml:"sync_initial_messages"`
+	UploadService       string `yaml:"upload_service"`
 }
+
+const (
+	DefaultSyncRecentUsers     = 20
+	DefaultSyncInitialMessages = 50
+)
 
 // Duration parses Go duration strings such as "3s" from YAML.
 type Duration time.Duration
@@ -37,7 +52,7 @@ func (c *Config) Validate() error {
 	if c.EncryptionKeyFile == "" {
 		return fmt.Errorf("connector.encryption_key_file must point to a base64 32-byte key file")
 	}
-	if c.PendingTimeout < 0 || c.BackfillCount < 0 {
+	if c.PendingTimeout < 0 || c.BackfillCount < 0 || c.SyncRecentUsers < 0 || c.SyncInitialMessages < 0 {
 		return fmt.Errorf("connector timing and backfill values cannot be negative")
 	}
 	return nil
@@ -50,4 +65,22 @@ func (c *Config) pendingTimeout() time.Duration {
 		return 2 * time.Minute
 	}
 	return time.Duration(c.PendingTimeout)
+}
+
+func (c *Config) historySyncEnabled() bool {
+	return c.SyncHistory == nil || *c.SyncHistory
+}
+
+func (c *Config) syncRecentUsers() int {
+	if c.SyncRecentUsers <= 0 {
+		return DefaultSyncRecentUsers
+	}
+	return c.SyncRecentUsers
+}
+
+func (c *Config) syncInitialMessages() int {
+	if c.SyncInitialMessages <= 0 {
+		return DefaultSyncInitialMessages
+	}
+	return c.SyncInitialMessages
 }

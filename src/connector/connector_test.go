@@ -91,6 +91,33 @@ func TestConfigDurationAndValidation(t *testing.T) {
 	}
 }
 
+func TestHistorySyncConfigDefaultsAndOverrides(t *testing.T) {
+	var cfg Config
+	if err := yaml.Unmarshal([]byte("backfill_count: 50\n"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.historySyncEnabled() {
+		t.Fatal("history sync is not enabled by default for an existing config")
+	}
+	if got := cfg.syncRecentUsers(); got != 20 {
+		t.Fatalf("default recent users = %d, want 20", got)
+	}
+	if got := cfg.syncInitialMessages(); got != 50 {
+		t.Fatalf("default initial messages = %d, want 50", got)
+	}
+	if err := yaml.Unmarshal([]byte("sync_history: false\nsync_recent_users: 7\nsync_initial_messages: 12\n"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.historySyncEnabled() || cfg.syncRecentUsers() != 7 || cfg.syncInitialMessages() != 12 {
+		t.Fatalf("override config = enabled %v, users %d, messages %d", cfg.historySyncEnabled(), cfg.syncRecentUsers(), cfg.syncInitialMessages())
+	}
+	cfg.EncryptionKeyFile = "/etc/mautrix-xmpp.key"
+	cfg.SyncRecentUsers = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("negative recent-user limit accepted")
+	}
+}
+
 func TestOriginIDIsIdempotentAndScoped(t *testing.T) {
 	a := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
 	b := &XMPPClient{Account: identity.MustParseJID("other@example.com")}

@@ -48,6 +48,21 @@ func (e *Engine) fetchMAM(ctx context.Context, chat messaging.Chat, before *stri
 	if !chat.Valid() {
 		return nil, FetchResult{}, fmt.Errorf("invalid chat for archive query")
 	}
+	return e.fetchMAMQuery(ctx, &chat, before, after, e.cfg.MAMPageSize, captureMode)
+}
+
+// fetchMAMQuery runs one MAM page. A nil chat queries the account's global
+// archive without a "with" filter. The caller must not hold mamMu.
+func (e *Engine) fetchMAMQuery(ctx context.Context, chat *messaging.Chat, before *string, after string, pageSize int, captureMode bool) ([]*messaging.Event, FetchResult, error) {
+	if chat != nil && !chat.Valid() {
+		return nil, FetchResult{}, fmt.Errorf("invalid chat for archive query")
+	}
+	if pageSize <= 0 {
+		pageSize = e.cfg.MAMPageSize
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	}
 	e.mamMu.Lock()
 	defer e.mamMu.Unlock()
 	conn := e.connection()
@@ -58,7 +73,7 @@ func (e *Engine) fetchMAM(ctx context.Context, chat messaging.Chat, before *stri
 	resultCh := make(chan queryResult, 1)
 	var captureCh chan *messaging.Event
 	if captureMode {
-		captureCh = make(chan *messaging.Event, e.cfg.MAMPageSize*2+16)
+		captureCh = make(chan *messaging.Event, pageSize*2+16)
 	}
 	e.mu.Lock()
 	e.queries[queryID] = &mamQuery{result: resultCh, capture: captureCh}
@@ -70,12 +85,14 @@ func (e *Engine) fetchMAM(ctx context.Context, chat messaging.Chat, before *stri
 	}()
 
 	to, with := "", ""
-	if chat.Kind == messaging.ChatGroup {
-		to = chat.Peer.String()
-	} else {
-		with = chat.Peer.String()
+	if chat != nil {
+		if chat.Kind == messaging.ChatGroup {
+			to = chat.Peer.String()
+		} else {
+			with = chat.Peer.String()
+		}
 	}
-	iq := xmppwire.BuildMAMQueryPage(queryID, to, with, before, after, e.cfg.MAMPageSize)
+	iq := xmppwire.BuildMAMQueryPage(queryID, to, with, before, after, pageSize)
 	if err := conn.Send(ctx, iq); err != nil {
 		return nil, FetchResult{}, fmt.Errorf("send archive query: %w", err)
 	}
@@ -104,8 +121,8 @@ func (e *Engine) fetchMAM(ctx context.Context, chat messaging.Chat, before *stri
 				return events, FetchResult{}, res.err
 			}
 			out := FetchResult{First: res.fin.First, Last: res.fin.Last, Count: res.fin.Count, Complete: res.fin.Complete}
-			if !captureMode && out.Last != "" {
-				if err := e.store.SetCursor(ctx, e.cfg.Account, MAMCursorScope(chat), out.Last); err != nil {
+			if !captureMode && out.Last != "" && chat != nil {
+				if err := e.store.SetCursor(ctx, e.cfg.Account, MAMCursorScope(*chat), out.Last); err != nil {
 					return events, out, fmt.Errorf("save archive cursor: %w", err)
 				}
 			}

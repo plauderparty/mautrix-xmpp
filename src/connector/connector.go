@@ -137,6 +137,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "auto_receipts")
 	helper.Copy(up.Str, "pending_timeout")
 	helper.Copy(up.Int, "backfill_count")
+	helper.Copy(up.Bool, "sync_history")
+	helper.Copy(up.Int, "sync_recent_users")
+	helper.Copy(up.Int, "sync_initial_messages")
 }
 
 func (c *Connector) ValidateConfig() error {

@@ -108,6 +108,15 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	if cfg.MAMPageSize <= 0 {
 		cfg.MAMPageSize = 50
 	}
+	if cfg.HistoryRecentUsers <= 0 {
+		cfg.HistoryRecentUsers = 20
+	}
+	if cfg.HistoryInitialMessages <= 0 {
+		cfg.HistoryInitialMessages = 50
+	}
+	if cfg.HistoryScanInterval <= 0 {
+		cfg.HistoryScanInterval = 5 * time.Minute
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -231,10 +240,16 @@ func (e *Engine) Run(ctx context.Context) {
 		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		e.startAllArchiveSyncs(runCtx)
+		historyDone := make(chan struct{})
+		go func() {
+			defer close(historyDone)
+			e.syncHistorySession(runCtx)
+		}()
 		firstErr := <-results
 		cancel()
 		_ = conn.Close()
 		<-results
+		<-historyDone
 		<-blockSyncDone
 		e.failQueries(errors.New("XMPP connection closed"))
 		e.failRequests(errors.New("XMPP connection closed"))

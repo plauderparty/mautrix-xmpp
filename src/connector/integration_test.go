@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/bridgeconfig"
 	"maunium.net/go/mautrix/bridgev2/commands"
@@ -2003,6 +2004,73 @@ func TestBridgeMatrixMediaAndAvatarErrorPaths(t *testing.T) {
 		},
 	}); err == nil || handled {
 		t.Fatalf("invalid room avatar = %v, %v; want validation error", handled, err)
+	}
+}
+
+func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	conn := newTestEngineConnection()
+	client.Engine = engine.New(engine.Config{
+		Account:                client.Account,
+		MAMPageSize:            2,
+		HistorySync:            true,
+		HistoryRecentUsers:     20,
+		HistoryInitialMessages: 2,
+		HistoryScanInterval:    time.Hour,
+		AllowPrivateHTTP:       true,
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
+	conn.setSendHook(func(stanza *xmppwire.Element) {
+		query := stanza.Child(xmppwire.NSMAM, "query")
+		if query == nil {
+			return
+		}
+		queryID := query.Attr("queryid")
+		// One incoming message and one reply from the account make the peer a
+		// recently contacted conversation and exercise message-request clearing.
+		resultXML := fmt.Sprintf(
+			`<message xmlns='jabber:client' from='%s' to='me@example.com'><result xmlns='urn:xmpp:mam:2' queryid='%s' id='arc-old'><forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' from='%s/phone' to='me@example.com' type='chat'><body>hello from history</body></message></forwarded></result></message>`,
+			client.Account, queryID, peer,
+		)
+		conn.enqueue(mustParseTestElement(t, resultXML))
+		resultXML = fmt.Sprintf(
+			`<message xmlns='jabber:client' from='%s' to='me@example.com'><result xmlns='urn:xmpp:mam:2' queryid='%s' id='arc-reply'><forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' from='me@example.com' to='%s' type='chat'><body>reply from history</body></message></forwarded></result></message>`,
+			client.Account, queryID, peer,
+		)
+		conn.enqueue(mustParseTestElement(t, resultXML))
+		finXML := fmt.Sprintf(
+			`<message xmlns='jabber:client' from='%s' to='me@example.com'><fin xmlns='urn:xmpp:mam:2' queryid='%s' complete='true'><set xmlns='http://jabber.org/protocol/rsm'><first>arc-old</first><last>arc-reply</last><count>2</count></set></fin></message>`,
+			client.Account, queryID,
+		)
+		conn.enqueue(mustParseTestElement(t, finXML))
+	})
+
+	runCtx, cancel := context.WithCancel(tb.ctx)
+	defer cancel()
+	client.Connect(runCtx)
+	defer client.Disconnect()
+	key := portalKey(client.UserLogin.ID, chat)
+	waitForCondition(t, 3*time.Second, func() bool {
+		portal, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, key)
+		if err != nil || portal == nil || portal.MXID == "" || portal.MessageRequest {
+			return false
+		}
+		count := 0
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type == event.EventMessage {
+				count++
+			}
+		}
+		return count == 2
+	}, "automatically imported history")
+	portal, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, key)
+	if err != nil || portal == nil {
+		t.Fatalf("portal = %#v, %v", portal, err)
+	}
+	if portal.MessageRequest {
+		t.Fatal("historical reply did not clear message-request state")
 	}
 }
 

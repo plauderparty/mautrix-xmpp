@@ -121,6 +121,26 @@ func (e *Engine) scheduleInboxRetry(id string, attempt int, cause error) {
 	}
 }
 
+func (e *Engine) deliverClaimedInbox(ctx context.Context, id string, event *messaging.Event, attempts int, createdAt time.Time) {
+	defer e.releaseInboxDelivery(id)
+	if err := e.deliverEvent(ctx, event); err != nil {
+		attempts++
+		if attempts >= reliability.InboxMaxAttempts || e.cfg.Now().Sub(createdAt) >= reliability.InboxRetryMaxAge {
+			e.log.Error().Err(err).Str("inbox_id", id).Int("attempts", attempts).Msg("Dropping inbound event after delivery retries expired")
+			if deleteErr := e.store.DeleteInbox(ctx, id); deleteErr != nil {
+				e.log.Warn().Err(deleteErr).Str("inbox_id", id).Msg("Failed to delete expired inbound event")
+			}
+			return
+		}
+		e.log.Warn().Err(err).Str("inbox_id", id).Int("attempts", attempts).Msg("Inbound event delivery failed; retrying")
+		e.scheduleInboxRetry(id, attempts, err)
+		return
+	}
+	if err := e.store.DeleteInbox(ctx, id); err != nil {
+		e.log.Warn().Err(err).Str("inbox_id", id).Msg("Failed to delete delivered inbound event")
+	}
+}
+
 func (e *Engine) inboxLoop(ctx context.Context) {
 	ticker := time.NewTicker(e.cfg.ClaimInterval)
 	defer ticker.Stop()
@@ -157,25 +177,7 @@ func (e *Engine) inboxLoop(ctx context.Context) {
 			}
 			event.Account = item.Account
 			event.AllowHTTPAttachments = e.cfg.AllowHTTP
-			if err := e.deliverEvent(ctx, &event); err != nil {
-				attempts := item.Attempts + 1
-				if attempts >= reliability.InboxMaxAttempts || e.cfg.Now().Sub(item.CreatedAt) >= reliability.InboxRetryMaxAge {
-					e.log.Error().Err(err).Str("inbox_id", item.ID).Int("attempts", attempts).Msg("Dropping inbound event after delivery retries expired")
-					if deleteErr := e.store.DeleteInbox(ctx, item.ID); deleteErr != nil {
-						e.log.Warn().Err(deleteErr).Str("inbox_id", item.ID).Msg("Failed to delete expired inbound event")
-					}
-					e.releaseInboxDelivery(item.ID)
-					continue
-				}
-				e.log.Warn().Err(err).Str("inbox_id", item.ID).Int("attempts", attempts).Msg("Inbound event delivery failed; retrying")
-				e.scheduleInboxRetry(item.ID, attempts, err)
-				e.releaseInboxDelivery(item.ID)
-				continue
-			}
-			if err := e.store.DeleteInbox(ctx, item.ID); err != nil {
-				e.log.Warn().Err(err).Str("inbox_id", item.ID).Msg("Failed to delete delivered inbound event")
-			}
-			e.releaseInboxDelivery(item.ID)
+			e.deliverClaimedInbox(ctx, item.ID, &event, item.Attempts, item.CreatedAt)
 		}
 	}
 }

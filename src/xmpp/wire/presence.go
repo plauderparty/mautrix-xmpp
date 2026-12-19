@@ -7,6 +7,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 )
 
 // PresenceInfo is the bounded, presentation-relevant part of a roster
@@ -19,8 +20,15 @@ type PresenceInfo struct {
 	Priority int
 }
 
-// DecodePresence validates the sender and extracts XEP-0085-style availability
-// fields from a presence stanza without making roster policy decisions.
+func presenceChild(el *Element, local string) *Element {
+	if child := el.Child(NSClient, local); child != nil {
+		return child
+	}
+	return el.Child("", local)
+}
+
+// DecodePresence validates the sender and extracts availability fields from a
+// presence stanza without making roster policy decisions.
 func DecodePresence(el *Element) (*PresenceInfo, error) {
 	if el == nil || el.Name.Local != "presence" {
 		return nil, errors.New("not a presence stanza")
@@ -31,30 +39,18 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 	}
 	info := &PresenceInfo{From: from, Type: strings.ToLower(strings.TrimSpace(el.Attr("type")))}
 	switch info.Type {
-	case "", "available", "unavailable", "probe", "error", "subscribe", "subscribed", "unsubscribe", "unsubscribed":
+	case "", "unavailable", "probe", "error", "subscribe", "subscribed", "unsubscribe", "unsubscribed":
 	default:
 		return nil, errors.New("presence has an unknown type")
 	}
-	showEl := el.Child(NSClient, "show")
-	if showEl == nil {
-		showEl = el.Child("", "show")
+	if show := presenceChild(el, "show"); show != nil {
+		info.Show = strings.TrimSpace(show.Text)
 	}
-	if showEl != nil {
-		info.Show = strings.TrimSpace(showEl.Text)
+	if status := presenceChild(el, "status"); status != nil {
+		info.Status = status.Text
 	}
-	statusEl := el.Child(NSClient, "status")
-	if statusEl == nil {
-		statusEl = el.Child("", "status")
-	}
-	if statusEl != nil {
-		info.Status = statusEl.Text
-	}
-	priorityEl := el.Child(NSClient, "priority")
-	if priorityEl == nil {
-		priorityEl = el.Child("", "priority")
-	}
-	if priorityEl != nil {
-		text := strings.TrimSpace(priorityEl.Text)
+	if priority := presenceChild(el, "priority"); priority != nil {
+		text := strings.TrimSpace(priority.Text)
 		if len(text) <= 4 {
 			if parsed, parseErr := strconv.Atoi(text); parseErr == nil {
 				info.Priority = parsed
@@ -74,26 +70,18 @@ type PresenceOptions struct {
 // BuildPresenceOptions sends initial or updated available presence with the
 // optional show, status and nonzero priority fields.
 func BuildPresenceOptions(opts PresenceOptions) *Element {
-	presence := New(NSClient, "presence")
-	if status := strings.TrimSpace(strings.ToValidUTF8(opts.Status, "\uFFFD")); status != "" {
-		if len(status) > 512 {
-			status = strings.ToValidUTF8(status[:512], "")
-		}
-		presence.Add(WithText(NSClient, "status", status))
+	out := New(NSClient, "presence")
+	if status := presence.NormalizeStatus(opts.Status); status != "" {
+		out.Add(WithText(NSClient, "status", status))
 	}
-	switch show := strings.ToLower(strings.TrimSpace(opts.Show)); show {
-	case "chat", "away", "xa", "dnd":
-		presence.Add(WithText(NSClient, "show", show))
+	if show := presence.NormalizeShow(opts.Show); show != "" {
+		out.Add(WithText(NSClient, "show", show))
 	}
-	if opts.Priority < -128 {
-		opts.Priority = -128
-	} else if opts.Priority > 127 {
-		opts.Priority = 127
-	}
+	opts.Priority = max(-128, min(127, opts.Priority))
 	if opts.Priority != 0 {
-		presence.Add(WithText(NSClient, "priority", strconv.Itoa(opts.Priority)))
+		out.Add(WithText(NSClient, "priority", strconv.Itoa(opts.Priority)))
 	}
-	return presence
+	return out
 }
 
 // BuildChatState builds a standalone XEP-0085 message for a conversation.

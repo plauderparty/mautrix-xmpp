@@ -53,7 +53,7 @@ func (e *Engine) RemoveContact(ctx context.Context, jid identity.JID) error {
 	if err != nil {
 		return fmt.Errorf("remove XMPP contact: %w", err)
 	}
-	e.clearPresence(jid)
+	e.forgetPresence(jid)
 	e.signalContacts()
 	return nil
 }
@@ -276,7 +276,7 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 				continue
 			}
 			if item.Subscription == "remove" {
-				e.clearPresence(item.JID)
+				e.forgetPresence(item.JID)
 			}
 			if existed && wasAccepted && item.Subscription == "remove" {
 				if sink, ok := e.sink.(ContactSink); ok {

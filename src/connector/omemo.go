@@ -478,11 +478,11 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 		return
 	}
 	chat := messaging.DirectChat(peer)
-	modeArg := ""
+	mode, setMode := "", false
 	accountArg := ""
 	if len(args) >= 2 {
-		if _, ok := parseOMEMOChatMode(args[1]); ok {
-			modeArg = args[1]
+		if parsed, ok := parseOMEMOChatMode(args[1]); ok {
+			mode, setMode = parsed, true
 			if len(args) == 3 {
 				accountArg = args[2]
 			}
@@ -501,7 +501,7 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 			return
 		}
 		clients = []*XMPPClient{client}
-	} else if modeArg != "" && len(clients) > 1 {
+	} else if setMode && len(clients) > 1 {
 		c.omemoReply(ce, "Multiple XMPP accounts are logged in; specify the bare JID of the account.")
 		return
 	}
@@ -513,24 +513,21 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 	defer cancel()
 	var lines []string
 	for _, client := range clients {
-		if modeArg != "" {
-			mode, _ := parseOMEMOChatMode(modeArg)
+		if setMode {
 			if err := client.Engine.SetOMEMOChatMode(ctx, chat, mode); err != nil {
 				lines = append(lines, fmt.Sprintf("**%s**: could not update policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
 				continue
 			}
 		}
-		mode, err := client.Engine.OMEMOChatMode(ctx, chat)
+		current, err := client.Engine.OMEMOChatMode(ctx, chat)
 		if err != nil {
 			lines = append(lines, fmt.Sprintf("**%s**: could not read policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("**%s** → `%s`: %s", client.Account.Bare().String(), peer.String(), formatOMEMOChatMode(mode)))
+		lines = append(lines, fmt.Sprintf("**%s** → `%s`: %s", client.Account.Bare().String(), peer.String(), formatOMEMOChatMode(current)))
 	}
-	if modeArg != "" {
-		if mode, _ := parseOMEMOChatMode(modeArg); mode == omemo.ChatPlaintext {
-			lines = append(lines, "Warning: messages sent in a plaintext chat are not encrypted on XMPP and are visible to the XMPP server.")
-		}
+	if setMode && mode == omemo.ChatPlaintext {
+		lines = append(lines, "Warning: messages sent in a plaintext chat are not encrypted on XMPP and are visible to the XMPP server.")
 	}
 	c.omemoReply(ce, strings.Join(lines, "\n\n"))
 }

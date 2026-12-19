@@ -394,6 +394,9 @@ func (e *Engine) makeJob(event *messaging.Event, now time.Time) (reliability.Job
 	if event.OriginID == "" {
 		return reliability.Job{}, errors.New("outbound event requires an origin ID")
 	}
+	if event.Kind == messaging.EventTyping {
+		return reliability.Job{}, errors.New("typing state is ephemeral and cannot enter the durable outbox")
+	}
 	event.AllowHTTPAttachments = e.cfg.AllowHTTP
 	if err := event.Validate(); err != nil {
 		return reliability.Job{}, err

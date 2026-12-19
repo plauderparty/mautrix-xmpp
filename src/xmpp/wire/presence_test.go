@@ -44,11 +44,11 @@ func TestChatStateBuildersValidateTargets(t *testing.T) {
 }
 
 func TestDecodePresenceAvailabilityFields(t *testing.T) {
-	info, err := DecodePresence(parseXML(t, `<presence xmlns="jabber:client" from="peer@example.org/phone" type="available"><show>dnd</show><status>busy</status><priority>7</priority></presence>`))
+	info, err := DecodePresence(parseXML(t, `<presence xmlns="jabber:client" from="peer@example.org/phone"><show>dnd</show><status>busy</status><priority>7</priority></presence>`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.From.Resource != "phone" || info.Type != "available" || info.Show != "dnd" || info.Status != "busy" || info.Priority != 7 {
+	if info.From.Resource != "phone" || info.Type != "" || info.Show != "dnd" || info.Status != "busy" || info.Priority != 7 {
 		t.Fatalf("presence = %#v", info)
 	}
 	built := BuildPresenceOptions(PresenceOptions{Show: "away", Status: "lunch", Priority: -3})

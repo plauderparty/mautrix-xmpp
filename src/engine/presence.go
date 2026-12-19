@@ -35,7 +35,7 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 		return
 	}
 	switch info.Type {
-	case "", "available", "unavailable", "error":
+	case "", "unavailable", "error":
 	default:
 		// Subscription stanzas are handled separately. Probes must not mutate
 		// cached availability.
@@ -66,14 +66,14 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 			return
 		}
 	}
-	available := info.Type == "" || info.Type == "available"
+	available := info.Type == ""
 	e.presenceMu.Lock()
 	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, info.Priority)
 	e.presenceMu.Unlock()
 }
 
-func (e *Engine) clearPresence(jid identity.JID) {
+func (e *Engine) forgetPresence(jid identity.JID) {
 	e.presenceMu.Lock()
-	e.presence.Update(jid.Bare().String(), "", false, "", "", 0)
+	e.presence.Forget(jid.Bare().String())
 	e.presenceMu.Unlock()
 }

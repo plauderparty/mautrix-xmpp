@@ -59,3 +59,15 @@ func TestResourcePartsRemainCaseSensitive(t *testing.T) {
 		t.Fatalf("wrong resource removed: %+v", got)
 	}
 }
+
+func TestForgetRemovesKnownOfflineMarker(t *testing.T) {
+	tr := New()
+	tr.Update("alice@example.org", "phone", false, "", "", 0)
+	if got := tr.Summary("alice@example.org"); !got.Known || got.Online {
+		t.Fatalf("unavailable summary = %+v", got)
+	}
+	tr.Forget("Alice@Example.org")
+	if got := tr.Summary("alice@example.org"); got.Known {
+		t.Fatalf("forgotten contact remained known: %+v", got)
+	}
+}

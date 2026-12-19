@@ -157,12 +157,6 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 		msg.Add(New(NSReceipts, "received").SetAttr("id", event.ReceiptFor))
 	case messaging.EventReadMarker:
 		msg.Add(New(NSMarkers, "displayed").SetAttr("id", event.ReceiptFor))
-	case messaging.EventTyping:
-		state := "active"
-		if event.Typing {
-			state = "composing"
-		}
-		msg.Add(New(NSChatStates, state))
 	case messaging.EventSubject:
 		msg.Add(WithText(NSClient, "subject", event.Body))
 	default:

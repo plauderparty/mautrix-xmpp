@@ -56,18 +56,34 @@ func (t *Tracker) Reset() {
 	t.total = 0
 }
 
+// Forget removes a bare JID and all of its resources entirely, so it becomes
+// indistinguishable from a contact whose presence has never been observed.
+func (t *Tracker) Forget(bare string) {
+	if t == nil || bare == "" {
+		return
+	}
+	bare = strings.ToLower(bare)
+	delete(t.known, bare)
+	if byResource, ok := t.resources[bare]; ok {
+		t.total -= len(byResource)
+		delete(t.resources, bare)
+	}
+}
+
 // NormalizeShow converts an XMPP show value to its bounded canonical form.
 // An absent show is the available state and is represented by the empty string.
 func NormalizeShow(show string) string {
-	switch strings.ToLower(strings.TrimSpace(show)) {
+	show = strings.ToLower(strings.TrimSpace(show))
+	switch show {
 	case "away", "xa", "dnd", "chat":
-		return strings.ToLower(strings.TrimSpace(show))
+		return show
 	default:
 		return ""
 	}
 }
 
-func normalizeStatus(status string) string {
+// NormalizeStatus bounds a status string to valid UTF-8 and MaxStatusBytes.
+func NormalizeStatus(status string) string {
 	if len(status) > MaxStatusBytes {
 		status = status[:MaxStatusBytes]
 		for !utf8.ValidString(status) && len(status) > 0 {
@@ -75,6 +91,12 @@ func normalizeStatus(status string) string {
 		}
 	}
 	return strings.TrimSpace(strings.ToValidUTF8(status, "\uFFFD"))
+}
+
+func (t *Tracker) markKnown(bare string) {
+	if _, exists := t.known[bare]; exists || len(t.known) < MaxBareJIDs {
+		t.known[bare] = struct{}{}
+	}
 }
 
 // Update applies one presence transition. resource is the resourcepart (empty
@@ -86,58 +108,42 @@ func (t *Tracker) Update(bare, resource string, available bool, show, status str
 		return
 	}
 	bare = strings.ToLower(bare)
+	if !available {
+		t.remove(bare, resource)
+		t.markKnown(bare)
+		return
+	}
 	if priority < -128 || priority > 127 {
 		priority = 0
 	}
-	if !available {
-		t.remove(bare, resource)
-		if len(t.known) < MaxBareJIDs || t.hasKnown(bare) {
-			t.known[bare] = struct{}{}
-		}
-		return
-	}
-	if _, ok := t.resources[bare]; !ok {
+	t.markKnown(bare)
+	byResource, ok := t.resources[bare]
+	if !ok {
 		if len(t.resources) >= MaxBareJIDs || t.total >= MaxResources {
-			// Still record a bare JID as known so a query can distinguish
-			// "offline" from "never observed", but do not allocate more state.
-			if len(t.known) < MaxBareJIDs {
-				t.known[bare] = struct{}{}
-			}
 			return
 		}
-		t.resources[bare] = make(map[string]resourceState)
-	}
-	byResource := t.resources[bare]
-	if _, exists := byResource[resource]; !exists && t.total >= MaxResources {
-		if len(t.known) < MaxBareJIDs {
-			t.known[bare] = struct{}{}
-		}
-		return
+		byResource = make(map[string]resourceState)
+		t.resources[bare] = byResource
 	}
 	if _, exists := byResource[resource]; !exists {
+		if t.total >= MaxResources {
+			return
+		}
 		t.total++
 	}
 	byResource[resource] = resourceState{
 		show:     NormalizeShow(show),
-		status:   normalizeStatus(status),
+		status:   NormalizeStatus(status),
 		priority: priority,
 	}
-	if len(t.known) < MaxBareJIDs || t.hasKnown(bare) {
-		t.known[bare] = struct{}{}
-	}
-}
-
-func (t *Tracker) hasKnown(bare string) bool {
-	_, ok := t.known[bare]
-	return ok
 }
 
 func (t *Tracker) remove(bare, resource string) {
+	byResource := t.resources[bare]
+	if byResource == nil {
+		return
+	}
 	if resource != "" {
-		byResource := t.resources[bare]
-		if byResource == nil {
-			return
-		}
 		if _, exists := byResource[resource]; exists {
 			delete(byResource, resource)
 			t.total--
@@ -147,10 +153,8 @@ func (t *Tracker) remove(bare, resource string) {
 		}
 		return
 	}
-	if byResource, ok := t.resources[bare]; ok {
-		t.total -= len(byResource)
-		delete(t.resources, bare)
-	}
+	t.total -= len(byResource)
+	delete(t.resources, bare)
 }
 
 // Summary selects the highest-priority available resource for a bare JID.

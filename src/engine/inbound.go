@@ -280,13 +280,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		return nil
 	}
 	if e.claimInboxDelivery(id) {
-		if err := e.deliverEvent(ctx, event); err != nil {
-			e.log.Warn().Err(err).Str("inbox_id", id).Msg("Inbound event delivery deferred")
-			e.scheduleInboxRetry(id, 1, err)
-		} else if err := e.store.DeleteInbox(ctx, id); err != nil {
-			e.log.Warn().Err(err).Str("inbox_id", id).Msg("Failed to delete delivered inbound event")
-		}
-		e.releaseInboxDelivery(id)
+		e.deliverClaimedInbox(ctx, id, event, 0, e.cfg.Now())
 	}
 	return nil
 }
@@ -305,19 +299,20 @@ func (e *Engine) inboundTypingEvent(info *xmppwire.MessageInfo, event *messaging
 	if event.FromSelf {
 		return nil
 	}
-	state := info.ChatState
-	if state != "composing" && state != "paused" && state != "active" && state != "inactive" && state != "gone" {
+	var typing bool
+	switch info.ChatState {
+	case "composing":
+		typing = true
+	case "paused", "active", "inactive", "gone":
+	default:
 		return nil
 	}
-	typing := *event
-	typing.Kind = messaging.EventTyping
-	typing.Typing = state == "composing"
-	typing.Body, typing.Formatting, typing.Attachments = "", nil, nil
-	typing.RawID, typing.OriginID, typing.StanzaIDs, typing.ArchiveID = "", "", nil, ""
-	typing.ReplyTo, typing.Replaces, typing.Retracts, typing.ReactsTo, typing.Reactions = "", "", "", "", nil
-	typing.ReceiptFor, typing.ReceiptRequested, typing.Markable = "", false, false
-	typing.Unsupported = nil
-	return &typing
+	return &messaging.Event{
+		Kind: messaging.EventTyping, Account: event.Account, Chat: event.Chat,
+		Timestamp: event.Timestamp, Sender: event.Sender, SenderResource: event.SenderResource,
+		OccupantID: event.OccupantID, OccupantNick: event.OccupantNick,
+		DisclosedRealJID: event.DisclosedRealJID, FromSelf: event.FromSelf, Typing: typing,
+	}
 }
 
 func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error) {

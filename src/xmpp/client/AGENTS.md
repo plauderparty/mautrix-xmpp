@@ -37,8 +37,17 @@ queue through this package.
 ## Invariants
 
 - TLS certificate verification is mandatory. Never add an option that disables
-  verification or permits SASL over cleartext. PLAIN may only be offered after
-  StartTLS.
+  verification, lowers the floor below TLS 1.2, enables insecure cipher suites
+  or renegotiation, or changes the verified service domain. PLAIN may only be
+  offered after StartTLS. Apply the same validated configuration to implicit
+  TLS and StartTLS.
+- DNS resolution and TLS use the IDNA A-label domain, while the XML stream and
+  canonical JID identity keep RFC 7622 U-labels. Validate the bound resource
+  after fresh authentication; never accept a missing or mismatched bind result.
+- Apply RFC 6120 stream validation: reject foreign stanza namespaces and
+  unknown top-level stanza types with the corresponding stream error, treat a
+  missing stanza `from` as the account's bare JID, and send `restricted-xml` or
+  `not-well-formed` before closing on XML violations.
 - Errors must not include passwords, SASL payloads or raw credentials.
 - A transport write error after `Session.Send` was attempted is ambiguous: wrap
   it with `xmppconn.ErrAmbiguousSend` so the engine never blindly retries a

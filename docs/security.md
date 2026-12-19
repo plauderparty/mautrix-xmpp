@@ -14,7 +14,7 @@ Treat the bridge host, its configuration and its database encryption key as one 
 
 XMPP passwords are stored encrypted at rest using a key supplied separately from the database. The versioned ciphertext format and key requirements are defined in `src/features/security`. A backup without the key cannot restore logins; a backup of both the database and the key has the same sensitivity as the passwords.
 
-The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS.
+The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. TLS 1.2 is the minimum, certificate verification cannot be disabled, and caller TLS configuration is rejected if it weakens policy or names a different service domain. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS. Certificate revocation (CRL/OCSP) is not fetched online; operators should monitor certificate validity and server configuration.
 
 XEP-0198 resumption identifiers and the associated unacknowledged outbound stanza queue can continue an authenticated stream without SASL and contain message content, so they are encrypted with the same key and bound to the account. They are never logged and are removed on logout or server refusal. Invitation passwords are encrypted before entering the inbound spool, bound to the account and room, and cleared after acceptance or decline.
 

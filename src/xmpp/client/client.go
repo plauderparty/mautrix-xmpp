@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +23,9 @@ import (
 	"golang.org/x/net/idna"
 	"mellium.im/sasl"
 	"mellium.im/xmpp"
+	"mellium.im/xmpp/dial"
 	"mellium.im/xmpp/jid"
+	"mellium.im/xmpp/stream"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
@@ -29,7 +33,7 @@ import (
 )
 
 const (
-	defaultPingInterval = 60 * time.Second
+	defaultPingInterval = 5 * time.Minute
 	defaultPingTimeout  = 15 * time.Second
 	defaultAckTimeout   = 30 * time.Second
 	featureTimeout      = 5 * time.Second
@@ -100,6 +104,147 @@ func (d *Dialer) authFeatures() []xmpp.StreamFeature {
 	}
 }
 
+// prepareTLSConfig validates caller-supplied TLS policy and returns a safe
+// configuration plus the DNS/TLS form of the XMPP service domain. It never
+// permits certificate verification to be disabled or TLS below 1.2.
+func prepareTLSConfig(creds Credentials) (*tls.Config, string, error) {
+	tlsConfig := creds.TLSConfig
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{}
+	} else {
+		tlsConfig = tlsConfig.Clone()
+	}
+	if tlsConfig.InsecureSkipVerify {
+		return nil, "", errors.New("TLS certificate verification cannot be disabled")
+	}
+	if tlsConfig.MinVersion == 0 {
+		tlsConfig.MinVersion = tls.VersionTLS12
+	}
+	if tlsConfig.MinVersion < tls.VersionTLS12 {
+		return nil, "", errors.New("TLS 1.2 or newer is required")
+	}
+	if tlsConfig.MaxVersion != 0 && tlsConfig.MaxVersion < tls.VersionTLS12 {
+		return nil, "", errors.New("TLS 1.2 or newer is required")
+	}
+	if tlsConfig.Renegotiation != tls.RenegotiateNever {
+		return nil, "", errors.New("TLS renegotiation is not allowed")
+	}
+	if err := validateCipherSuites(tlsConfig.CipherSuites); err != nil {
+		return nil, "", err
+	}
+	networkDomain, err := prepareNetworkDomain(creds.Account.Domain)
+	if err != nil {
+		return nil, "", err
+	}
+	if tlsConfig.ServerName != "" {
+		candidate, err := normalizeTLSName(tlsConfig.ServerName)
+		if err != nil || !strings.EqualFold(candidate, networkDomain) {
+			return nil, "", errors.New("TLS ServerName must match the XMPP service domain")
+		}
+	}
+	tlsConfig.ServerName = networkDomain
+	return tlsConfig, networkDomain, nil
+}
+
+func validateCipherSuites(suites []uint16) error {
+	if len(suites) == 0 {
+		return nil
+	}
+	insecure := make(map[uint16]struct{})
+	for _, suite := range tls.InsecureCipherSuites() {
+		insecure[suite.ID] = struct{}{}
+	}
+	secure := make(map[uint16]struct{})
+	for _, suite := range tls.CipherSuites() {
+		secure[suite.ID] = struct{}{}
+	}
+	for _, id := range suites {
+		if _, bad := insecure[id]; bad {
+			return fmt.Errorf("insecure TLS cipher suite 0x%04x is not allowed", id)
+		}
+		if _, ok := secure[id]; !ok {
+			return fmt.Errorf("unsupported TLS cipher suite 0x%04x", id)
+		}
+	}
+	return nil
+}
+
+// prepareNetworkDomain converts an XMPP domainpart into the IDNA A-label form
+// used for DNS, SNI and certificate verification. Bracketed IPv6 literals are
+// returned without brackets.
+func prepareNetworkDomain(domain string) (string, error) {
+	if strings.HasPrefix(domain, "[") && strings.HasSuffix(domain, "]") {
+		ip := net.ParseIP(domain[1 : len(domain)-1])
+		if ip == nil || ip.To4() != nil {
+			return "", errors.New("invalid IPv6 literal domain")
+		}
+		return domain[1 : len(domain)-1], nil
+	}
+	if ip := net.ParseIP(domain); ip != nil {
+		if ip.To4() == nil {
+			return "", errors.New("IPv6 literal must be bracketed")
+		}
+		return domain, nil
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil {
+		return "", fmt.Errorf("encode XMPP domain for DNS: %w", err)
+	}
+	return ascii, nil
+}
+
+func normalizeTLSName(name string) (string, error) {
+	if strings.HasPrefix(name, "[") && strings.HasSuffix(name, "]") {
+		ip := net.ParseIP(name[1 : len(name)-1])
+		if ip == nil || ip.To4() != nil {
+			return "", errors.New("invalid IPv6 TLS name")
+		}
+		return ip.String(), nil
+	}
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.String(), nil
+	}
+	ascii, err := idna.Lookup.ToASCII(name)
+	if err != nil {
+		return "", err
+	}
+	return ascii, nil
+}
+
+// dialNetworkSession resolves and connects using the IDNA A-label domain while
+// keeping the RFC 7622 U-label JIDs as the session's XMPP addresses.
+func dialNetworkSession(ctx context.Context, networkJID, location, origin jid.JID, tlsConfig *tls.Config, negotiate xmpp.Negotiator) (*xmpp.Session, error) {
+	directTLSConfig := tlsConfig.Clone()
+	if len(directTLSConfig.NextProtos) == 0 {
+		directTLSConfig.NextProtos = []string{"xmpp-client"}
+	}
+	dialer := &dial.Dialer{TLSConfig: directTLSConfig}
+	if net.ParseIP(networkJID.Domainpart()) != nil {
+		dialer.NoLookup = true
+	}
+	raw, err := dialer.Dial(ctx, "tcp", networkJID)
+	if err != nil {
+		return nil, err
+	}
+	session, err := xmpp.NewSession(ctx, location, origin, raw, 0, negotiate)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return session, nil
+}
+
+func validateBoundSession(session *xmpp.Session, account jid.JID) error {
+	if session == nil {
+		return errors.New("session was not established")
+	}
+	local := session.LocalAddr()
+	if local.Localpart() != account.Localpart() || local.Domainpart() != account.Domainpart() || local.Resourcepart() == "" {
+		return errors.New("server did not bind the authenticated JID with a resource")
+	}
+	return nil
+}
+
 func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume bool) (xmppconn.Connection, error) {
 	if !account.Bare().EqualBare(d.Creds.Account) {
 		return nil, fmt.Errorf("dialer credential account does not match requested account")
@@ -107,33 +252,18 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	if d.Creds.Password == "" {
 		return nil, errors.New("XMPP password is empty")
 	}
-	tlsConfig := d.Creds.TLSConfig
-	if tlsConfig == nil {
-		tlsConfig = &tls.Config{}
-	} else {
-		tlsConfig = tlsConfig.Clone()
-	}
-	if tlsConfig.InsecureSkipVerify {
-		return nil, errors.New("TLS certificate verification cannot be disabled")
-	}
-	asciiDomain, err := idna.Lookup.ToASCII(d.Creds.Account.Domain)
+	tlsConfig, networkDomain, err := prepareTLSConfig(d.Creds)
 	if err != nil {
-		return nil, fmt.Errorf("encode XMPP domain for DNS: %w", err)
-	}
-	if tlsConfig.ServerName == "" {
-		tlsConfig.ServerName = asciiDomain
-	}
-	if tlsConfig.MinVersion == 0 {
-		tlsConfig.MinVersion = tls.VersionTLS12
+		return nil, err
 	}
 	accountJID, err := jid.Parse(d.Creds.Account.Bare().String())
 	if err != nil {
 		return nil, fmt.Errorf("build XMPP JID: %w", err)
 	}
-	// DNS SRV and TLS use the IDNA A-label, while the identity layer keeps the
-	// RFC 7622 U-label canonical form. NewUnsafe is deliberate here: jid.New
-	// would immediately convert the A-label back to Unicode.
-	networkJID := jid.NewUnsafe(accountJID.Localpart(), asciiDomain, "").JID
+	// DNS SRV and TLS use the IDNA A-label, while the XML stream and identity
+	// layer keep the RFC 7622 U-label canonical form.
+	networkJID := jid.NewUnsafe(accountJID.Localpart(), networkDomain, "").JID
+	locationJID := jid.NewUnsafe("", accountJID.Domainpart(), "").JID
 
 	// StartTLS is negotiated before SASL. Mellium marks the SASL feature as
 	// necessary only after a secure stream, so PLAIN is never reachable in
@@ -176,10 +306,15 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	})
 	dialSession := d.dialSession
 	if dialSession == nil {
-		dialSession = xmpp.DialSession
+		dialSession = func(ctx context.Context, location, origin jid.JID, state xmpp.SessionState, negotiate xmpp.Negotiator) (*xmpp.Session, error) {
+			return dialNetworkSession(ctx, networkJID, location, origin, tlsConfig, negotiate)
+		}
 	}
-	session, err := dialSession(ctx, networkJID.Domain(), networkJID, 0, negotiate)
+	session, err := dialSession(ctx, locationJID, accountJID, 0, negotiate)
 	if err != nil {
+		if session != nil && session.Conn() != nil {
+			_ = session.Conn().Close()
+		}
 		if isPermanentAuthError(err) {
 			return nil, xmppconn.Permanent("XMPP credentials rejected", errors.New("the server rejected authentication"))
 		}
@@ -188,6 +323,14 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 			return nil, fmt.Errorf("%w: %v", errStreamResumeUnavailable, err)
 		}
 		return nil, fmt.Errorf("establish XMPP session: %w", err)
+	}
+	if !outcome.resumed {
+		if err := validateBoundSession(session, accountJID); err != nil {
+			if session.Conn() != nil {
+				_ = session.Conn().Close()
+			}
+			return nil, fmt.Errorf("validate resource binding: %w", err)
+		}
 	}
 
 	pingInterval := d.PingInterval
@@ -296,13 +439,48 @@ func isPermanentAuthError(err error) bool {
 	if errors.Is(err, sasl.ErrAuthn) {
 		return true
 	}
+	if permanent, ok := permanentSASLError(err); ok {
+		return permanent
+	}
 	lower := strings.ToLower(err.Error())
-	for _, marker := range []string{"not-authorized", "invalid-authzid", "invalid credentials", "authentication failed"} {
+	for _, marker := range []string{
+		"not-authorized", "account-disabled", "credentials-expired",
+		"invalid-authzid", "invalid-mechanism", "malformed-request",
+		"mechanism-too-weak", "incorrect-encoding", "encryption-required",
+		"invalid credentials", "authentication failed",
+	} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// permanentSASLError recognizes Mellium's SASL failure condition even when the
+// server included human-readable text that replaces the condition in Error().
+func permanentSASLError(err error) (permanent, known bool) {
+	for err != nil {
+		v := reflect.ValueOf(err)
+		for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+			if v.IsNil() {
+				break
+			}
+			v = v.Elem()
+		}
+		if v.IsValid() && v.Kind() == reflect.Struct && v.Type().Name() == "Error" &&
+			strings.HasSuffix(v.Type().PkgPath(), "/saslerr") {
+			field := v.FieldByName("Condition")
+			if !field.IsValid() || !field.CanUint() {
+				return false, false
+			}
+			// SASL condition values: 0=none, 11=temporary-auth-failure.
+			// Everything else is permanent for this account's credentials.
+			condition := field.Uint()
+			return condition != 0 && condition != 11, true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false, false
 }
 
 type connection struct {
@@ -810,11 +988,91 @@ func (c *connection) closeTransport() {
 	})
 }
 
+type protocolError struct {
+	condition string
+	text      string
+	err       error
+}
+
+func (e *protocolError) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("XMPP %s: %v", e.condition, e.err)
+	}
+	return "XMPP " + e.condition
+}
+
+func (e *protocolError) Unwrap() error { return e.err }
+
 func (c *connection) serve() {
 	defer close(c.serveEnded)
-	if err := c.receiveLoop(); err != nil && !errors.Is(err, io.EOF) {
-		c.fail(err)
+	err := c.receiveLoop()
+	if err == nil || errors.Is(err, io.EOF) {
+		return
 	}
+	var protoErr *protocolError
+	if errors.As(err, &protoErr) {
+		c.sendStreamError(protoErr.condition, protoErr.text)
+		c.closeTransport()
+	}
+	c.fail(err)
+}
+
+// sendStreamError writes one RFC 6120 stream error and closes the output
+// stream. It is best effort: the peer or network may already be gone.
+func (c *connection) sendStreamError(condition, text string) {
+	if c.session == nil {
+		return
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return
+	}
+	se := stream.Error{Err: condition}
+	if text != "" {
+		se.Text = []struct {
+			Lang  string
+			Value string
+		}{{Value: text}}
+	}
+	w := c.session.TokenWriter()
+	_, err := se.WriteXML(w)
+	if closeErr := w.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		_ = c.session.Close()
+	}
+}
+
+func classifyReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var protoErr *protocolError
+	if errors.As(err, &protoErr) {
+		return err
+	}
+	var serverErr stream.Error
+	if errors.As(err, &serverErr) {
+		// The peer already closed the stream with its own stream error.
+		return err
+	}
+	var syntaxErr *xml.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return &protocolError{condition: "not-well-formed", text: "malformed XML", err: err}
+	}
+	if errors.Is(err, xmppwire.ErrTooLarge) {
+		return &protocolError{condition: "policy-violation", text: "XML resource limit exceeded", err: err}
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "disallowed xml"):
+		return &protocolError{condition: "restricted-xml", text: "restricted XML construct", err: err}
+	case strings.Contains(lower, "unknown stream level element"):
+		return &protocolError{condition: "unsupported-stanza-type", text: "unknown stream element", err: err}
+	}
+	return err
 }
 
 // receiveLoop owns all reads from the negotiated Mellium stream. It
@@ -832,7 +1090,7 @@ func (c *connection) receiveLoop() error {
 			err = closeErr
 		}
 		if err != nil {
-			return err
+			return classifyReadError(err)
 		}
 	}
 }
@@ -844,33 +1102,36 @@ func (c *connection) receiveElement(reader xml.TokenReader) error {
 	}
 	switch token := token.(type) {
 	case xml.StartElement:
-		c.normalizeInboundStart(&token)
 		return c.handle(reader, &token)
 	case xml.CharData:
 		// Mellium's stream reader only allows whitespace keepalive here.
 		return nil
 	default:
-		return fmt.Errorf("XMPP stream in a bad state, expected start element or whitespace but got %T", token)
+		return &protocolError{
+			condition: "bad-format",
+			text:      "unexpected token at top level",
+			err:       fmt.Errorf("expected start element or whitespace but got %T", token),
+		}
 	}
 }
 
-// normalizeInboundStart preserves Mellium's client-side normalization of a
-// stanza's 'from' attribute when it names the local bare JID. The engine relies
-// on an absent sender for server-originated requests such as roster pushes.
+// normalizeInboundStart applies RFC 6120 §8.1.2.1 rule 4: a stanza without a
+// 'from' attribute is treated as originating from the user's own account.
 func (c *connection) normalizeInboundStart(start *xml.StartElement) {
-	if !isStanza(start.Name.Local) || start.Name.Space != c.session.In().XMLNS {
+	if !isStanza(start.Name.Local) {
 		return
 	}
 	local := c.session.LocalAddr().Bare().String()
 	for i := range start.Attr {
 		attr := &start.Attr[i]
-		if attr.Name.Local == "from" {
-			if attr.Value == local {
-				attr.Value = ""
+		if attr.Name.Local == "from" && attr.Name.Space == "" {
+			if attr.Value == "" || attr.Value == local {
+				attr.Value = local
 			}
 			return
 		}
 	}
+	start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "from"}, Value: local})
 }
 
 func (c *connection) fail(err error) {
@@ -884,58 +1145,88 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 	if start.Name.Space == xmppwire.NSStreamManagement {
 		return c.handleStreamManagement(reader, start)
 	}
+	contentNS := c.session.In().XMLNS
+	if contentNS == "" {
+		contentNS = xmppwire.NSClient
+	}
+	if start.Name.Space != contentNS && start.Name.Space != xmppwire.NSClient {
+		return &protocolError{
+			condition: "invalid-namespace",
+			text:      "stanza is not in the negotiated stream namespace",
+			err:       fmt.Errorf("unexpected stanza namespace %q", start.Name.Space),
+		}
+	}
+	if !isStanza(start.Name.Local) {
+		return &protocolError{
+			condition: "unsupported-stanza-type",
+			text:      "unknown top-level element",
+			err:       fmt.Errorf("unsupported top-level element %q", start.Name.Local),
+		}
+	}
+	c.normalizeInboundStart(start)
 	el, err := xmppwire.ParseElementReader(reader, *start)
 	if err != nil {
-		c.fail(err)
-		return err
+		if errors.Is(err, xmppwire.ErrTooLarge) {
+			return &protocolError{condition: "policy-violation", text: "XML resource limit exceeded", err: err}
+		}
+		return &protocolError{condition: "not-well-formed", text: "malformed stanza XML", err: err}
 	}
 	c.lastInbound.Store(time.Now().UnixNano())
 
-	if isStanza(el.Name.Local) {
-		seq := c.nextInboundSequence(el)
-		if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
-			if ch := c.takeControl(el.Attr("id")); ch != nil {
-				ch <- el
-				c.markInboundHandled(seq)
-				return nil
-			}
+	seq := c.nextInboundSequence(el)
+	if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
+		if ch := c.takeControl(el.Attr("id")); ch != nil {
+			ch <- el
+			c.markInboundHandled(seq)
+			return nil
 		}
-		// IQ results for our liveness pings are consumed here and never reach
-		// the account engine. Unknown IQ gets are answered here so receiveLoop
-		// does not need any automatic stanza reply path.
-		if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
-			if ch := c.takePing(el.Attr("id")); ch != nil {
-				close(ch)
-				c.markInboundHandled(seq)
-				return nil
-			}
+	}
+	// IQ results for our liveness pings are consumed here and never reach
+	// the account engine. Ping and unsupported IQ gets are answered here;
+	// disco#info is forwarded to the engine which owns this resource's
+	// advertised features.
+	if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
+		if ch := c.takePing(el.Attr("id")); ch != nil {
+			close(ch)
+			c.markInboundHandled(seq)
+			return nil
 		}
-		if el.Name.Local == "iq" && el.Attr("type") == "get" {
-			if el.Child(xmppwire.NSPing, "ping") != nil {
-				if err := c.writeStanza(xmppwire.BuildIQResult(el)); err != nil {
+	}
+	if el.Name.Local == "iq" && el.Attr("type") == "get" {
+		if len(el.Children) != 1 {
+			if el.Attr("id") != "" {
+				if err := c.writeStanza(xmppwire.BuildIQError(el, "modify", "bad-request")); err != nil {
 					return err
 				}
-			} else if err := c.writeStanza(xmppwire.BuildIQError(el, "cancel", "service-unavailable")); err != nil {
+			}
+			c.markInboundHandled(seq)
+			return nil
+		}
+		query := el.Children[0]
+		if query.Name.Space != xmppwire.NSDiscoInfo || query.Name.Local != "query" {
+			var err error
+			if query.Name.Space == xmppwire.NSPing && query.Name.Local == "ping" {
+				err = c.writeStanza(xmppwire.BuildIQResult(el))
+			} else {
+				err = c.writeStanza(xmppwire.BuildIQError(el, "cancel", "service-unavailable"))
+			}
+			if err != nil {
 				return err
 			}
 			c.markInboundHandled(seq)
 			return nil
 		}
-		if c.closed.Load() {
-			return io.EOF
-		}
-		if err := c.enqueueEvent(el); err != nil {
-			return err
-		}
-		if el.Name.Local != "message" {
-			c.markInboundHandled(seq)
-		}
-		return nil
 	}
 	if c.closed.Load() {
 		return io.EOF
 	}
-	return c.enqueueEvent(el)
+	if err := c.enqueueEvent(el); err != nil {
+		return err
+	}
+	if el.Name.Local != "message" {
+		c.markInboundHandled(seq)
+	}
+	return nil
 }
 
 func isStanza(local string) bool {

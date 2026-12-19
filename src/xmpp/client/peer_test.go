@@ -50,6 +50,8 @@ type peerConfig struct {
 	carbonsError  bool
 	refuseResume  bool
 	resumeRaw     string
+	omitBind      bool
+	bindJID       string
 }
 
 func defaultPeerConfig() peerConfig {
@@ -312,7 +314,7 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 		}
 	}
 	if !authOK {
-		_ = pc.writeString(`<failure xmlns='` + testNamespaceSASL + `'><not-authorized/></failure>`)
+		_ = pc.writeString(`<failure xmlns='` + testNamespaceSASL + `'><not-authorized/><text>bad credentials</text></failure>`)
 		return
 	}
 	if err := pc.writeString(`<success xmlns='` + testNamespaceSASL + `'/>`); err != nil {
@@ -324,7 +326,10 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 	if err := s.expectStreamHeader(dec); err != nil {
 		return
 	}
-	postAuthFeatures := `<bind xmlns='` + testNamespaceBind + `'/>`
+	postAuthFeatures := ""
+	if !s.cfg.omitBind {
+		postAuthFeatures = `<bind xmlns='` + testNamespaceBind + `'/>`
+	}
 	if s.cfg.offerSM {
 		postAuthFeatures += `<sm xmlns='` + testNamespaceStreamManagement + `'/>`
 	}
@@ -343,9 +348,16 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 		}
 	}
 	jidValue := s.cfg.username + "@" + s.cfg.domain + "/" + resource
+	if s.cfg.bindJID != "" {
+		jidValue = s.cfg.bindJID
+	}
+	payload := ""
+	if jidValue != "-" {
+		payload = `<jid>` + xmlEscape(jidValue) + `</jid>`
+	}
 	if err := pc.writeString(fmt.Sprintf(
-		`<iq xmlns='jabber:client' type='result' id='%s'><bind xmlns='%s'><jid>%s</jid></bind></iq>`,
-		xmlEscape(bind.attr("id")), testNamespaceBind, xmlEscape(jidValue),
+		`<iq xmlns='jabber:client' type='result' id='%s'><bind xmlns='%s'>%s</bind></iq>`,
+		xmlEscape(bind.attr("id")), testNamespaceBind, payload,
 	)); err != nil {
 		return
 	}

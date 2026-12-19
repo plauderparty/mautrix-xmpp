@@ -17,6 +17,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 var (
@@ -283,6 +284,14 @@ func (e *Engine) Run(ctx context.Context) {
 			close(historyDone)
 		}
 		firstErr := <-results
+		if ctx.Err() != nil {
+			// Graceful stop/logout: announce unavailable presence before the
+			// stream is closed. A server-initiated disconnect has no working
+			// stream left to notify.
+			unavailableCtx, cancelUnavailable := context.WithTimeout(context.Background(), time.Second)
+			_ = conn.Send(unavailableCtx, xmppwire.BuildUnavailablePresence())
+			cancelUnavailable()
+		}
 		cancel()
 		e.endTypingSession(conn)
 		_ = conn.Close()

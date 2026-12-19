@@ -84,6 +84,12 @@ func BuildPresenceOptions(opts PresenceOptions) *Element {
 	return out
 }
 
+// BuildUnavailablePresence broadcasts that the account is going unavailable.
+// Clients SHOULD send it before closing their presence session.
+func BuildUnavailablePresence() *Element {
+	return New(NSClient, "presence").SetAttr("type", "unavailable")
+}
+
 // BuildChatState builds a standalone XEP-0085 message for a conversation.
 // target is required for occupant-scoped private MUC messages.
 func BuildChatState(chat messaging.Chat, deliveryTarget identity.JID, composing bool, id string) (*Element, error) {

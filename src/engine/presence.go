@@ -36,10 +36,10 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 		return
 	}
 	switch info.Type {
-	case "", "unavailable", "error":
+	case "", "unavailable":
 	default:
-		// Subscription stanzas are handled separately. Probes must not mutate
-		// cached availability.
+		// Subscription stanzas are handled separately. Probes and error
+		// stanzas must not mutate cached availability.
 		return
 	}
 	bare := info.From.Bare()

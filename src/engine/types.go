@@ -81,6 +81,12 @@ type ContactSink interface {
 	HandleContactRemoved(ctx context.Context, jid identity.JID) error
 }
 
+// ContactRequestSink is optionally implemented by a Sink to present a new
+// inbound XMPP subscription request to the user for approval.
+type ContactRequestSink interface {
+	HandleContactSubscriptionRequest(ctx context.Context, account, jid identity.JID) error
+}
+
 // ErrRecipientBlocked is returned when a send targets a blocked direct peer.
 var ErrRecipientBlocked = errors.New("recipient is blocked")
 

@@ -66,3 +66,41 @@ func TestConfirmedSubscriptionClearsMatchingRequestOnly(t *testing.T) {
 		t.Fatalf("duplicate outgoing confirmation cleared incoming approval: %#v", rec)
 	}
 }
+
+func TestInboundSubscriptionCancellationDirections(t *testing.T) {
+	rec := Record{
+		JID:              identity.MustParseJID("alice@example.org"),
+		Accepted:         true,
+		SubscribedTo:     true,
+		SubscribedFrom:   true,
+		SubscribePending: true,
+		NeedsAccept:      true,
+		PendingIn:        true,
+	}
+	// The contact cancels its subscription to the user's presence. That
+	// removes the From direction and any pending incoming request only.
+	rec.AppliedSubscription("unsubscribe")
+	if rec.SubscribedFrom || rec.PendingIn || rec.NeedsAccept {
+		t.Fatalf("unsubscribe did not clear From/pending-in state: %#v", rec)
+	}
+	if !rec.SubscribedTo {
+		t.Fatalf("unsubscribe incorrectly cleared To state: %#v", rec)
+	}
+
+	rec = Record{
+		JID:              identity.MustParseJID("alice@example.org"),
+		Accepted:         true,
+		SubscribedTo:     true,
+		SubscribedFrom:   true,
+		SubscribePending: true,
+	}
+	// The contact denies or cancels the user's subscription to its presence.
+	// That removes the To direction and pending outbound state only.
+	rec.AppliedSubscription("unsubscribed")
+	if rec.SubscribedTo || rec.SubscribePending {
+		t.Fatalf("unsubscribed did not clear To/pending-out state: %#v", rec)
+	}
+	if !rec.SubscribedFrom {
+		t.Fatalf("unsubscribed incorrectly cleared From state: %#v", rec)
+	}
+}

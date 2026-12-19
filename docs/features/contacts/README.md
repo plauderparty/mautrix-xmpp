@@ -11,8 +11,9 @@ accept a message request on the user's behalf.
   the server reports as removed clears local consent unless an explicit removal
   is still being synchronized.
 - An incoming subscription request from an unknown or removed contact stays
-  pending. Accepting the message request, or explicitly starting a chat, records
-  consent and schedules approval plus the bridge's own subscription request.
+  pending and is announced once in the user's management room. Accepting the
+  message request, or explicitly starting a chat, records consent and schedules
+  approval plus the bridge's own subscription request.
 - Removing a direct contact withdraws consent and schedules unsubscribe,
   unsubscribed and roster-removal operations. They are retried across reconnects
   until the server confirms them; a later explicit acceptance can queue fresh

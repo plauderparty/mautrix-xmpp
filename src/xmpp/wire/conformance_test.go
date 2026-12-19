@@ -76,15 +76,37 @@ func TestStanzaIDRequiresTrustedArchive(t *testing.T) {
 }
 
 func TestMessageTypeAndGroupTypeValidation(t *testing.T) {
-	for _, typ := range []string{"error", "headline", "bogus"} {
-		el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" type="`+typ+`"><body>x</body></message>`)
-		if _, err := DecodeMessage(el, directOpts()); !errors.Is(err, ErrNotMessage) {
-			t.Fatalf("type %q error = %v, want ErrNotMessage", typ, err)
+	// RFC 6121 §5.2.2: omitted or unrecognized message types are normal, and
+	// clients SHOULD handle error and headline messages too.
+	for _, typ := range []string{"", "normal", "chat", "error", "headline", "bogus"} {
+		attr := ""
+		if typ != "" {
+			attr = ` type="` + typ + `"`
+		}
+		el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org"`+attr+`><body>x</body></message>`)
+		ev, err := DecodeMessage(el, directOpts())
+		if err != nil {
+			t.Fatalf("type %q error = %v", typ, err)
+		}
+		if ev.Kind != messaging.EventMessage || ev.Body != "x" {
+			t.Fatalf("type %q event = %#v", typ, ev)
 		}
 	}
 	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" type="groupchat"><body>x</body></message>`)
 	if _, err := DecodeMessage(el, directOpts()); !errors.Is(err, ErrNotMessage) {
 		t.Fatalf("groupchat in direct chat error = %v", err)
+	}
+	// In a group chat only groupchat messages belong to the room; an unknown
+	// type normalizes to normal and is rejected rather than misrouted.
+	opts := DecodeOptions{
+		Account: identity.MustParseJID("me@example.com"),
+		Chat:    messaging.GroupChat(identity.MustParseJID("room@conference.example.org")),
+	}
+	for _, typ := range []string{"bogus", "chat"} {
+		el := parseXML(t, `<message xmlns="jabber:client" from="room@conference.example.org/alice" type="`+typ+`"><body>x</body></message>`)
+		if _, err := DecodeMessage(el, opts); !errors.Is(err, ErrNotMessage) {
+			t.Fatalf("group type %q error = %v, want ErrNotMessage", typ, err)
+		}
 	}
 }
 

@@ -29,6 +29,7 @@ var (
 	_ bridgev2.UserBlockingNetworkAPI            = (*XMPPClient)(nil)
 	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*XMPPClient)(nil)
 	_ engine.BlocklistSink                       = (*XMPPClient)(nil)
+	_ engine.ContactRequestSink                  = (*XMPPClient)(nil)
 )
 
 // HandleMatrixBlockUser persists a per-account XMPP block immediately. The
@@ -97,6 +98,20 @@ func (c *XMPPClient) HandleBlocklistChanges(_ context.Context, changes []engine.
 	}
 	copied := append([]engine.BlockChange(nil), changes...)
 	c.enqueueBlockUpdate(func() { c.applyBlocklistChanges(copied) })
+	return nil
+}
+
+// HandleContactSubscriptionRequest notifies the user in their management room
+// that an unknown XMPP contact wants to subscribe to presence. It only queues
+// Matrix work and never blocks the engine receive loop.
+func (c *XMPPClient) HandleContactSubscriptionRequest(_ context.Context, account, jid identity.JID) error {
+	if c.Main == nil || c.Main.br == nil || c.UserLogin == nil || c.UserLogin.User == nil {
+		return nil
+	}
+	body := fmt.Sprintf(
+		"XMPP account %s received a contact request from %s. Start a chat with %s or open the message request to approve it; incoming messages from this contact remain pending until you do.",
+		account.Bare(), jid.Bare(), jid.Bare())
+	c.queueBlocklistNotice(body)
 	return nil
 }
 

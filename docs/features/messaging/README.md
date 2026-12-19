@@ -21,6 +21,8 @@ One XMPP message can arrive directly, as a carbon and from MAM. All copies carry
 | XEP-0085 chat states | typing | `composing` starts; `paused`/`active`/`inactive`/`gone` stop; accepted with or without a body; ephemeral, never durable |
 | XEP-0461 reply | Matrix reply | target resolved through the reference table |
 
+RFC 6121 message-type handling normalizes an omitted or unrecognized `type` to `normal`, and `chat`, `normal`, `headline` and `error` messages with user content are decoded instead of silently dropped. `groupchat` remains valid only for joined rooms.
+
 Incoming unencrypted content in an OMEMO-required direct chat gets an explicit warning prefix. Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
 
 ## Tests

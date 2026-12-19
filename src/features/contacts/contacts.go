@@ -105,11 +105,14 @@ func (r *Record) AppliedSubscription(kind string) {
 	case "subscribe":
 		r.IncomingSubscribe()
 	case "unsubscribe":
+		// The contact cancels its subscription to the user's presence.
+		r.SubscribedFrom = false
+		r.PendingIn = false
+		r.NeedsAccept = false
+	case "unsubscribed":
+		// The contact denies or cancels the user's subscription to its presence.
 		r.SubscribedTo = false
 		r.SubscribePending = false
-	case "unsubscribed":
-		r.SubscribedFrom = false
-		r.NeedsAccept = false
 	}
 }
 

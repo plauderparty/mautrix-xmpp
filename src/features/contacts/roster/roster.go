@@ -46,9 +46,15 @@ func BuildRosterRemove(id string, jid identity.JID) *wire.Element {
 	return iq
 }
 
-// BuildPresenceSubscription builds the four RFC 6121 subscription presences.
-func BuildPresenceSubscription(jid identity.JID, kind string) *wire.Element {
-	return wire.New(wire.NSClient, "presence").SetAttr("to", jid.Bare().String()).SetAttr("type", kind)
+// BuildPresenceSubscription builds one of the four RFC 6121 subscription
+// presences. When supplied, id is included for tracking as required for
+// approval/denial correlation.
+func BuildPresenceSubscription(jid identity.JID, kind string, id ...string) *wire.Element {
+	out := wire.New(wire.NSClient, "presence").SetAttr("to", jid.Bare().String()).SetAttr("type", kind)
+	if len(id) > 0 && id[0] != "" {
+		out.SetAttr("id", id[0])
+	}
+	return out
 }
 
 // DecodeRoster parses a roster query or push. It requires the roster namespace
@@ -85,7 +91,8 @@ func DecodeRoster(element *wire.Element) ([]RosterItem, error) {
 }
 
 // DecodeSubscriptionPresence returns the peer and subscription type for one of
-// the four presence subscription stanzas. It rejects MUC and directed presence.
+// the four presence subscription stanzas. Malformed senders and other presence
+// types are ignored; callers apply block and consent policy.
 func DecodeSubscriptionPresence(element *wire.Element) (identity.JID, string, bool) {
 	if element == nil || element.Name.Local != "presence" {
 		return identity.JID{}, "", false

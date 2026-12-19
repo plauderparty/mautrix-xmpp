@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
@@ -172,7 +171,7 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 			continue
 		}
 		if rec.NeedsAccept && rec.Accepted {
-			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribed")); err != nil {
+			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribed", randomID("subscribed-"))); err != nil {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to approve XMPP subscription; will retry")
 				continue
 			}
@@ -192,7 +191,7 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to add XMPP roster item; will retry")
 				continue
 			}
-			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribe")); err != nil {
+			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribe", randomID("subscribe-"))); err != nil {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to request XMPP subscription; will retry")
 				continue
 			}
@@ -207,10 +206,10 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 }
 
 func (e *Engine) revokeContact(ctx context.Context, conn Connection, jid identity.JID) error {
-	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribe")); err != nil {
+	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribe", randomID("unsubscribe-"))); err != nil {
 		return err
 	}
-	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribed")); err != nil {
+	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribed", randomID("unsubscribed-"))); err != nil {
 		return err
 	}
 	_, err := e.RequestIQ(ctx, roster.BuildRosterRemove(randomID("roster-remove"), jid))
@@ -238,8 +237,10 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 	}
 	if !e.validRosterSender(stanza.Attr("from")) {
 		e.log.Warn().Str("from", stanza.Attr("from")).Msg("Rejecting XMPP roster push from an unexpected sender")
-		if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "auth", "not-authorized")); err != nil {
-			e.log.Debug().Err(err).Msg("Failed to answer unauthorized roster push")
+		if stanza.Attr("id") != "" {
+			if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "cancel", "service-unavailable")); err != nil {
+				e.log.Debug().Err(err).Msg("Failed to answer unauthorized roster push")
+			}
 		}
 		return true
 	}
@@ -296,18 +297,14 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 }
 
 func (e *Engine) validRosterSender(from string) bool {
-	if strings.TrimSpace(from) == "" {
+	if from == "" {
 		return true
 	}
 	parsed, err := identity.ParseJID(from)
-	if err != nil {
+	if err != nil || !parsed.IsBare() || parsed.Local == "" {
 		return false
 	}
-	parsed = parsed.Bare()
-	if parsed.Local == "" {
-		return parsed.Domain == e.cfg.Account.Domain
-	}
-	return parsed.EqualBare(e.cfg.Account)
+	return parsed.EqualBare(e.cfg.Account.Bare())
 }
 
 func (e *Engine) handleSubscriptionPresence(ctx context.Context, stanza *xmppwire.Element) bool {
@@ -326,12 +323,23 @@ func (e *Engine) handleSubscriptionPresence(ctx context.Context, stanza *xmppwir
 	if store == nil {
 		return true
 	}
+	notifyRequest := false
 	_, err := store.MutateContact(ctx, e.cfg.Account, jid, func(rec *contacts.Record) {
+		if kind == "subscribe" && !rec.Accepted && !rec.PendingIn {
+			notifyRequest = true
+		}
 		rec.AppliedSubscription(kind)
 	})
 	if err != nil {
 		e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to persist XMPP subscription presence")
 		return true
+	}
+	if notifyRequest {
+		if sink, ok := e.sink.(ContactRequestSink); ok {
+			if err := sink.HandleContactSubscriptionRequest(ctx, e.cfg.Account, jid); err != nil {
+				e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to notify Matrix user about XMPP subscription request")
+			}
+		}
 	}
 	if kind == "subscribe" {
 		if accepted, _ := e.ContactAccepted(ctx, jid); accepted {

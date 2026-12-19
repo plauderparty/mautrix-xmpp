@@ -50,10 +50,7 @@ func InspectMessage(root *Element, opts DecodeOptions) (*MessageInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid message sender: %w", err)
 	}
-	msgType := env.inner.Attr("type")
-	if err := validateMessageType(msgType); err != nil {
-		return nil, err
-	}
+	msgType := normalizeMessageType(env.inner.Attr("type"))
 	info := &MessageInfo{
 		From: from, Type: msgType, MAM: env.mam, MAMQueryID: env.queryID,
 		ChatState: chatState(env.inner),
@@ -175,14 +172,14 @@ func unwrapMessage(root *Element, opts DecodeOptions) (unwrapped, error) {
 	return out, nil
 }
 
-func validateMessageType(msgType string) error {
+// normalizeMessageType applies RFC 6121 §5.2.2: an omitted or unrecognized
+// message type is treated as "normal".
+func normalizeMessageType(msgType string) string {
 	switch msgType {
-	case "", "normal", "chat", "groupchat":
-		return nil
-	case "error", "headline":
-		return fmt.Errorf("%w: ignored %s message", ErrNotMessage, msgType)
+	case "normal", "chat", "groupchat", "headline", "error":
+		return msgType
 	default:
-		return fmt.Errorf("%w: unknown message type %q", ErrNotMessage, msgType)
+		return "normal"
 	}
 }
 
@@ -292,10 +289,7 @@ func DecodeMessage(root *Element, opts DecodeOptions) (*messaging.Event, error) 
 // deduplication identifiers never depend on decrypted content.
 func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, error) {
 	inner := env.inner
-	msgType := inner.Attr("type")
-	if err := validateMessageType(msgType); err != nil {
-		return nil, err
-	}
+	msgType := normalizeMessageType(inner.Attr("type"))
 	if opts.Chat.Kind == messaging.ChatGroup {
 		if msgType != "groupchat" {
 			return nil, fmt.Errorf("%w: group chat message has type %q", ErrNotMessage, msgType)
@@ -303,7 +297,7 @@ func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, err
 	} else if msgType == "groupchat" {
 		return nil, fmt.Errorf("%w: groupchat message outside a room", ErrNotMessage)
 	}
-	if opts.Chat.Kind == messaging.ChatPM && msgType != "" && msgType != "chat" && msgType != "normal" {
+	if opts.Chat.Kind == messaging.ChatPM && msgType != "chat" && msgType != "normal" {
 		return nil, fmt.Errorf("%w: private MUC message has type %q", ErrNotMessage, msgType)
 	}
 	from, err := identity.ParseJID(inner.Attr("from"))

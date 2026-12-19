@@ -207,3 +207,79 @@ func TestExternalRosterRemovalResetsAcceptedContactAndNotifiesSink(t *testing.T)
 		t.Fatalf("sink removals = %v", sink.removed)
 	}
 }
+
+func TestRosterPushSenderMustBeAbsentOrExactBareAccount(t *testing.T) {
+	eng := newContactTestEngine(t, newContactMemoryStore(), newFakeConn())
+	if !eng.validRosterSender("") {
+		t.Fatal("missing roster-push sender was rejected")
+	}
+	if !eng.validRosterSender(account.String()) {
+		t.Fatal("bare account roster-push sender was rejected")
+	}
+	for _, sender := range []string{
+		account.String() + "/phone",
+		account.Domain,
+		"other@" + account.Domain,
+		account.Local + "@other.example",
+		"not a jid",
+	} {
+		if eng.validRosterSender(sender) {
+			t.Errorf("unauthorized roster-push sender %q was accepted", sender)
+		}
+	}
+}
+
+func TestUnauthorizedRosterPushIsNotAppliedAndUsesServiceUnavailable(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-bad").
+		SetAttr("from", account.String()+"/spoof")
+	query := xmppwire.New(roster.NSRoster, "query")
+	query.Add(xmppwire.New(roster.NSRoster, "item").SetAttr("jid", peer.String()).SetAttr("subscription", "both"))
+	push.Add(query)
+	if !eng.handleRosterPush(context.Background(), conn, push) {
+		t.Fatal("unauthorized roster push was not handled")
+	}
+	if rec, _ := store.GetContact(context.Background(), account, peer); rec != nil {
+		t.Fatalf("unauthorized roster push modified contact: %#v", rec)
+	}
+	got := conn.snapshot()
+	if len(got) != 1 || got[0].Attr("type") != "error" {
+		t.Fatalf("unauthorized roster push response = %#v", got)
+	}
+	errEl := got[0].Child(xmppwire.NSClient, "error")
+	if errEl == nil || errEl.Child("urn:ietf:params:xml:ns:xmpp-stanzas", "service-unavailable") == nil {
+		t.Fatalf("unauthorized roster push error = %#v", errEl)
+	}
+}
+
+type contactRequestSink struct {
+	mu       sync.Mutex
+	requests []identity.JID
+}
+
+func (s *contactRequestSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
+func (s *contactRequestSink) HandleContactSubscriptionRequest(_ context.Context, _, jid identity.JID) error {
+	s.mu.Lock()
+	s.requests = append(s.requests, jid.Bare())
+	s.mu.Unlock()
+	return nil
+}
+
+func TestIncomingSubscriptionRequestIsSurfacedOnce(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	sink := &contactRequestSink{}
+	eng.sink = sink
+	stanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()).SetAttr("type", "subscribe")
+	eng.handleSubscriptionPresence(context.Background(), stanza)
+	eng.handleSubscriptionPresence(context.Background(), stanza)
+	sink.mu.Lock()
+	count := len(sink.requests)
+	sink.mu.Unlock()
+	if count != 1 {
+		t.Fatalf("subscription request notifications = %d, want 1", count)
+	}
+}

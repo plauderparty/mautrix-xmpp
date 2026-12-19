@@ -36,6 +36,17 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 			}
 		case "iq":
+			if typ := stanza.Attr("type"); typ == "get" || typ == "set" {
+				if len(stanza.Children) != 1 {
+					if stanza.Attr("id") != "" {
+						if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "modify", "bad-request")); err != nil {
+							e.log.Debug().Err(err).Msg("Failed to reject malformed IQ without one child")
+						}
+					}
+					acknowledge(conn, stanza)
+					continue
+				}
+			}
 			if e.handleBlockingIQ(ctx, conn, stanza) {
 				acknowledge(conn, stanza)
 				continue

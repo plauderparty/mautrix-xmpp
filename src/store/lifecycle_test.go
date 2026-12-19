@@ -1,0 +1,67 @@
+package store
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+)
+
+func TestContactMutationPreservesRemovalAgainstRosterSnapshot(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	peer := identity.MustParseJID("peer@example.org")
+	if _, err := s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+		rec.SubscribedTo, rec.SubscribedFrom = true, true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+		rec.Remove()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+		rec.AppliedRosterItem("both", "", true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.GetContact(ctx, acct, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil || rec.Accepted || !rec.NeedsRevoke || !rec.SubscribedTo || !rec.SubscribedFrom {
+		t.Fatalf("contact after stale roster merge = %#v", rec)
+	}
+}
+
+func TestSpaceMutationIsAtomicAcrossOverlappingTransitions(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	if err := s.EnsureSpace(ctx, "login", "!space:test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MutateSpace(ctx, "login", "!space:test", func(st *SpaceState) {
+		st.EverJoined = true
+		st.Generation++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.MutateSpace(ctx, "login", "!space:test", func(st *SpaceState) {
+		if !st.EverJoined {
+			t.Error("space mutation lost prior join")
+		}
+		st.Rejoin = true
+		st.NextAttempt = time.Unix(123, 0)
+		st.Generation++
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.EverJoined || !st.Rejoin || st.Generation != 2 {
+		t.Fatalf("space after ordered mutations = %#v", st)
+	}
+}

@@ -37,6 +37,7 @@ type XMPPClient struct {
 	done      chan struct{}
 	loggedIn  atomic.Bool
 	connected atomic.Bool
+	purging   atomic.Bool
 
 	pendingMu sync.Mutex
 	pending   map[string]*pendingSend
@@ -52,7 +53,7 @@ var (
 	_ engine.OMEMOSink                       = (*XMPPClient)(nil)
 )
 
-func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) error {
+func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
 	account, err := parseChatJID(string(login.ID))
 	if err != nil {
 		return fmt.Errorf("invalid XMPP login ID: %w", err)
@@ -72,6 +73,12 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 	if err != nil {
 		login.Log.Warn().Msg("Stored XMPP credentials cannot be decrypted with the configured key")
 		return nil
+	}
+	if meta.LifecycleID == "" && c.Store != nil {
+		meta.LifecycleID = randomConnectorToken("login")
+		if err := login.Save(ctx); err != nil {
+			login.Log.Warn().Err(err).Msg("Failed to persist XMPP login lifecycle identifier")
+		}
 	}
 	if meta.MUCNick != "" {
 		if nick, err := normalizeMUCNick(meta.MUCNick, account); err == nil {
@@ -103,6 +110,11 @@ func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) 
 		},
 	}
 	client.Engine = engine.New(cfg, dialer, c.Store, client, login.Log)
+	if c.Store != nil && login.SpaceRoom != "" {
+		if err := c.Store.EnsureSpace(ctx, string(login.ID), string(login.SpaceRoom)); err != nil {
+			login.Log.Warn().Err(err).Msg("Failed to record existing personal space lifecycle state")
+		}
+	}
 	client.loggedIn.Store(true)
 	return nil
 }
@@ -182,6 +194,7 @@ func (c *XMPPClient) Disconnect() {
 func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
 
 func (c *XMPPClient) LogoutRemote(ctx context.Context) {
+	c.purging.Store(true)
 	if c.Engine != nil && c.loggedIn.Load() {
 		unpubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		c.Engine.UnpublishOMEMO(unpubCtx)
@@ -190,6 +203,9 @@ func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 	c.Disconnect()
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if err := c.enqueueLogoutCleanup(cleanupCtx); err != nil {
+		c.UserLogin.Log.Error().Err(err).Msg("Failed to record logout cleanup; Matrix rooms may remain")
+	}
 	if c.Engine != nil {
 		if err := c.Engine.PurgeAccount(cleanupCtx); err != nil {
 			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete XMPP account data during logout")
@@ -221,6 +237,11 @@ func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.M
 			return fmt.Errorf("leave XMPP room: %w", err)
 		}
 		return nil
+	}
+	if chat.Kind == messaging.ChatDirect {
+		if err := c.Engine.RemoveContact(ctx, chat.Peer); err != nil {
+			return fmt.Errorf("remove XMPP contact: %w", err)
+		}
 	}
 	if err := c.Engine.DeletePortalData(ctx, chat); err != nil {
 		return err
@@ -419,6 +440,9 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 			blocked, err = c.Engine.IsBlocked(ctx, peer.Bare())
 			if err != nil {
 				return nil, fmt.Errorf("load XMPP block state: %w", err)
+			}
+			if err := c.Engine.AcceptContact(ctx, peer); err != nil {
+				return nil, fmt.Errorf("accept XMPP contact: %w", err)
 			}
 		}
 		info := &bridgev2.ChatInfo{

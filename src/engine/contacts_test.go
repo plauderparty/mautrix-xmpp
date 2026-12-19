@@ -1,0 +1,192 @@
+package engine
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/rs/zerolog"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+)
+
+type contactMemoryStore struct {
+	*reliability.MemoryStore
+	mu   sync.Mutex
+	data map[string]contacts.Record
+}
+
+func newContactMemoryStore() *contactMemoryStore {
+	return &contactMemoryStore{MemoryStore: reliability.NewMemoryStore(), data: make(map[string]contacts.Record)}
+}
+
+func (s *contactMemoryStore) MutateContact(_ context.Context, _ identity.JID, jid identity.JID, mutate func(*contacts.Record)) (*contacts.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, exists := s.data[jid.String()]
+	rec.JID, rec.Exists = jid.Bare(), exists
+	mutate(&rec)
+	rec.JID = rec.JID.Bare()
+	if err := rec.Validate(); err != nil {
+		return nil, err
+	}
+	s.data[jid.String()] = rec
+	copy := rec
+	return &copy, nil
+}
+
+func (s *contactMemoryStore) GetContact(_ context.Context, _ identity.JID, jid identity.JID) (*contacts.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.data[jid.String()]
+	if !ok {
+		return nil, nil
+	}
+	rec.Exists = true
+	return &rec, nil
+}
+
+func (s *contactMemoryStore) ListContacts(context.Context, identity.JID) ([]contacts.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]contacts.Record, 0, len(s.data))
+	for _, rec := range s.data {
+		rec.Exists = true
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func newContactTestEngine(t *testing.T, store *contactMemoryStore, conn *fakeConn) *Engine {
+	t.Helper()
+	cfg := Config{Account: account}
+	eng := New(cfg, nil, store, &collectingSink{}, zerolog.Nop())
+	eng.mu.Lock()
+	eng.conn = conn
+	eng.mu.Unlock()
+	conn.onSend = func(stanza *xmppwire.Element) {
+		if stanza.Name.Local == "iq" && stanza.Attr("type") == "set" {
+			result := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", stanza.Attr("id"))
+			go eng.handleIQ(result)
+		}
+	}
+	return eng
+}
+
+func sentTypes(conn *fakeConn) []string {
+	var out []string
+	for _, stanza := range conn.snapshot() {
+		out = append(out, stanza.Name.Local+":"+stanza.Attr("type"))
+	}
+	return out
+}
+
+func TestSubscriptionFromUnknownContactIsNotAutoAccepted(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	stanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()).SetAttr("type", "subscribe")
+	if !eng.handleSubscriptionPresence(context.Background(), stanza) {
+		t.Fatal("subscription presence was not handled")
+	}
+	rec, _ := store.GetContact(context.Background(), account, peer)
+	if rec == nil || rec.Accepted || !rec.PendingIn {
+		t.Fatalf("unknown subscription = %#v, want pending", rec)
+	}
+	// An accepted message request grants consent and queues both directions.
+	if err := eng.AcceptContact(context.Background(), peer); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec == nil || !rec.Accepted || !rec.NeedsAccept || !rec.NeedsSubscribe {
+		t.Fatalf("accepted contact = %#v", rec)
+	}
+}
+
+func TestContactRemovalRevokesRosterAndRequiresFreshSubscription(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+		rec.SubscribedTo, rec.SubscribedFrom = true, true
+	})
+	if err := eng.RemoveContact(context.Background(), peer); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := store.GetContact(context.Background(), account, peer)
+	if rec.Accepted || !rec.NeedsRevoke {
+		t.Fatalf("removed contact = %#v", rec)
+	}
+	eng.applyContacts(context.Background(), conn)
+	sent := sentTypes(conn)
+	if len(sent) != 3 || sent[0] != "presence:unsubscribe" || sent[1] != "presence:unsubscribed" || sent[2] != "iq:set" {
+		t.Fatalf("revocation stanzas = %v, want unsubscribe, unsubscribed, roster remove", sent)
+	}
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.Accepted || rec.NeedsRevoke || rec.SubscribedTo || rec.SubscribedFrom {
+		t.Fatalf("contact after revocation = %#v", rec)
+	}
+	// A later contact starts with consent and a new outgoing request.
+	newStanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()).SetAttr("type", "subscribe")
+	eng.handleSubscriptionPresence(context.Background(), newStanza)
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.Accepted || !rec.PendingIn || rec.NeedsAccept {
+		t.Fatalf("subscription after removal = %#v, want a new pending request", rec)
+	}
+}
+
+func TestAcceptedContactApprovesSubscriptionWithoutRosterAdd(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+	})
+	stanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()).SetAttr("type", "subscribe")
+	eng.handleSubscriptionPresence(context.Background(), stanza)
+	eng.applyContacts(context.Background(), conn)
+	sent := sentTypes(conn)
+	if len(sent) == 0 || sent[0] != "presence:subscribed" {
+		t.Fatalf("accepted contact responses = %v, want subscribed presence", sent)
+	}
+}
+
+type contactRemovalSink struct {
+	removed []identity.JID
+}
+
+func (s *contactRemovalSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
+func (s *contactRemovalSink) HandleContactRemoved(_ context.Context, jid identity.JID) error {
+	s.removed = append(s.removed, jid)
+	return nil
+}
+
+func TestExternalRosterRemovalResetsAcceptedContactAndNotifiesSink(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	sink := &contactRemovalSink{}
+	eng.sink = sink
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+	})
+	push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-1")
+	query := xmppwire.New(xmppwire.NSRoster, "query")
+	query.Add(xmppwire.New(xmppwire.NSRoster, "item").SetAttr("jid", peer.String()).SetAttr("subscription", "remove"))
+	push.Add(query)
+	if !eng.handleRosterPush(context.Background(), conn, push) {
+		t.Fatal("roster push was not handled")
+	}
+	rec, _ := store.GetContact(context.Background(), account, peer)
+	if rec == nil || rec.Accepted || rec.NeedsRevoke {
+		t.Fatalf("contact after external removal = %#v", rec)
+	}
+	if len(sink.removed) != 1 || !sink.removed[0].EqualBare(peer) {
+		t.Fatalf("sink removals = %v", sink.removed)
+	}
+}

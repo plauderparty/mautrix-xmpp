@@ -8,6 +8,9 @@ import (
 // AES-GCM ciphertext from the security package, bound to the account JID.
 type UserLoginMetadata struct {
 	Password string `json:"password"`
+	// LifecycleID changes whenever a login is created from scratch. Durable
+	// cleanup jobs use it to avoid acting on a newer login for the same account.
+	LifecycleID string `json:"lifecycle_id,omitempty"`
 	// MUCNick is the nickname used when joining group chat rooms. It is
 	// chosen at login and defaults to the account's localpart.
 	MUCNick string `json:"muc_nick,omitempty"`

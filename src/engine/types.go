@@ -66,6 +66,12 @@ type BlocklistSink interface {
 	HandleBlocklistChange(ctx context.Context, jid identity.JID, blocked bool) error
 }
 
+// ContactSink is optionally implemented by a Sink to react when the server
+// removes a previously accepted roster contact outside the bridge.
+type ContactSink interface {
+	HandleContactRemoved(ctx context.Context, jid identity.JID) error
+}
+
 // ErrRecipientBlocked is returned when a send targets a blocked direct peer.
 var ErrRecipientBlocked = errors.New("recipient is blocked")
 

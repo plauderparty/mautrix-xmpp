@@ -23,7 +23,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
-//go:embed schema.sql schema_v3.sql schema_v4.sql
+//go:embed schema.sql schema_v3.sql schema_v4.sql schema_v5.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().
@@ -982,6 +982,9 @@ func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) 
 			`DELETE FROM mautrix_xmpp_invites WHERE login = $1`,
 			`DELETE FROM mautrix_xmpp_stream_sessions WHERE login = $1`,
 			`DELETE FROM mautrix_xmpp_blocks WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_contacts WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_spaces WHERE login_id = $1`,
+			`DELETE FROM mautrix_xmpp_channels WHERE login_id = $1`,
 		} {
 			if _, err := s.Exec(ctx, query, accountID); err != nil {
 				return err

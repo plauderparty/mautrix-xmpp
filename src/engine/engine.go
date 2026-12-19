@@ -31,7 +31,8 @@ type Engine struct {
 	sink   Sink
 	log    zerolog.Logger
 
-	wake chan struct{}
+	wake        chan struct{}
+	contactWake chan struct{}
 
 	mu       sync.Mutex
 	conn     Connection
@@ -100,14 +101,15 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	}
 	return &Engine{
 		cfg: cfg, dialer: dialer, store: store, sink: sink, log: log,
-		caps:     capabilities.NewTable(cfg.Now),
-		wake:     make(chan struct{}, 1),
-		rooms:    make(map[string]*mucRoom),
-		joins:    make(map[string]chan error),
-		queries:  make(map[string]*mamQuery),
-		requests: make(map[string]chan iqResponse),
-		syncing:  make(map[string]struct{}),
-		blocks:   make(map[string]blocking.Entry),
+		caps:        capabilities.NewTable(cfg.Now),
+		wake:        make(chan struct{}, 1),
+		contactWake: make(chan struct{}, 1),
+		rooms:       make(map[string]*mucRoom),
+		joins:       make(map[string]chan error),
+		queries:     make(map[string]*mamQuery),
+		requests:    make(map[string]chan iqResponse),
+		syncing:     make(map[string]struct{}),
+		blocks:      make(map[string]blocking.Entry),
 	}
 }
 
@@ -187,6 +189,7 @@ func (e *Engine) Run(ctx context.Context) {
 		runCtx, cancel := context.WithCancel(ctx)
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
+		go e.contactLoop(runCtx, conn)
 		// OMEMO is enabled by default for every account. Setup runs after the
 		// receive loop (IQ responses need it) and before the outbox starts so a
 		// message cannot race initial bundle publication. A terminal failure

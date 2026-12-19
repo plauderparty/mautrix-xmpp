@@ -72,9 +72,16 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			return fmt.Errorf("save XMPP portal state: %w", err)
 		}
 	}
-	if ev.Chat.Kind == messaging.ChatDirect && isOwn && existing != nil && portal.MessageRequest {
-		accepted := false
-		c.queueChatInfoChange(key, &bridgev2.ChatInfo{MessageRequest: &accepted}, "message_request_accepted")
+	if ev.Chat.Kind == messaging.ChatDirect && isOwn {
+		if c.Engine != nil {
+			if err := c.Engine.AcceptContact(ctx, ev.Chat.Peer); err != nil {
+				return fmt.Errorf("accept XMPP contact after own direct message: %w", err)
+			}
+		}
+		if existing != nil && portal.MessageRequest {
+			accepted := false
+			c.queueChatInfoChange(key, &bridgev2.ChatInfo{MessageRequest: &accepted}, "message_request_accepted")
+		}
 	}
 
 	if ev.Kind == messaging.EventMessage && ev.RawID != "" && ev.RemoteID != "" {

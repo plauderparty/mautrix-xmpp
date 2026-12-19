@@ -137,7 +137,7 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	ul, err := p.user.NewLogin(ctx, &database.UserLogin{
 		ID:         loginID,
 		RemoteName: account.Bare().String(),
-		Metadata:   &UserLoginMetadata{Password: sealed, MUCNick: mucNick},
+		Metadata:   &UserLoginMetadata{Password: sealed, MUCNick: mucNick, LifecycleID: randomConnectorToken("login")},
 	}, &bridgev2.NewLoginParams{
 		DeleteOnConflict:  false,
 		DontReuseExisting: false,

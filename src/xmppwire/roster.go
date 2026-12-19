@@ -1,0 +1,105 @@
+package xmppwire
+
+import (
+	"errors"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+)
+
+// NSRoster is the RFC 6121 roster namespace.
+const NSRoster = "jabber:iq:roster"
+
+// RosterItem is one item from a roster result or roster push.
+type RosterItem struct {
+	JID          identity.JID
+	Subscription string
+	Ask          string
+	Name         string
+}
+
+// BuildRosterGet requests the complete roster.
+func BuildRosterGet(id string) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	iq.Add(New(NSRoster, "query"))
+	return iq
+}
+
+// BuildRosterSet adds or updates a roster item. The server owns the resulting
+// subscription state, so this stanza deliberately sets no subscription attrs.
+func BuildRosterSet(id string, jid identity.JID) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	query := New(NSRoster, "query")
+	query.Add(New(NSRoster, "item").SetAttr("jid", jid.Bare().String()))
+	iq.Add(query)
+	return iq
+}
+
+// BuildRosterRemove asks the server to remove the item and its subscriptions.
+func BuildRosterRemove(id string, jid identity.JID) *Element {
+	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	query := New(NSRoster, "query")
+	query.Add(New(NSRoster, "item").SetAttr("jid", jid.Bare().String()).SetAttr("subscription", "remove"))
+	iq.Add(query)
+	return iq
+}
+
+// BuildPresenceSubscription builds the four RFC 6121 subscription presences.
+func BuildPresenceSubscription(jid identity.JID, kind string) *Element {
+	return New(NSClient, "presence").SetAttr("to", jid.Bare().String()).SetAttr("type", kind)
+}
+
+// DecodeRoster parses a roster query or push. It requires the roster namespace
+// so an extension named "query" cannot be mistaken for the contact list.
+func DecodeRoster(element *Element) ([]RosterItem, error) {
+	if element == nil {
+		return nil, errors.New("nil roster element")
+	}
+	query := element.Child(NSRoster, "query")
+	if query == nil {
+		return nil, errors.New("element has no roster query")
+	}
+	var items []RosterItem
+	for _, raw := range query.ChildrenNamed(NSRoster, "item") {
+		parsed, err := identity.ParseJID(raw.Attr("jid"))
+		if err != nil {
+			return nil, errors.New("roster item has an invalid JID")
+		}
+		sub := raw.Attr("subscription")
+		switch sub {
+		case "", "none", "to", "from", "both", "remove":
+		default:
+			return nil, errors.New("roster item has an unknown subscription state")
+		}
+		ask := raw.Attr("ask")
+		if ask != "" && ask != "subscribe" {
+			return nil, errors.New("roster item has an unknown ask state")
+		}
+		items = append(items, RosterItem{
+			JID: parsed.Bare(), Subscription: sub, Ask: ask, Name: raw.Attr("name"),
+		})
+	}
+	return items, nil
+}
+
+// DecodeSubscriptionPresence returns the peer and subscription type for one of
+// the four presence subscription stanzas. It rejects MUC and directed presence.
+func DecodeSubscriptionPresence(element *Element) (identity.JID, string, bool) {
+	if element == nil || element.Name.Local != "presence" {
+		return identity.JID{}, "", false
+	}
+	kind := element.Attr("type")
+	switch kind {
+	case "subscribe", "subscribed", "unsubscribe", "unsubscribed":
+	default:
+		return identity.JID{}, "", false
+	}
+	raw := element.Attr("from")
+	if raw == "" {
+		return identity.JID{}, "", false
+	}
+	from, err := identity.ParseJID(raw)
+	if err != nil || from.Domain == "" {
+		return identity.JID{}, "", false
+	}
+	return from.Bare(), kind, true
+}

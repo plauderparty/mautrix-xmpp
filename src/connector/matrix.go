@@ -40,10 +40,16 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	}
 	switch msg.Content.MsgType {
 	case event.MsgImage, event.MsgFile, event.MsgAudio, event.MsgVideo:
+		if err := c.acceptDirectContact(ctx, chat); err != nil {
+			return nil, err
+		}
 		return c.handleMatrixMedia(ctx, msg, chat)
 	case event.MsgText, event.MsgNotice, event.MsgEmote:
 	default:
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("This message type is not supported over XMPP"))
+	}
+	if err := c.acceptDirectContact(ctx, chat); err != nil {
+		return nil, err
 	}
 	body := msg.Content.Body
 	if body == "" {

@@ -58,13 +58,17 @@ type fakeMatrix struct {
 	mu   sync.Mutex
 	next int
 
-	events        []recordedMatrixEvent
-	statuses      []recordedMatrixStatus
-	uploads       map[string][]byte
-	downloads     map[id.ContentURIString][]byte
-	invites       []id.UserID
-	createdRooms  []mautrix.ReqCreateRoom
-	createRoomErr error
+	events         []recordedMatrixEvent
+	statuses       []recordedMatrixStatus
+	uploads        map[string][]byte
+	downloads      map[id.ContentURIString][]byte
+	invites        []id.UserID
+	deletedRooms   []id.RoomID
+	failDeletes    int
+	deleteAttempts int
+	members        map[id.RoomID]map[id.UserID]*event.MemberEventContent
+	createdRooms   []mautrix.ReqCreateRoom
+	createRoomErr  error
 }
 
 func newFakeMatrix() *fakeMatrix {
@@ -145,7 +149,15 @@ func (m *fakeMatrix) GetMembers(context.Context, id.RoomID) (map[id.UserID]*even
 	return map[id.UserID]*event.MemberEventContent{}, nil
 }
 
-func (m *fakeMatrix) GetMemberInfo(context.Context, id.RoomID, id.UserID) (*event.MemberEventContent, error) {
+func (m *fakeMatrix) GetMemberInfo(_ context.Context, roomID id.RoomID, userID id.UserID) (*event.MemberEventContent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if users := m.members[roomID]; users != nil {
+		if member := users[userID]; member != nil {
+			copy := *member
+			return &copy, nil
+		}
+	}
 	return nil, nil
 }
 
@@ -278,7 +290,17 @@ func (i *fakeIntent) SetDisplayName(context.Context, string) error            { 
 func (i *fakeIntent) SetAvatarURL(context.Context, id.ContentURIString) error { return nil }
 func (i *fakeIntent) SetExtraProfileMeta(context.Context, any) error          { return nil }
 func (i *fakeIntent) SetProfile(context.Context, any) error                   { return nil }
-func (i *fakeIntent) DeleteRoom(context.Context, id.RoomID, bool) error       { return nil }
+func (i *fakeIntent) DeleteRoom(_ context.Context, roomID id.RoomID, _ bool) error {
+	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	i.matrix.deleteAttempts++
+	if i.matrix.failDeletes > 0 {
+		i.matrix.failDeletes--
+		return errors.New("injected room deletion failure")
+	}
+	i.matrix.deletedRooms = append(i.matrix.deletedRooms, roomID)
+	return nil
+}
 func (i *fakeIntent) EnsureInvited(_ context.Context, _ id.RoomID, userID id.UserID) error {
 	i.matrix.mu.Lock()
 	i.matrix.invites = append(i.matrix.invites, userID)

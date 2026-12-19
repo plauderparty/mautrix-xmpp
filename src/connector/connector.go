@@ -27,6 +27,7 @@ type Connector struct {
 	fetcher         *media.Fetcher
 	networkIcon     networkIconCache
 	manageBotAvatar bool
+	lifecycleWake   chan struct{}
 
 	// Unused in production; tests replace these narrow seams to avoid network
 	// access while exercising login state transitions.
@@ -50,6 +51,8 @@ func (c *Connector) SetManageBotAvatar(manage bool) {
 func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
+	c.lifecycleWake = make(chan struct{}, 1)
+	c.registerMatrixLifecycleObservers()
 	if proc, ok := bridge.Commands.(*commands.Processor); ok {
 		proc.AddHandler(&commands.FullHandler{
 			Name: "omemo",
@@ -83,6 +86,7 @@ func (c *Connector) Start(ctx context.Context) error {
 		return fmt.Errorf("upgrade XMPP connector schema: %w", err)
 	}
 	c.ensureNetworkIcon(ctx)
+	go c.lifecycleLoop(ctx)
 	if cleaner, ok := any(c.Store).(reliability.ExpiredCleanup); ok {
 		go c.maintenanceLoop(ctx, cleaner)
 	}

@@ -62,7 +62,7 @@ func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Ma
 // HandleMatrixAcceptMessageRequest validates an accepted message request. XMPP
 // has no network-side request handshake, so accepting is bridge bookkeeping;
 // bridgev2 clears and persists portal.MessageRequest after this returns nil.
-func (c *XMPPClient) HandleMatrixAcceptMessageRequest(_ context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+func (c *XMPPClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
 	if msg == nil || msg.Portal == nil {
 		return nil
 	}
@@ -72,6 +72,11 @@ func (c *XMPPClient) HandleMatrixAcceptMessageRequest(_ context.Context, msg *br
 	}
 	if chat.Kind != messaging.ChatDirect {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Message requests are only supported in direct chats"))
+	}
+	if c.Engine != nil {
+		if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
+			return bridgev2.WrapErrorInStatus(err).WithMessage("Could not accept this XMPP contact")
+		}
 	}
 	return nil
 }
@@ -146,6 +151,16 @@ func (c *XMPPClient) queueChatInfoChange(key networkid.PortalKey, info *bridgev2
 		},
 		ChatInfoChange: &bridgev2.ChatInfoChange{ChatInfo: info},
 	})
+}
+
+func (c *XMPPClient) acceptDirectContact(ctx context.Context, chat messaging.Chat) error {
+	if chat.Kind != messaging.ChatDirect || c.Engine == nil {
+		return nil
+	}
+	if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
+		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not accept this XMPP contact")
+	}
+	return nil
 }
 
 func (c *XMPPClient) checkDirectNotBlocked(ctx context.Context, chat messaging.Chat) error {

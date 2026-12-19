@@ -40,9 +40,17 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 				acknowledge(conn, stanza)
 				continue
 			}
+			if e.handleRosterPush(ctx, conn, stanza) {
+				acknowledge(conn, stanza)
+				continue
+			}
 			e.handleIQ(stanza)
 			acknowledge(conn, stanza)
 		case "presence":
+			if e.handleSubscriptionPresence(ctx, stanza) {
+				acknowledge(conn, stanza)
+				continue
+			}
 			e.handleMUCPresence(ctx, stanza)
 			if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok && err == nil {
 				e.handleMUCSubject(ctx, room, subject)

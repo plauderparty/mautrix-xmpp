@@ -27,4 +27,9 @@ func (c *Connector) ensurePersonalSpace(ctx context.Context, login *bridgev2.Use
 	if err := c.applyNetworkIconToSpace(spaceCtx, roomID); err != nil {
 		login.Log.Warn().Err(err).Stringer("space_room_id", roomID).Msg("Failed to update network icon on personal space")
 	}
+	if c.Store != nil {
+		if err := c.Store.EnsureSpace(spaceCtx, string(login.ID), string(roomID)); err != nil {
+			login.Log.Warn().Err(err).Msg("Failed to record personal space lifecycle state")
+		}
+	}
 }

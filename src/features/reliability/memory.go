@@ -52,6 +52,7 @@ var (
 	_ CursorStore     = (*MemoryStore)(nil)
 	_ InboxStore      = (*MemoryStore)(nil)
 	_ UncertainOutbox = (*MemoryStore)(nil)
+	_ EchoOutbox      = (*MemoryStore)(nil)
 )
 
 func echoKey(account identity.JID, chat, originID string) string {
@@ -86,6 +87,23 @@ func (m *MemoryStore) Enqueue(_ context.Context, job Job) error {
 	}
 	job.Payload = append([]byte(nil), job.Payload...)
 	m.jobs[job.ID] = job
+	return nil
+}
+
+func (m *MemoryStore) EnqueueWithEcho(_ context.Context, job Job, account identity.JID, chat, originID string) error {
+	if err := job.Validate(); err != nil {
+		return err
+	}
+	if account.IsZero() || chat == "" || originID == "" {
+		return errors.New("outbox echo requires account, chat and origin ID")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.jobs[job.ID]; !exists {
+		job.Payload = append([]byte(nil), job.Payload...)
+		m.jobs[job.ID] = job
+	}
+	m.origins[echoKey(account, chat, originID)] = struct{}{}
 	return nil
 }
 

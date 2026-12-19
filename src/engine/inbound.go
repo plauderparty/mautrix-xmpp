@@ -162,6 +162,9 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		if occ, ok := e.occupantByID(chat.Peer, chat.OccupantID); ok {
 			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
 			if occ.RealJID != nil {
+				// Preserve the known real JID for deferred inbox delivery and
+				// blocking checks after the live roster has been discarded.
+				event.DisclosedRealJID = occ.RealJID
 				blocked, blockErr := e.IsBlocked(ctx, *occ.RealJID)
 				if blockErr != nil {
 					return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, blockErr)
@@ -340,7 +343,16 @@ func (e *Engine) inboundDirectBlocked(ctx context.Context, info *xmppwire.Messag
 }
 
 func (e *Engine) eventBlocked(ctx context.Context, event *messaging.Event) (bool, error) {
-	if event == nil || event.Chat.Kind != messaging.ChatDirect {
+	if event == nil {
+		return false, nil
+	}
+	if event.Chat.Kind == messaging.ChatPM {
+		if event.DisclosedRealJID != nil && !event.DisclosedRealJID.IsZero() {
+			return e.IsBlocked(ctx, *event.DisclosedRealJID)
+		}
+		return e.PrivateChatBlocked(ctx, event.Chat)
+	}
+	if event.Chat.Kind != messaging.ChatDirect {
 		return false, nil
 	}
 	blocked, err := e.IsBlocked(ctx, event.Chat.Peer.Bare())

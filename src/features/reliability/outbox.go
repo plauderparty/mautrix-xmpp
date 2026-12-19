@@ -85,6 +85,15 @@ type OutboxRecovery interface {
 	AbandonUnfinished(ctx context.Context, account identity.JID, cause string) ([]Job, error)
 }
 
+// EchoOutbox atomically persists a queued job and the bridge-origin marker
+// that suppresses its XMPP echo. Callers must never observe one without the
+// other: a stored job without a marker could be delivered while looking like
+// an unrelated inbound message, and a failed marker must not leave a job that
+// will still be sent after the caller reported failure.
+type EchoOutbox interface {
+	EnqueueWithEcho(ctx context.Context, job Job, account identity.JID, chat, originID string) error
+}
+
 // UncertainOutbox is implemented by stores that retain the terminal outcome of
 // a send that may have reached the server. Retrying it automatically is unsafe.
 type UncertainOutbox interface {

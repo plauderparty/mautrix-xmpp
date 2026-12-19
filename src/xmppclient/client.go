@@ -324,15 +324,18 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 		c.smWaiters[seq] = wait
 	}
 	c.smMu.Unlock()
-	err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza))
-	if err != nil {
+	// Keep the transport failure distinguishable from a pre-write error.
+	// Once a stream write is attempted, a returned error may hide a partial
+	// write that the server accepted, so the engine must not retry it as if
+	// the stanza never reached the wire.
+	if err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza)); err != nil {
 		if enabled {
 			c.smMu.Lock()
 			delete(c.smWaiters, seq)
 			c.smMu.Unlock()
 		}
 		c.writeMu.Unlock()
-		return fmt.Errorf("send XMPP stanza: %w", err)
+		return fmt.Errorf("%w: send XMPP stanza: %w", xmppconn.ErrAmbiguousSend, err)
 	}
 	if enabled {
 		// Asking for an acknowledgement avoids waiting for the server's own

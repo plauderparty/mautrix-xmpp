@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
@@ -15,9 +16,13 @@ import (
 )
 
 type blockingTestServer struct {
-	mu        sync.Mutex
-	supported bool
-	blocks    map[string]identity.JID
+	mu                sync.Mutex
+	supported         bool
+	blocks            map[string]identity.JID
+	blocklistGate     <-chan struct{}
+	blocklistStarted  chan struct{}
+	blocklistRequests int
+	startedOnce       sync.Once
 }
 
 func newBlockingTestServer(supported bool) *blockingTestServer {
@@ -35,6 +40,12 @@ func (s *blockingTestServer) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.blocks)
+}
+
+func (s *blockingTestServer) blocklistFetches() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blocklistRequests
 }
 
 func (s *blockingTestServer) apply(container *xmppwire.Element, block bool) {
@@ -81,6 +92,9 @@ func newBlockingTestConn(supported bool) (*fakeConn, *blockingTestServer) {
 			reply.Add(query)
 		case stanza.Child(xmppwire.NSBlocking, "blocklist") != nil:
 			server.mu.Lock()
+			server.blocklistRequests++
+			gate := server.blocklistGate
+			started := server.blocklistStarted
 			keys := make([]string, 0, len(server.blocks))
 			for key := range server.blocks {
 				keys = append(keys, key)
@@ -91,6 +105,12 @@ func newBlockingTestConn(supported bool) (*fakeConn, *blockingTestServer) {
 				list.Add(xmppwire.New(xmppwire.NSBlocking, "item").SetAttr("jid", server.blocks[key].String()))
 			}
 			server.mu.Unlock()
+			if started != nil {
+				server.startedOnce.Do(func() { close(started) })
+			}
+			if gate != nil {
+				<-gate
+			}
 			reply.Add(list)
 		case stanza.Child(xmppwire.NSBlocking, "block") != nil:
 			server.apply(stanza.Child(xmppwire.NSBlocking, "block"), true)
@@ -128,13 +148,15 @@ func TestSetBlockedSynchronizesWithXEP0191(t *testing.T) {
 	if err := e.SetBlocked(ctx, peer, true); err != nil {
 		t.Fatalf("block peer: %v", err)
 	}
-	if !server.has(peer) {
-		t.Fatal("block was not sent to the XEP-0191 server")
-	}
 	blocked, err := e.IsBlocked(ctx, peer)
 	if err != nil || !blocked {
 		t.Fatalf("IsBlocked(block) = %v, %v", blocked, err)
 	}
+	eventually(t, "block synchronized to server", func() bool { return server.has(peer) })
+	eventually(t, "block marked clean", func() bool {
+		entries, err := store.ListBlockStates(ctx, account)
+		return err == nil && len(entries) == 1 && entries[0].Blocked && !entries[0].Dirty
+	})
 	entries, err := store.ListBlockStates(ctx, account)
 	if err != nil || len(entries) != 1 || !entries[0].Blocked || entries[0].Dirty {
 		t.Fatalf("block store after block = %#v, %v", entries, err)
@@ -143,12 +165,39 @@ func TestSetBlockedSynchronizesWithXEP0191(t *testing.T) {
 	if err := e.SetBlocked(ctx, peer, false); err != nil {
 		t.Fatalf("unblock peer: %v", err)
 	}
-	if server.has(peer) {
-		t.Fatal("unblock was not sent to the XEP-0191 server")
+	if blocked, err := e.IsBlocked(ctx, peer); err != nil || blocked {
+		t.Fatalf("IsBlocked(unblock) = %v, %v", blocked, err)
 	}
-	if entries, err := store.ListBlockStates(ctx, account); err != nil || len(entries) != 0 {
-		t.Fatalf("block store after unblock = %#v, %v", entries, err)
+	eventually(t, "unblock synchronized to server", func() bool { return !server.has(peer) })
+	eventually(t, "unblock state cleared", func() bool {
+		entries, err := store.ListBlockStates(ctx, account)
+		return err == nil && len(entries) == 0
+	})
+}
+
+func TestBlockMatchingIncludesDomainAndFullJID(t *testing.T) {
+	ctx := context.Background()
+	e, _, _, store := newTestEngine()
+	domain := identity.MustParseJID("blocked.example")
+	full := identity.MustParseJID("peer@example.org/phone")
+	if err := store.PutBlockState(ctx, account, blocking.Entry{JID: domain, Blocked: true}); err != nil {
+		t.Fatal(err)
 	}
+	if err := store.PutBlockState(ctx, account, blocking.Entry{JID: full, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(raw string, want bool) {
+		t.Helper()
+		got, err := e.IsBlocked(ctx, identity.MustParseJID(raw))
+		if err != nil || got != want {
+			t.Fatalf("IsBlocked(%s) = %v, %v; want %v", raw, got, err, want)
+		}
+	}
+	check("blocked.example", true)
+	check("anyone@blocked.example", true)
+	check("peer@example.org/phone", true)
+	check("peer@example.org", false)
+	check("peer@example.org/tablet", false)
 }
 
 func TestBlockedInboundDroppedAndOutboundDeadLettered(t *testing.T) {
@@ -200,6 +249,7 @@ func TestBlockedInboundDroppedAndOutboundDeadLettered(t *testing.T) {
 	if err := e.SetBlocked(ctx2, peer, false); err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "unblock synced to server", func() bool { return !server.has(peer) })
 	eventually(t, "unblocked inbound", func() bool {
 		conn.in <- directMessage("allowed-1")
 		return true
@@ -237,24 +287,163 @@ func TestSyncBlocksReplaysDirtyStateAndExternalChanges(t *testing.T) {
 	}
 }
 
-func TestSyncBlocksImportsServerBlockAndNotifiesSink(t *testing.T) {
+func TestSyncBlocksImportsServerBlockWithoutLocalState(t *testing.T) {
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
-	e, _, sink, store := newTestEngine(conn)
-	// A local entry is required to opt into background block-list sync.
-	local := identity.MustParseJID("local@example.org")
+	e, _, sink, _ := newTestEngine(conn)
+	// No local rows exist yet: a block created by another XMPP client must
+	// still be imported on the first connection.
 	imported := identity.MustParseJID("imported@example.org")
-	if err := store.PutBlockState(ctx, account, blocking.Entry{JID: local, Blocked: true, Dirty: false}); err != nil {
-		t.Fatal(err)
-	}
 	server.mu.Lock()
-	server.blocks[local.String()] = local
 	server.blocks[imported.String()] = imported
 	server.mu.Unlock()
 	startEngine(t, e)
 	eventually(t, "server block imported", func() bool {
 		blocked, err := e.IsBlocked(ctx, imported)
 		return err == nil && blocked && sink.blockCount() == 1 && sink.blockChanges[0].Blocked
+	})
+}
+
+func TestSetBlockedIsLocalFirstWhileSyncUsesNetwork(t *testing.T) {
+	ctx := context.Background()
+	conn, server := newBlockingTestConn(true)
+	gate := make(chan struct{})
+	started := make(chan struct{})
+	server.mu.Lock()
+	server.blocklistGate = gate
+	server.blocklistStarted = started
+	server.mu.Unlock()
+	e, _, sink, _ := newTestEngine(conn)
+	startEngine(t, e)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("initial block-list sync did not start")
+	}
+	// The initial fetch is deliberately blocked in the transport. A Matrix
+	// block must still persist and return promptly.
+	callCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := e.SetBlocked(callCtx, peer, true); err != nil {
+		t.Fatalf("SetBlocked while sync is active: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("SetBlocked waited %s for background network I/O", elapsed)
+	}
+	if blocked, err := e.IsBlocked(ctx, peer); err != nil || !blocked {
+		t.Fatalf("local block not active immediately: %v, %v", blocked, err)
+	}
+	if sink.blockCount() != 1 || !sink.blockChanges[0].Blocked || sink.blockChanges[0].Source != BlockSourceMatrix {
+		t.Fatalf("local block notification = %#v", sink.blockChanges)
+	}
+	close(gate)
+	eventually(t, "pending block synchronized after initial fetch", func() bool {
+		return server.has(peer)
+	})
+}
+
+func TestDeferredMUCPrivateMessageUsesRecordedRealJID(t *testing.T) {
+	ctx := context.Background()
+	e, _, _, _ := newTestEngine()
+	if err := e.SetBlocked(ctx, peer, true); err != nil {
+		t.Fatal(err)
+	}
+	room := identity.MustParseJID("room@conference.example.org")
+	event := &messaging.Event{
+		Kind: messaging.EventMessage, Account: account,
+		Chat: messaging.PrivateChat(room, "occ-1"), DisclosedRealJID: &peer,
+	}
+	blocked, err := e.eventBlocked(ctx, event)
+	if err != nil || !blocked {
+		t.Fatalf("deferred PM blocked = %v, %v", blocked, err)
+	}
+}
+
+func TestMUCPrivateMessageToBlockedOccupantIsDeadLettered(t *testing.T) {
+	ctx := context.Background()
+	conn, server := newBlockingTestConn(true)
+	e, _, _, store := newTestEngine(conn)
+	room := identity.MustParseJID("room@conference.example.org")
+	real := peer
+	server.mu.Lock()
+	server.blocks[peer.String()] = peer
+	server.mu.Unlock()
+	if err := store.PutBlockState(ctx, account, blocking.Entry{JID: peer, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	startEngine(t, e)
+	eventually(t, "connection", func() bool { return e.connection() != nil })
+	eventually(t, "block reconciled", func() bool {
+		entries, err := store.ListBlockStates(ctx, account)
+		return err == nil && len(entries) == 1 && !entries[0].Dirty
+	})
+	// Install the joined room after reconnect handling has run its initial
+	// join/presence reset.
+	e.mu.Lock()
+	e.rooms[room.String()] = &mucRoom{
+		room: room, nick: "me", selfID: "me", joined: true,
+		occupants: map[string]groups.Occupant{
+			"me":    {ID: "me", Nick: "me"},
+			"occ-1": {ID: "occ-1", Nick: "Alice", RealJID: &real},
+		},
+	}
+	e.mu.Unlock()
+	event := &messaging.Event{
+		Kind: messaging.EventMessage, Account: account,
+		Chat: messaging.PrivateChat(room, "occ-1"), Sender: account,
+		OriginID: "blocked-pm", Body: "should not send",
+	}
+	jobID, err := e.Enqueue(ctx, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "blocked PM dead-lettered", func() bool {
+		job, err := store.Get(ctx, jobID)
+		return err == nil && job.State == reliability.JobDead
+	})
+	job, _ := store.Get(ctx, jobID)
+	if job.LastError != ErrRecipientBlocked.Error() {
+		t.Fatalf("dead PM cause = %q", job.LastError)
+	}
+	for _, stanza := range conn.snapshot() {
+		if stanza.Name.Local == "message" {
+			t.Fatalf("private message to blocked occupant was sent: %#v", stanza)
+		}
+	}
+}
+
+func TestPushConflictWithPendingUnblockReconcilesAgain(t *testing.T) {
+	ctx := context.Background()
+	conn, server := newBlockingTestConn(true)
+	e, _, _, store := newTestEngine(conn)
+	startEngine(t, e)
+	eventually(t, "initial block-list sync", func() bool { return server.blocklistFetches() >= 1 })
+	// Establish a pending local unblock while the server still reports a
+	// block, then deliver a block push that conflicts with that pending state.
+	server.mu.Lock()
+	server.blocks[peer.String()] = peer
+	server.mu.Unlock()
+	e.blockNotifyMu.Lock()
+	e.blockMu.Lock()
+	e.blocks[peer.String()] = blocking.Entry{JID: peer, Blocked: false, Dirty: true}
+	e.blockVersion++
+	e.blockMu.Unlock()
+	e.blockNotifyMu.Unlock()
+	push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-conflict").
+		SetAttr("from", account.Bare().String())
+	blockEl := xmppwire.New(xmppwire.NSBlocking, "block")
+	blockEl.Add(xmppwire.New(xmppwire.NSBlocking, "item").SetAttr("jid", peer.String()))
+	push.Add(blockEl)
+	conn.in <- push
+	eventually(t, "conflicting push acknowledged", func() bool {
+		return hasSent(conn.snapshot(), "push-conflict", "result")
+	})
+	// Reconciliation wakes from the conflict, applies the pending unblock to
+	// the server and clears the tombstone, converging on unblocked state.
+	eventually(t, "pending unblock resolved", func() bool {
+		entries, err := store.ListBlockStates(ctx, account)
+		return err == nil && len(entries) == 0 && !server.has(peer)
 	})
 }
 

@@ -98,6 +98,16 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 			e.finishJob(job, &event, reliability.JobDead, errors.New("the room containing this conversation is no longer joined"))
 			return
 		}
+		blocked, err := e.PrivateChatBlocked(ctx, event.Chat)
+		if err != nil {
+			delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
+			e.retryJob(job, delay, fmt.Sprintf("check XMPP block list: %v", err))
+			return
+		}
+		if blocked {
+			e.finishJob(job, &event, reliability.JobDead, ErrRecipientBlocked)
+			return
+		}
 		target, ok := e.privateTarget(event.Chat.Peer, event.Chat.OccupantID)
 		if !ok {
 			e.finishJob(job, &event, reliability.JobDead, errors.New("the room occupant is no longer present"))

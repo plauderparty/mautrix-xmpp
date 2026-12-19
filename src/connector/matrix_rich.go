@@ -34,7 +34,7 @@ func (c *XMPPClient) readyForSend(ctx context.Context, portal *bridgev2.Portal) 
 	if err != nil {
 		return messaging.Chat{}, err
 	}
-	if err := c.checkDirectNotBlocked(ctx, chat); err != nil {
+	if err := c.checkChatNotBlocked(ctx, chat); err != nil {
 		return messaging.Chat{}, err
 	}
 	return chat, nil

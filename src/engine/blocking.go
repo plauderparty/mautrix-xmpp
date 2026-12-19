@@ -10,6 +10,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
 )
 
@@ -19,14 +20,8 @@ const (
 	maxBlockSyncRetries = 2
 )
 
-type blockChange struct {
-	jid     identity.JID
-	blocked bool
-}
+type blockChange = BlockChange
 
-// ensureBlocksLoaded fills the in-memory block cache once. The cache is
-// protected by blockMu and is never loaded while a network operation is in
-// progress under that lock.
 func (e *Engine) ensureBlocksLoaded(ctx context.Context) error {
 	e.blockMu.Lock()
 	defer e.blockMu.Unlock()
@@ -63,10 +58,16 @@ func (e *Engine) deleteBlockCacheLocked(jid identity.JID) {
 	e.blockVersion++
 }
 
-func (e *Engine) hasBlockStates() bool {
+func (e *Engine) dirtyBlockCount() int {
 	e.blockMu.Lock()
 	defer e.blockMu.Unlock()
-	return len(e.blocks) > 0
+	count := 0
+	for _, entry := range e.blocks {
+		if entry.Dirty {
+			count++
+		}
+	}
+	return count
 }
 
 func (e *Engine) blockVersionSnapshot() uint64 {
@@ -139,11 +140,25 @@ func (e *Engine) IsBlocked(ctx context.Context, jid identity.JID) (bool, error) 
 	return e.isBlockedLocked(jid), nil
 }
 
-// SetBlocked persists a block or unblock for a bare XMPP user JID and
-// best-effort synchronizes it with XEP-0191 when the connected server
-// advertises blocking. Local enforcement is applied even when the account is
-// offline or the server does not support XEP-0191; dirty state is retried on
-// the next reconnect.
+// PrivateChatBlocked reports whether the real JID of a MUC private-chat
+// occupant is blocked. If the room does not disclose the real JID, local
+// blocking cannot safely identify the participant.
+func (e *Engine) PrivateChatBlocked(ctx context.Context, chat messaging.Chat) (bool, error) {
+	if chat.Kind != messaging.ChatPM {
+		return false, nil
+	}
+	occ, ok := e.occupantByID(chat.Peer, chat.OccupantID)
+	if !ok || occ.RealJID == nil {
+		return false, nil
+	}
+	return e.IsBlocked(ctx, *occ.RealJID)
+}
+
+// SetBlocked persists a block or unblock for a bare XMPP user JID. It applies
+// the local policy before returning and wakes the account's background
+// XEP-0191 worker to synchronize the durable state. A server that lacks
+// XEP-0191, or that is currently offline, never delays or prevents the local
+// block.
 func (e *Engine) SetBlocked(ctx context.Context, jid identity.JID, block bool) error {
 	if jid.IsZero() || jid.Local == "" || !jid.IsBare() {
 		return errors.New("blocking requires a bare XMPP user JID")
@@ -156,52 +171,59 @@ func (e *Engine) SetBlocked(ctx context.Context, jid identity.JID, block bool) e
 		return err
 	}
 
-	e.blockNetMu.Lock()
-	defer e.blockNetMu.Unlock()
-
-	desired := blocking.Entry{JID: jid, Blocked: block, Dirty: true}
+	e.blockNotifyMu.Lock()
 	e.blockMu.Lock()
-	err := e.setBlockStateLocked(ctx, desired)
+	cached, exists := e.blocks[jid.String()]
+	var err error
+	changed := false
+	switch {
+	case block:
+		if !exists || !cached.Blocked {
+			err = e.setBlockStateLocked(ctx, blocking.Entry{JID: jid, Blocked: true, Dirty: true})
+			changed = err == nil
+		}
+	default:
+		if exists && cached.Blocked {
+			// A pending unblock tombstone keeps the desired state durable until
+			// the server accepts the unblock or reconnect reconciliation proves
+			// the entry no longer exists server-side.
+			err = e.setBlockStateLocked(ctx, blocking.Entry{JID: jid, Blocked: false, Dirty: true})
+			changed = err == nil
+		}
+	}
+	needsSync := changed || (exists && (cached.Dirty || (block && cached.Blocked)))
+	if err == nil && !changed {
+		e.log.Debug().Str("jid", jid.String()).Bool("blocked", block).Msg("XMPP block entry already has the requested state")
+	}
 	e.blockMu.Unlock()
+	if err == nil && changed {
+		change := BlockChange{JID: jid, Blocked: block, Source: BlockSourceMatrix}
+		e.notifyBlockChanges(ctx, []BlockChange{change})
+	}
+	e.blockNotifyMu.Unlock()
 	if err != nil {
 		return err
 	}
-	if e.connection() == nil {
-		return nil
-	}
-	supported, err := e.blockingSupported(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Could not determine XEP-0191 blocking support; keeping local block state for retry")
-		}
-		return nil
-	}
-	if !supported {
-		e.log.Debug().Bool("block", block).Str("jid", jid.String()).Msg("XMPP server does not advertise XEP-0191 blocking; enforcing block locally")
-		return nil
-	}
-	if err := e.sendBlockChanges(ctx, block, []identity.JID{jid}); err != nil {
-		if ctx.Err() == nil {
-			e.log.Warn().Err(err).Bool("block", block).Str("jid", jid.String()).Msg("Failed to synchronize XMPP block state; keeping local state for retry")
-		}
-		return nil
-	}
-
-	e.blockMu.Lock()
-	defer e.blockMu.Unlock()
-	if block {
-		if err := e.setBlockStateLocked(ctx, blocking.Entry{JID: jid, Blocked: true, Dirty: false}); err != nil {
-			e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to mark synchronized XMPP block clean; it will be retried")
-		}
-	} else if err := e.deleteBlockStateLocked(ctx, jid); err != nil {
-		e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to clear synchronized XMPP unblock; it will be retried")
+	if needsSync {
+		e.signalBlockSync()
 	}
 	return nil
 }
 
+func (e *Engine) signalBlockSync() {
+	select {
+	case e.blockWake <- struct{}{}:
+	default:
+	}
+}
+
 func (e *Engine) blockingSupported(ctx context.Context) (bool, error) {
+	if e.blockSupportKnown {
+		return e.blockSupport, nil
+	}
 	var lastErr error
 	anySuccess := false
+	anyError := false
 	for _, target := range []string{e.cfg.Account.Domain, e.cfg.Account.Bare().String()} {
 		reqCtx, cancel := context.WithTimeout(ctx, blockRequestTimeout)
 		resp, err := e.RequestIQ(reqCtx, xmppwire.BuildDiscoInfo(target, randomID("disco-block-")))
@@ -210,6 +232,7 @@ func (e *Engine) blockingSupported(ctx context.Context) (bool, error) {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
+			anyError = true
 			if lastErr == nil {
 				lastErr = err
 			}
@@ -218,11 +241,13 @@ func (e *Engine) blockingSupported(ctx context.Context) (bool, error) {
 		anySuccess = true
 		for _, feature := range xmppwire.DecodeDiscoFeatures(resp) {
 			if feature == capabilities.Blocking {
+				e.blockSupportKnown, e.blockSupport = true, true
 				return true, nil
 			}
 		}
 	}
-	if anySuccess {
+	if anySuccess && !anyError {
+		e.blockSupportKnown, e.blockSupport = true, false
 		return false, nil
 	}
 	if lastErr == nil {
@@ -272,9 +297,33 @@ func (e *Engine) sendBlockChanges(ctx context.Context, block bool, jids []identi
 	return nil
 }
 
-// syncBlocks reconciles the durable local block list with the server after a
-// connection is established. It is only invoked when local state exists, so
-// accounts that never blocked anyone do not generate background traffic.
+// blockSyncLoop runs for one connection. It reconciles once on connect, even
+// when no local rows exist, so blocks created by other XMPP clients while the
+// bridge was offline are imported. Local changes wake the same serialized
+// worker instead of performing network I/O in the Matrix request.
+func (e *Engine) blockSyncLoop(ctx context.Context) {
+	e.blockSupportKnown = false
+	e.blockSupport = false
+	// The initial sync reads current state, so coalesce an already-pending
+	// wake from an offline Matrix action into it.
+	select {
+	case <-e.blockWake:
+	default:
+	}
+	e.syncBlocks(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.blockWake:
+			e.syncBlocks(ctx)
+		}
+	}
+}
+
+// syncBlocks reconciles local durable block state with XEP-0191 best effort.
+// It runs off the receive loop and is the only place that performs block-list
+// network I/O for the account.
 func (e *Engine) syncBlocks(ctx context.Context) {
 	if err := e.ensureBlocksLoaded(ctx); err != nil {
 		if ctx.Err() == nil {
@@ -282,43 +331,62 @@ func (e *Engine) syncBlocks(ctx context.Context) {
 		}
 		return
 	}
-	if !e.hasBlockStates() {
-		return
-	}
-	e.blockNetMu.Lock()
-	defer e.blockNetMu.Unlock()
-	if !e.hasBlockStates() || e.connection() == nil {
+	if e.connection() == nil {
 		return
 	}
 	supported, err := e.blockingSupported(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			e.log.Debug().Err(err).Msg("Could not discover XEP-0191 blocking support during connect")
+			dirty := e.dirtyBlockCount()
+			logEvent := e.log.Debug()
+			if dirty > 0 {
+				logEvent = e.log.Warn()
+			}
+			logEvent.Err(err).Int("pending_changes", dirty).Msg("Could not discover XEP-0191 blocking support")
 		}
 		return
 	}
 	if !supported {
-		e.log.Debug().Msg("XMPP server does not advertise XEP-0191 blocking; block list remains local")
+		e.log.Debug().Int("pending_changes", e.dirtyBlockCount()).Msg("XMPP server does not advertise XEP-0191 blocking; block list remains local")
 		return
 	}
 
 	for attempt := 0; attempt < maxBlockSyncRetries; attempt++ {
+		if ctx.Err() != nil {
+			return
+		}
 		startVersion := e.blockVersionSnapshot()
 		serverJIDs, err := e.fetchServerBlocklist(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
-				e.log.Debug().Err(err).Msg("Failed to fetch XEP-0191 block list")
+				dirty := e.dirtyBlockCount()
+				logEvent := e.log.Debug()
+				if dirty > 0 {
+					logEvent = e.log.Warn()
+				}
+				logEvent.Err(err).Int("pending_changes", dirty).Msg("Failed to fetch XEP-0191 block list; will retry on next block change or reconnect")
 			}
 			return
 		}
+		e.blockNotifyMu.Lock()
 		e.blockMu.Lock()
 		if e.blockVersion != startVersion {
 			e.blockMu.Unlock()
+			e.blockNotifyMu.Unlock()
 			continue
 		}
 		toBlock, toUnblock, changes, reconcileErr := e.reconcileServerBlocksLocked(ctx, serverJIDs)
 		e.blockMu.Unlock()
-		e.notifyBlockChanges(ctx, changes)
+		if len(changes) > 0 {
+			// Source is assigned here so every reconciliation record carries
+			// the same provenance as pushes and Matrix actions.
+			for i := range changes {
+				changes[i].Source = BlockSourceReconcile
+			}
+			e.notifyBlockChanges(ctx, changes)
+		}
+		e.blockNotifyMu.Unlock()
+		e.log.Debug().Int("server_entries", len(serverJIDs)).Int("local_changes", len(changes)).Bool("to_block", len(toBlock) > 0).Bool("to_unblock", len(toUnblock) > 0).Msg("Reconciled XMPP block list with server")
 		if reconcileErr != nil {
 			e.log.Warn().Err(reconcileErr).Msg("Failed to reconcile XMPP block list")
 			return
@@ -326,27 +394,29 @@ func (e *Engine) syncBlocks(ctx context.Context) {
 		if len(toBlock) > 0 {
 			if err := e.sendBlockChanges(ctx, true, toBlock); err != nil {
 				if ctx.Err() == nil {
-					e.log.Debug().Err(err).Int("count", len(toBlock)).Msg("Failed to synchronize pending XMPP blocks")
+					e.log.Warn().Err(err).Int("count", len(toBlock)).Msg("Failed to synchronize pending XMPP blocks; will retry")
 				}
-			} else {
-				e.confirmBlockChanges(ctx, true, toBlock)
+				return
 			}
+			e.confirmBlockChanges(ctx, true, toBlock)
+			e.log.Info().Int("count", len(toBlock)).Msg("Synchronized pending XMPP blocks with the server")
 		}
 		if len(toUnblock) > 0 {
 			if err := e.sendBlockChanges(ctx, false, toUnblock); err != nil {
 				if ctx.Err() == nil {
-					e.log.Debug().Err(err).Int("count", len(toUnblock)).Msg("Failed to synchronize pending XMPP unblocks")
+					e.log.Warn().Err(err).Int("count", len(toUnblock)).Msg("Failed to synchronize pending XMPP unblocks; will retry")
 				}
-			} else {
-				e.confirmBlockChanges(ctx, false, toUnblock)
+				return
 			}
+			e.confirmBlockChanges(ctx, false, toUnblock)
+			e.log.Info().Int("count", len(toUnblock)).Msg("Synchronized pending XMPP unblocks with the server")
 		}
 		return
 	}
-	e.log.Debug().Msg("XMPP block list changed repeatedly during sync; will retry on reconnect")
+	e.log.Debug().Msg("XMPP block list changed repeatedly during sync; will retry")
 }
 
-func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []identity.JID) (toBlock, toUnblock []identity.JID, changes []blockChange, err error) {
+func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []identity.JID) (toBlock, toUnblock []identity.JID, changes []BlockChange, err error) {
 	server := make(map[string]identity.JID, len(serverJIDs))
 	for _, jid := range serverJIDs {
 		server[jid.String()] = jid
@@ -361,7 +431,7 @@ func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []i
 			if putErr := e.setBlockStateLocked(ctx, entry); putErr != nil {
 				return nil, nil, changes, putErr
 			}
-			changes = append(changes, blockChange{jid: jid, blocked: true})
+			changes = append(changes, blockChange{JID: jid, Blocked: true})
 			continue
 		}
 		if cached.Blocked && cached.Dirty {
@@ -384,7 +454,7 @@ func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []i
 			if delErr := e.deleteBlockStateLocked(ctx, cached.JID); delErr != nil {
 				return toBlock, toUnblock, changes, delErr
 			}
-			changes = append(changes, blockChange{jid: cached.JID, blocked: false})
+			changes = append(changes, blockChange{JID: cached.JID, Blocked: false})
 		}
 	}
 
@@ -422,6 +492,8 @@ func (e *Engine) reconcileServerBlocksLocked(ctx context.Context, serverJIDs []i
 }
 
 func (e *Engine) confirmBlockChanges(ctx context.Context, block bool, jids []identity.JID) {
+	e.blockNotifyMu.Lock()
+	defer e.blockNotifyMu.Unlock()
 	e.blockMu.Lock()
 	defer e.blockMu.Unlock()
 	for _, jid := range jids {
@@ -450,18 +522,53 @@ func (e *Engine) confirmBlockChanges(ctx context.Context, block bool, jids []ide
 	}
 }
 
-func (e *Engine) notifyBlockChanges(ctx context.Context, changes []blockChange) {
+// notifyBlockChanges delivers state changes in mutation order. The caller
+// holds blockNotifyMu; callbacks are expected to enqueue their work rather
+// than perform network I/O, so the receive loop never waits on Matrix.
+func (e *Engine) notifyBlockChanges(ctx context.Context, changes []BlockChange) {
 	if len(changes) == 0 {
 		return
 	}
-	sink, ok := e.sink.(BlocklistSink)
-	if !ok {
-		return
-	}
-	for _, change := range changes {
-		if err := sink.HandleBlocklistChange(ctx, change.jid, change.blocked); err != nil && ctx.Err() == nil {
-			e.log.Warn().Err(err).Str("jid", change.jid.String()).Bool("blocked", change.blocked).Msg("Failed to update Matrix portal block state")
+	if len(changes) == 1 {
+		change := changes[0]
+		e.log.Info().Str("jid", change.JID.String()).Bool("blocked", change.Blocked).Str("source", change.Source).Msg("XMPP block entry changed")
+	} else {
+		added, removed := 0, 0
+		for _, change := range changes {
+			if change.Blocked {
+				added++
+			} else {
+				removed++
+			}
 		}
+		e.log.Info().Int("added", added).Int("removed", removed).Str("source", changes[0].Source).Msg("XMPP block entries changed")
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var err error
+	if rich, ok := e.sink.(BlocklistEventSink); ok {
+		if len(changes) > 1 {
+			if batch, ok := e.sink.(BlocklistBatchSink); ok {
+				err = batch.HandleBlocklistEvents(notifyCtx, changes)
+			} else {
+				for _, change := range changes {
+					if err = rich.HandleBlocklistEvent(notifyCtx, change); err != nil {
+						break
+					}
+				}
+			}
+		} else {
+			err = rich.HandleBlocklistEvent(notifyCtx, changes[0])
+		}
+	} else if legacy, ok := e.sink.(BlocklistSink); ok {
+		for _, change := range changes {
+			if err = legacy.HandleBlocklistChange(notifyCtx, change.JID, change.Blocked); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		e.log.Warn().Err(err).Int("count", len(changes)).Msg("Failed to update Matrix block state and notify user")
 	}
 }
 
@@ -479,8 +586,9 @@ func (e *Engine) validBlockingPushSender(raw string) bool {
 
 // handleBlockingIQ processes server-originated XEP-0191 block/unblock pushes.
 // It returns true when the IQ was a blocking push (valid or malformed) so the
-// caller does not route it through the generic IQ request table. All replies
-// bypass the generic IQ request table and are sent only after the state update.
+// caller does not route it through the generic IQ request table. State changes
+// and their notifications are serialized with reconciliation and Matrix
+// actions; the callback only queues Matrix work.
 func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *xmppwire.Element) bool {
 	if stanza == nil || stanza.Name.Local != "iq" || stanza.Attr("type") != "set" {
 		return false
@@ -509,9 +617,24 @@ func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *
 		sendError("auth", "not-authorized")
 		return true
 	}
-	changes, applyErr := e.applyBlockingPush(ctx, push)
-	if applyErr != nil {
+	if loadErr := e.ensureBlocksLoaded(ctx); loadErr != nil {
+		e.log.Warn().Err(loadErr).Msg("Failed to load XMPP block list for server push")
+		sendError("cancel", "internal-server-error")
+		return true
+	}
+
+	e.blockNotifyMu.Lock()
+	changes, conflict, applyErr := e.applyBlockingPushLocked(ctx, push)
+	if len(changes) > 0 {
 		e.notifyBlockChanges(ctx, changes)
+	}
+	e.blockNotifyMu.Unlock()
+	if conflict {
+		// A push raced a still-pending local operation. Wake reconciliation so
+		// the final server state is applied after the pending operation settles.
+		e.signalBlockSync()
+	}
+	if applyErr != nil {
 		e.log.Warn().Err(applyErr).Msg("Failed to persist XEP-0191 block change")
 		sendError("cancel", "internal-server-error")
 		return true
@@ -519,20 +642,19 @@ func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *
 	if sendErr := conn.Send(ctx, xmppwire.BuildIQResult(stanza)); sendErr != nil {
 		e.log.Debug().Err(sendErr).Msg("Failed to acknowledge XEP-0191 blocking push")
 	}
-	e.notifyBlockChanges(ctx, changes)
 	return true
 }
 
-func (e *Engine) applyBlockingPush(ctx context.Context, push *xmppwire.BlockingPush) ([]blockChange, error) {
+// applyBlockingPushLocked applies one validated push. The caller holds
+// blockNotifyMu; blockMu protects the cache during the mutation.
+func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xmppwire.BlockingPush) ([]BlockChange, bool, error) {
 	if push == nil {
-		return nil, errors.New("nil blocking push")
-	}
-	if err := e.ensureBlocksLoaded(ctx); err != nil {
-		return nil, err
+		return nil, false, errors.New("nil blocking push")
 	}
 	e.blockMu.Lock()
 	defer e.blockMu.Unlock()
-	var changes []blockChange
+	var changes []BlockChange
+	conflict := false
 	for _, jid := range push.JIDs {
 		key := jid.String()
 		cached, exists := e.blocks[key]
@@ -540,30 +662,36 @@ func (e *Engine) applyBlockingPush(ctx context.Context, push *xmppwire.BlockingP
 			if !exists {
 				entry := blocking.Entry{JID: jid, Blocked: true}
 				if err := e.setBlockStateLocked(ctx, entry); err != nil {
-					return changes, err
+					return changes, conflict, err
 				}
-				changes = append(changes, blockChange{jid: jid, blocked: true})
+				changes = append(changes, BlockChange{JID: jid, Blocked: true, Source: BlockSourcePush})
 			} else if cached.Blocked && cached.Dirty {
 				entry := cached
 				entry.Dirty = false
 				if err := e.setBlockStateLocked(ctx, entry); err != nil {
-					return changes, err
+					return changes, conflict, err
 				}
+			} else if !cached.Blocked {
+				// A pending unblock tombstone records the local user's newer
+				// desired state. Keep it until the sync worker confirms which
+				// side wins, then reconcile against the server.
+				conflict = true
 			}
-			// A pending unblock tombstone records the local user's newer
-			// desired state; keep it dirty so reconnect synchronization applies it.
 			continue
 		}
-		if !exists || (cached.Blocked && cached.Dirty) {
-			// A pending local block has not been confirmed yet; keep it dirty.
+		if !exists {
+			continue
+		}
+		if cached.Blocked && cached.Dirty {
+			conflict = true
 			continue
 		}
 		if err := e.deleteBlockStateLocked(ctx, jid); err != nil {
-			return changes, err
+			return changes, conflict, err
 		}
 		if cached.Blocked {
-			changes = append(changes, blockChange{jid: jid, blocked: false})
+			changes = append(changes, BlockChange{JID: jid, Blocked: false, Source: BlockSourcePush})
 		}
 	}
-	return changes, nil
+	return changes, conflict, nil
 }

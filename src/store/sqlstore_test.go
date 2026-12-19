@@ -64,6 +64,34 @@ func testJob(id string, account identity.JID, at time.Time) reliability.Job {
 	}
 }
 
+func TestSQLEnqueueWithEchoIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(1000, 0).UTC()
+	job := testJob("atomic-job", acct, now)
+	if err := s.EnqueueWithEcho(ctx, job, acct, "dm:peer@example.org", "atomic-origin"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Get(ctx, job.ID); err != nil || got.State != reliability.JobQueued {
+		t.Fatalf("job after atomic enqueue = %#v, %v", got, err)
+	}
+	ok, err := s.IsBridgeOrigin(ctx, acct, "dm:peer@example.org", "atomic-origin")
+	if err != nil || !ok {
+		t.Fatalf("echo marker after atomic enqueue = %v, %v", ok, err)
+	}
+	// Repeating the call is idempotent for both records.
+	if err := s.EnqueueWithEcho(ctx, job, acct, "dm:peer@example.org", "atomic-origin"); err != nil {
+		t.Fatalf("idempotent atomic enqueue failed: %v", err)
+	}
+	bad := testJob("invalid-atomic", acct, now)
+	if err := s.EnqueueWithEcho(ctx, bad, acct, "", "origin"); err == nil {
+		t.Fatal("invalid atomic enqueue was accepted")
+	}
+	if _, err := s.Get(ctx, bad.ID); !errors.Is(err, reliability.ErrJobNotFound) {
+		t.Fatalf("rejected atomic enqueue persisted a job: %v", err)
+	}
+}
+
 func TestSQLOutboxLifecycleAndDurability(t *testing.T) {
 	ctx := context.Background()
 	s, db := newSQLStore(t)

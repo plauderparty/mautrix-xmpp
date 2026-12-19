@@ -6,7 +6,7 @@ The runtime has no `bridgev2` dependency. A fake connection can simulate disconn
 
 `src/xmppwire` owns all XML parsing and building. Forwarded carbon/MAM messages are unwrapped before identity is decided. Encrypted XMPP payloads never expose their fallback body as a plaintext message.
 
-The runtime filters direct and MUC-private traffic from blocked JIDs before decryption or inbox persistence. It synchronizes the per-account block list with XEP-0191 when the server advertises blocking, handles server pushes, and retries pending changes after reconnecting. Servers without XEP-0191 continue to use local enforcement.
+The runtime filters direct and MUC-private traffic from blocked JIDs before decryption or inbox persistence. Matrix block changes are persisted and applied locally immediately; a serialized background worker reconciles the per-account block list with XEP-0191 on every connection and after local changes, handles server pushes, and retries pending changes after reconnecting. Servers without XEP-0191 continue to use local enforcement.
 
 `src/xmppclient` is the Mellium transport. It requires TLS before SASL, supports SCRAM and PLAIN-under-TLS, sends initial presence and enables carbons.
 

@@ -6,6 +6,7 @@ Invariants:
 
 - TLS certificate verification is mandatory. Never add an option that disables verification or permits SASL over cleartext. PLAIN may only be offered after StartTLS.
 - Errors must not include passwords, SASL payloads or raw credentials.
+- A transport write error after `Session.Send` was attempted is ambiguous: wrap it with `xmppconn.ErrAmbiguousSend` so the engine never blindly retries a stanza that may have partially reached the server. Only pre-write checks may return ordinary retriable errors.
 - Serve owns reading the stream. Send is allowed concurrently; the handler must not call Send because Mellium holds stream locks during the callback.
 - Ping IQ gets must be answered by writing inside the handler. Returning without a response makes Mellium send service-unavailable.
 - A handler callback must return quickly. Hand events to the engine through the channel and let backpressure block the stream.

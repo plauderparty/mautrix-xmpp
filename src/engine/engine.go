@@ -33,6 +33,7 @@ type Engine struct {
 
 	wake        chan struct{}
 	contactWake chan struct{}
+	blockWake   chan struct{}
 
 	mu       sync.Mutex
 	conn     Connection
@@ -65,14 +66,18 @@ type Engine struct {
 	// which do perform network requests.
 	omemoSetupMu sync.Mutex
 
-	// blockNetMu serializes block-list network operations between the connect
-	// sync and Matrix block actions. It is never acquired while holding
-	// blockMu and never blocks the receive loop's XEP-0191 push handling.
-	blockNetMu   sync.Mutex
-	blockMu      sync.Mutex
-	blocks       map[string]blocking.Entry
-	blocksLoaded bool
-	blockVersion uint64
+	// blockNotifyMu orders block-state mutations with their Matrix portal and
+	// user notifications. It is never held across network I/O. blockMu only
+	// protects the in-memory cache and is released before invoking the sink.
+	blockNotifyMu sync.Mutex
+	blockMu       sync.Mutex
+	blocks        map[string]blocking.Entry
+	blocksLoaded  bool
+	blockVersion  uint64
+
+	// Per-session XEP-0191 discovery result, accessed only by blockSyncLoop.
+	blockSupportKnown bool
+	blockSupport      bool
 }
 
 func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) *Engine {
@@ -104,6 +109,7 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		caps:        capabilities.NewTable(cfg.Now),
 		wake:        make(chan struct{}, 1),
 		contactWake: make(chan struct{}, 1),
+		blockWake:   make(chan struct{}, 1),
 		rooms:       make(map[string]*mucRoom),
 		joins:       make(map[string]chan error),
 		queries:     make(map[string]*mamQuery),
@@ -214,7 +220,7 @@ func (e *Engine) Run(ctx context.Context) {
 		blockSyncDone := make(chan struct{})
 		go func() {
 			defer close(blockSyncDone)
-			e.syncBlocks(runCtx)
+			e.blockSyncLoop(runCtx)
 		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
 		e.startAllArchiveSyncs(runCtx)
@@ -308,14 +314,17 @@ func (e *Engine) Enqueue(ctx context.Context, event *messaging.Event) (string, e
 	if err != nil {
 		return "", err
 	}
-	if err := e.store.Enqueue(ctx, job); err != nil {
-		return "", fmt.Errorf("persist outbox job: %w", err)
+	if atomic, ok := e.store.(reliability.EchoOutbox); ok {
+		err = atomic.EnqueueWithEcho(ctx, job, e.cfg.Account, event.Chat.PortalID(), event.OriginID)
+	} else {
+		// Compatibility fallback for minimal Store implementations. Production
+		// stores implement EchoOutbox so these writes are atomic.
+		if err = e.store.Enqueue(ctx, job); err == nil {
+			err = e.store.MarkBridgeOrigin(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID)
+		}
 	}
-	// Mark before the first send attempt. MUC servers reflect a groupchat
-	// message back to its sender, and a crash between send and a later mark
-	// would otherwise make that reflection look like a new inbound message.
-	if err := e.store.MarkBridgeOrigin(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID); err != nil {
-		return "", fmt.Errorf("persist bridge echo marker: %w", err)
+	if err != nil {
+		return "", fmt.Errorf("persist outbox job: %w", err)
 	}
 	e.signal()
 	return job.ID, nil

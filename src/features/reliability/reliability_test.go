@@ -109,6 +109,30 @@ func TestClaimOrdersByTimeThenCreation(t *testing.T) {
 	}
 }
 
+func TestEnqueueWithEchoIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	now := time.Unix(100, 0)
+	job := newJob("with-echo", now)
+	if err := s.EnqueueWithEcho(ctx, job, testAccount, "portal-with-echo", "origin-with-echo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, job.ID); err != nil {
+		t.Fatalf("job missing after atomic enqueue: %v", err)
+	}
+	ok, err := s.IsBridgeOrigin(ctx, testAccount, "portal-with-echo", "origin-with-echo")
+	if err != nil || !ok {
+		t.Fatalf("echo marker missing after atomic enqueue: %v, %v", ok, err)
+	}
+	bad := newJob("bad-echo", now)
+	if err := s.EnqueueWithEcho(ctx, bad, testAccount, "", "origin"); err == nil {
+		t.Fatal("invalid echo marker was accepted")
+	}
+	if _, err := s.Get(ctx, bad.ID); !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("rejected atomic enqueue persisted a job: %v", err)
+	}
+}
+
 func TestDeduperTwoPhaseClaim(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemoryStore()

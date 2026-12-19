@@ -101,6 +101,7 @@ type SQLStore struct {
 
 var (
 	_ engine.Store               = (*SQLStore)(nil)
+	_ reliability.EchoOutbox     = (*SQLStore)(nil)
 	_ reliability.ScopedDeduper  = (*SQLStore)(nil)
 	_ reliability.PortalCleanup  = (*SQLStore)(nil)
 	_ reliability.AccountCleanup = (*SQLStore)(nil)
@@ -138,6 +139,38 @@ func (s *SQLStore) Enqueue(ctx context.Context, job reliability.Job) error {
 		timeToDB(job.NextAttempt), timeToDB(job.LeaseUntil), job.LastError, job.Receipt, timeToDB(job.CreatedAt), timeToDB(job.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("enqueue outbox job: %w", err)
+	}
+	return nil
+}
+
+// EnqueueWithEcho writes the outbox job and its bridge-origin marker in one
+// transaction. Both rows are idempotent, so a caller retry after an ambiguous
+// commit is safe.
+func (s *SQLStore) EnqueueWithEcho(ctx context.Context, job reliability.Job, account identity.JID, chat, originID string) error {
+	if err := job.Validate(); err != nil {
+		return err
+	}
+	if account.IsZero() || chat == "" || originID == "" {
+		return errors.New("outbox echo requires account, chat and origin ID")
+	}
+	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_outbox
+			(id, account, kind, dedup_key, portal, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (id) DO NOTHING`,
+			job.ID, job.Account.Bare().String(), job.Kind, job.DedupKey, job.Portal, string(job.Payload), string(job.State), job.Attempts,
+			timeToDB(job.NextAttempt), timeToDB(job.LeaseUntil), job.LastError, job.Receipt, timeToDB(job.CreatedAt), timeToDB(job.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert outbox job: %w", err)
+		}
+		if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_bridge_origins (account, chat, origin_id, created_at)
+			VALUES ($1, $2, $3, $4) ON CONFLICT (account, chat, origin_id) DO NOTHING`,
+			account.Bare().String(), chat, originID, timeToDB(time.Now())); err != nil {
+			return fmt.Errorf("insert bridge origin marker: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("enqueue outbox job with echo marker: %w", err)
 	}
 	return nil
 }

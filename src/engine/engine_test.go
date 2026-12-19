@@ -46,7 +46,7 @@ func newFakeConn() *fakeConn {
 
 func (f *fakeConn) Send(_ context.Context, stanza *xmppwire.Element) error {
 	f.mu.Lock()
-	if f.sendErrs > 0 {
+	if stanza != nil && stanza.Name.Local == "message" && f.sendErrs > 0 {
 		f.sendErrs--
 		f.mu.Unlock()
 		return errors.New("injected send failure")
@@ -60,9 +60,32 @@ func (f *fakeConn) Send(_ context.Context, stanza *xmppwire.Element) error {
 	}
 	if hook != nil {
 		hook(stanza)
+	} else if reply := autoBlockSyncReply(stanza); reply != nil {
+		// Keep background XEP-0191 discovery out of tests that inspect the
+		// sent stream for application stanzas. Blocking-specific tests install
+		// their own onSend handler and exercise the full exchange.
+		select {
+		case f.in <- reply:
+		default:
+			go func() { f.in <- reply }()
+		}
+		return nil
 	}
 	f.sent <- stanza
 	return nil
+}
+
+func autoBlockSyncReply(stanza *xmppwire.Element) *xmppwire.Element {
+	if stanza == nil || stanza.Name.Local != "iq" || stanza.Attr("type") != "get" {
+		return nil
+	}
+	id := stanza.Attr("id")
+	if len(id) < len("disco-block-") || id[:len("disco-block-")] != "disco-block-" {
+		return nil
+	}
+	resp := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+	resp.Add(xmppwire.New(xmppwire.NSDiscoInfo, "query"))
+	return resp
 }
 
 func (f *fakeConn) Next(ctx context.Context) (*xmppwire.Element, error) {
@@ -116,10 +139,7 @@ func (d *fakeDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 	return conn, nil
 }
 
-type blocklistChange struct {
-	JID     identity.JID
-	Blocked bool
-}
+type blocklistChange = BlockChange
 
 type collectingSink struct {
 	mu             sync.Mutex
@@ -132,9 +152,9 @@ type collectingSink struct {
 
 func newSink() *collectingSink { return &collectingSink{ch: make(chan struct{}, 32)} }
 
-func (s *collectingSink) HandleBlocklistChange(_ context.Context, jid identity.JID, blocked bool) error {
+func (s *collectingSink) HandleBlocklistEvent(_ context.Context, change BlockChange) error {
 	s.mu.Lock()
-	s.blockChanges = append(s.blockChanges, blocklistChange{JID: jid, Blocked: blocked})
+	s.blockChanges = append(s.blockChanges, change)
 	s.mu.Unlock()
 	return nil
 }
@@ -921,6 +941,9 @@ type ackingConn struct {
 }
 
 func (a *ackingConn) Acknowledge(stanza *xmppwire.Element) error {
+	if stanza == nil || stanza.Name.Local != "message" {
+		return nil
+	}
 	a.mu.Lock()
 	a.acked = append(a.acked, stanza)
 	a.mu.Unlock()
@@ -955,8 +978,8 @@ type ambiguousConn struct {
 }
 
 func (a *ambiguousConn) Send(ctx context.Context, stanza *xmppwire.Element) error {
-	a.sends++
-	if stanza.Name.Local == "message" {
+	if stanza != nil && stanza.Name.Local == "message" {
+		a.sends++
 		return xmppconn.ErrAmbiguousSend
 	}
 	return a.fakeConn.Send(ctx, stanza)

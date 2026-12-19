@@ -32,7 +32,7 @@ The bridge must not reveal a real JID that the MUC hides.
 
 A message can arrive directly, through a carbon, through MAM, or through more than one of these. It is delivered to Matrix at most once. The runtime tests all of a stanza's stable identifiers against the dedup store, and records every identifier as one event.
 
-Direct messages, MAM copies and MUC private messages from a blocked JID are discarded before decryption or inbox persistence. Blocks are scoped to one account, enforced locally on inbound and outbound traffic, and optionally synchronized with XEP-0191. Server-originated block pushes update the local list and existing portal state.
+Direct messages, MAM copies and MUC private messages from a blocked JID are discarded before decryption or inbox persistence. Blocks are scoped to one account, enforced locally on inbound and outbound traffic (including known MUC private participants), and optionally synchronized with XEP-0191. Matrix actions persist locally before any network work; server-originated block pushes and reconnect reconciliation update the local list and existing portal state in order.
 
 The other direction uses a durable outbox while the bridge process is alive:
 

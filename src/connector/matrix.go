@@ -26,7 +26,7 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	if err != nil {
 		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
 	}
-	if err := c.checkDirectNotBlocked(ctx, chat); err != nil {
+	if err := c.checkChatNotBlocked(ctx, chat); err != nil {
 		return nil, err
 	}
 	if msg.Content == nil {

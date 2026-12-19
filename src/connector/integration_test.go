@@ -22,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -190,6 +191,134 @@ func TestBridgePendingSendSuccessDoesNotDuplicateMatrixEvent(t *testing.T) {
 		if status.Status != event.MessageStatusSuccess {
 			t.Fatalf("successful pending completion reported %#v", status)
 		}
+	}
+}
+
+func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
+	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
+		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
+	})
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	domain := identity.MustParseJID("blocked.example")
+	full := identity.MustParseJID("peer@example.org/phone")
+	peers := []identity.JID{
+		identity.MustParseJID("bob@blocked.example"),
+		identity.MustParseJID("carol@blocked.example"),
+		identity.MustParseJID("peer@example.org"),
+	}
+	for i, peer := range peers {
+		key := portalKey(client.UserLogin.ID, messaging.DirectChat(peer))
+		portal, err := tb.bridge.GetPortalByKey(tb.ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		portal.MXID = id.RoomID(fmt.Sprintf("!domainblock%d:test", i))
+		portal.RoomType = database.RoomTypeDM
+		portal.OtherUserID = networkid.UserID(identity.UserID(peer))
+		if err := portal.Save(tb.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tb.connector.Store.PutBlockState(tb.ctx, client.Account, blocking.Entry{JID: domain, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.connector.Store.PutBlockState(tb.ctx, client.Account, blocking.Entry{JID: full, Blocked: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Loading the cache now sees the two server-originated entries.
+	if blocked, err := client.Engine.IsBlocked(tb.ctx, identity.MustParseJID("any@blocked.example")); err != nil || !blocked {
+		t.Fatalf("domain block state = %v, %v", blocked, err)
+	}
+	waitPortalBlocked := func(peer identity.JID, want bool) {
+		t.Helper()
+		key := portalKey(client.UserLogin.ID, messaging.DirectChat(peer))
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			portal, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, key)
+			if err == nil && portal.UserBlocked == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("portal %s UserBlocked did not become %v: %#v, %v", peer, want, portal, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if err := client.HandleBlocklistEvent(tb.ctx, engine.BlockChange{JID: domain, Blocked: true, Source: engine.BlockSourcePush}); err != nil {
+		t.Fatal(err)
+	}
+	waitPortalBlocked(peers[0], true)
+	waitPortalBlocked(peers[1], true)
+	// A full-resource block does not make the bare peer's direct portal blocked.
+	if err := client.HandleBlocklistEvent(tb.ctx, engine.BlockChange{JID: full, Blocked: true, Source: engine.BlockSourcePush}); err != nil {
+		t.Fatal(err)
+	}
+	waitPortalBlocked(peers[2], false)
+	// Removing bob's bare entry while the domain block remains must leave the
+	// portal blocked; the engine notification and its notice are asynchronous.
+	noticeCount := func() int {
+		count := 0
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type == event.EventMessage {
+				count++
+			}
+		}
+		return count
+	}
+	beforeNotices := noticeCount()
+	if err := client.Engine.SetBlocked(tb.ctx, peers[0], true); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Engine.SetBlocked(tb.ctx, peers[0], false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for noticeCount() < beforeNotices+2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if noticeCount() < beforeNotices+2 {
+		t.Fatalf("block and unblock notices not delivered: before=%d after=%d", beforeNotices, noticeCount())
+	}
+	waitPortalBlocked(peers[0], true)
+
+	// A Matrix "unblock" removes no bare entry when only the domain entry is
+	// present. bridgev2 writes false from the raw event, so the connector must
+	// restore the effective true state after the handler returns.
+	bobKey := portalKey(client.UserLogin.ID, messaging.DirectChat(peers[0]))
+	bobPortal, err := tb.bridge.GetPortalByKey(tb.ctx, bobKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unblockReq := &event.Event{
+		ID: "$domain-unblock:test", Sender: "@alice:test", RoomID: bobPortal.MXID,
+		Type: event.BeeperBlockUser, Timestamp: time.Now().UnixMilli(),
+		Content: event.Content{Parsed: &event.BeeperBlockUserEventContent{Block: false}},
+	}
+	res := tb.bridge.QueueMatrixEvent(tb.ctx, unblockReq)
+	if !res.Success || res.Ignored {
+		t.Fatalf("Matrix unblock of domain-blocked peer failed: %#v", res)
+	}
+	waitPortalBlocked(peers[0], true)
+	deadline = time.Now().Add(2 * time.Second)
+	stillBlockedNotified := false
+	for time.Now().Before(deadline) {
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.Type == event.EventMessage && strings.Contains(string(evt.Content), "still blocks bob@blocked.example") {
+				stillBlockedNotified = true
+				break
+			}
+		}
+		if stillBlockedNotified {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !stillBlockedNotified {
+		var contents []string
+		for _, evt := range tb.matrix.snapshotEvents() {
+			contents = append(contents, string(evt.Content))
+		}
+		t.Fatalf("unblocking a bare entry did not explain that a domain block still applies; events=%v", contents)
 	}
 }
 
@@ -504,16 +633,38 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 		t.Fatalf("post-unblock message not delivered; bodies=%v", bodies)
 	}
 
-	if err := client.HandleBlocklistChange(tb.ctx, peer, true); err != nil {
+	// Simulate a block entry arriving from the engine's persisted state (a
+	// server push or reconnect reconciliation) and verify both Matrix state
+	// and the bot notice follow it.
+	beforeExternalNotice := len(noticeBodies())
+	if err := client.Engine.SetBlocked(tb.ctx, peer, true); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
-	if err != nil || !fresh.UserBlocked {
-		t.Fatalf("external block state update did not reach portal: %#v, %v", fresh, err)
+	waitBlocked := func(want bool) *bridgev2.Portal {
+		t.Helper()
+		key := portalKey(client.UserLogin.ID, chat)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			stored, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, key)
+			if err == nil && stored.UserBlocked == want {
+				// Fetching through the bridge after the database update returns
+				// the completed cached value without racing the event worker.
+				portal, err := tb.bridge.GetPortalByKey(tb.ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return portal
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("portal UserBlocked did not become %v: %#v, %v", want, stored, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
+	fresh = waitBlocked(true)
 	// External pushes are delivered off the engine loop; wait for the notice
 	// before triggering the inverse change so the assertions are unambiguous.
-	waitForNoticeCount := len(noticeBodies()) + 1
+	waitForNoticeCount := beforeExternalNotice + 1
 	deadline := time.Now().Add(2 * time.Second)
 	for len(noticeBodies()) < waitForNoticeCount && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -521,13 +672,10 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if len(noticeBodies()) < waitForNoticeCount {
 		t.Fatalf("external block notice not sent; notices=%v", noticeBodies())
 	}
-	if err := client.HandleBlocklistChange(tb.ctx, peer, false); err != nil {
+	if err := client.Engine.SetBlocked(tb.ctx, peer, false); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err = tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
-	if err != nil || fresh.UserBlocked {
-		t.Fatalf("external unblock state update did not reach portal: %#v, %v", fresh, err)
-	}
+	fresh = waitBlocked(false)
 	deadline = time.Now().Add(2 * time.Second)
 	for len(noticeBodies()) < waitForNoticeCount+1 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

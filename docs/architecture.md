@@ -6,9 +6,11 @@ The bridge has three layers. Each layer has a narrow contract so that protocol m
 | --- | --- | --- |
 | Matrix integration | `src/connector` | `bridgev2` connector, login flow, Matrix conversions, spaces, capabilities |
 | Account runtime | `src/engine` | Supervised reconnects, inbound spool and deduplication, per-portal outbox, archives, chat membership |
-| XMPP | `src/xmppwire`, `src/xmppclient`, `src/xmppconn` | Stanzas and XEPs, Mellium session establishment, stream acknowledgement, transport boundary |
+| XMPP | `src/xmpp/wire`, `src/xmpp/client`, `src/xmpp/conn` | Shared XML and stanza codecs, Mellium session establishment, stream acknowledgement, transport boundary |
 
-Domain rules live under `src/features`. They do not depend on `bridgev2` or on a network connection, which makes them deterministic and cheap to test. OMEMO's X3DH, Double Ratchet, SCE and legacy adapter live in `src/features/omemo`; PEP I/O and transactional integration live in `src/engine`, and the Matrix commands/notices live in `src/connector`.
+Domain rules live under `src/features`. They do not depend on `bridgev2` or a live XMPP or database connection; even the policy-enforced media fetch primitive is isolated and tested on its own, which keeps feature rules deterministic and cheap to test. An independently movable XEP codec lives in a pure subpackage of its feature (for example `src/features/blocking/xep0191` and `src/features/contacts/roster`); codecs called directly by the shared message parser remain in `src/xmpp/wire` to avoid an import cycle. OMEMO's X3DH, Double Ratchet, SCE and legacy adapter live in `src/features/omemo`; PEP I/O and transactional integration live in `src/engine`, and the Matrix commands/notices live in `src/connector`.
+
+The dependency direction and ownership rules are executable in `src/internal/archtest` and summarized in `src/AGENTS.md`. Every core boundary and feature directory has a local `AGENTS.md` contract.
 
 ## Identity and scope
 

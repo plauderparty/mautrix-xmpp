@@ -25,4 +25,4 @@ Unsupported content creates a visible placeholder. Supported OMEMO 2 (including 
 
 ## Tests
 
-`go test -race ./src/features/messaging ./src/xmppwire ./src/connector` covers validation, cross-path dedup keys, sender/chat scoping, body non-dedup, ID precedence, XEP parsing/building and conversion helpers.
+`go test -race ./src/features/messaging ./src/xmpp/wire ./src/connector` covers validation, cross-path dedup keys, sender/chat scoping, body non-dedup, ID precedence, XEP parsing/building and conversion helpers.

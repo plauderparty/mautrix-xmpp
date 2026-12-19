@@ -30,7 +30,7 @@ A private message from a room occupant (`type='chat'` from the room nick) maps t
 
 ## Room avatars
 
-Where a room advertises `vcard-temp` support and XEP-0486 room info, the advertised avatar hash is verified before the image is uploaded to Matrix media. Only passive raster images in the formats and within the size limit defined in `src/xmppwire` are accepted; SVG and remote fetches are refused. Matrix room-avatar changes are mirrored only when the bridge account is an XMPP room owner. Removal publishes an empty vCard. Support is experimental and is not inferred for rooms that do not advertise it.
+Where a room advertises `vcard-temp` support and XEP-0486 room info, the advertised avatar hash is verified before the image is uploaded to Matrix media. Only passive raster images in the formats and within the size limit defined in `src/xmpp/wire` are accepted; SVG and remote fetches are refused. Matrix room-avatar changes are mirrored only when the bridge account is an XMPP room owner. Removal publishes an empty vCard. Support is experimental and is not inferred for rooms that do not advertise it.
 
 The desired room membership is persisted in `mautrix_xmpp_mucs`. A reconnect or bridge restart rejoins the room without user action. The join deliberately requests no MUC history; history is handled through MAM rather than replaying old groupchat messages during join.
 

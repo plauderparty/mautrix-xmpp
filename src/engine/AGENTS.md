@@ -2,6 +2,8 @@
 
 Scope: per-account connection lifecycle, outbound worker, inbound delivery, receipts and archive queries.
 
+Owns: composing feature rules with session I/O, durable work, ordering and callbacks. Does not own: Matrix types/API calls (`connector`), XML encoding/decoding (`xmpp/wire`), session negotiation (`xmpp/client`), SQL (`store`) or deterministic feature policy (`features`). Features with network effects are orchestrated here, not implemented here.
+
 Invariants:
 
 - One engine owns one login. Run reconnects until cancelled; it must not return on a transient network error.

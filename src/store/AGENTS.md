@@ -1,15 +1,61 @@
-# SQL store — instructions for contributors and AI agents
+# SQL store — persistence implementations
 
-Scope: persistent tables for outbox jobs, inbound dedup claims, bridge-origin echo markers, message reference mappings and archive cursors.
+## Purpose
 
-Invariants:
+Implements the persistence contracts owned by features and the engine on the
+bridge's child SQL database. It translates durable intent into PostgreSQL and
+SQLite transactions without making protocol or Matrix policy decisions.
+
+## Owns
+
+- `sqlstore.go`: outbox jobs, inbound claims, echo markers, references, cursors,
+  capabilities, invitations, sessions and account cleanup queries.
+- `lifecycle.go`, `omemo.go`: deletion/cleanup and OMEMO row persistence.
+- `schema*.sql`: immutable numbered migrations managed through `dbutil`.
+- SQLite and concurrency tests, including real-file race tests.
+
+## Does not own
+
+- Interfaces or domain models; those are declared by `engine` and features
+  such as `reliability`, `blocking`, `contacts` and `omemo`. The store may
+  import features, but must not import `engine`, `connector` or XMPP packages.
+- Sending stanzas, deciding retries, encrypting secrets or deciding whether a
+  user may act. Callers supply already validated, sealed values.
+- Bridgev2's own tables; those remain owned by the framework.
+
+## Interactions
+
+The connector constructs the store over the database handle owned by
+bridgev2. The engine uses it for every durable transition before network or
+Matrix work. Encrypted passwords and OMEMO blobs arrive from `security` or
+`omemo`; the store never sees plaintext. Cleanup jobs persist before login
+deletion so logout can remove Matrix channels and spaces after the row is gone.
+Retention calls remove only rows permitted by the reliability contracts.
+
+## Invariants
 
 - Reuse the `bridgev2` database handle. Do not open a second connection pool.
-- Block-list rows are account-scoped and persist across portal deletion; only clearing the account removes them. A `blocked=0, dirty=1` row is a pending unblock tombstone and must survive restarts until synchronized or proven unnecessary.
-- All SQL must work on PostgreSQL and SQLite. Write `$1`-style placeholders and let `dbutil` rewrite them for SQLite; do not interpolate user values or hand-roll placeholder rebinding.
-- `ClaimDue` is transactional and uses `FOR UPDATE SKIP LOCKED` on PostgreSQL plus a conditional update on both dialects. Two workers must never claim one job.
-- `Claim` must reject if any identifier is already delivered. Rejected claims must not commit new keys. Release deletes only pending rows.
+- Block-list rows are account-scoped and persist across portal deletion; only
+  clearing the account removes them. A `blocked=0, dirty=1` row is a pending
+  unblock tombstone and must survive restarts until synchronized or proven
+  unnecessary.
+- All SQL must work on PostgreSQL and SQLite. Write `$1`-style placeholders and
+  let `dbutil` rewrite them for SQLite; do not interpolate user values or
+  hand-roll placeholder rebinding.
+- `ClaimDue` is transactional and uses `FOR UPDATE SKIP LOCKED` on PostgreSQL
+  plus a conditional update on both dialects. Two workers must never claim one
+  job.
+- `Claim` must reject if any identifier is already delivered. Rejected claims
+  must not commit new keys. Release deletes only pending rows.
 - Store timestamps as UTC nanoseconds. Preserve zero as zero.
-- Schema changes go through the embedded `dbutil` upgrade table and `Upgrade`. Never edit a released migration; add the next version with a `-- vN -> vM` header. The child database uses `mautrix_xmpp_version`, separate from `bridgev2`.
-- Use `PutRef`/`ResolveRef` instead of scanning bridge message JSON for XMPP stanza IDs.
-- Run `go test -race ./src/store/...`; tests use a real SQLite file, including concurrent claims.
+- Schema changes go through the embedded `dbutil` upgrade table and `Upgrade`.
+  Never edit a released migration; add the next version with a `-- vN -> vM`
+  header. The child database uses `mautrix_xmpp_version`, separate from
+  `bridgev2`.
+- Use `PutRef`/`ResolveRef` instead of scanning bridge message JSON for XMPP
+  stanza IDs.
+- Run `go test -race ./src/store/...`; tests use a real SQLite file, including
+  concurrent claims.
+- Do not import the engine into production store files to assert interface
+  compatibility. Put compile-time assertions in `_test.go` files or composition
+  roots so persistence stays independent.

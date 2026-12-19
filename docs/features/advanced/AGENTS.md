@@ -1,6 +1,6 @@
 # Advanced features — instructions for contributors and AI agents
 
-Scope: explicit capability reporting and fallback behavior for optional XEPs and features that do not map cleanly between protocols. Matrix-facing capability flags live in `src/connector/client.go`; unsupported payloads are recognized in `src/xmppwire` and converted to placeholders in `src/connector/sink.go`.
+Scope: explicit capability reporting and fallback behavior for optional XEPs and features that do not map cleanly between protocols. Matrix-facing capability flags live in `src/connector/client.go`; unsupported payloads are recognized in `src/xmpp/wire` and converted to placeholders in `src/connector/sink.go`.
 
 Invariants:
 

@@ -1,6 +1,8 @@
 # bridgev2 connector — instructions for contributors and AI agents
 
-Scope: Matrix-facing integration. `bridgev2` owns appservice auth, Matrix event sending, portals, spaces, login persistence and history. This package adapts XMPP accounts and events.
+Scope: Matrix-facing integration. `bridgev2` owns appservice auth, Matrix event sending, portals, spaces, login persistence and history. This package adapts XMPP accounts and events. It is the only production package besides `cmd` allowed to import bridgev2.
+
+Owns: connector lifecycle, login/config flow, Matrix event conversion, portal and ghost policy, spaces, Matrix commands and notices, and wiring the engine to the store. Does not own: XML, session transport, feature validation, retry state machines or SQL. Those stay in `xmpp`, features and `engine`; Matrix conversion may call their models but must not recreate their rules.
 
 Invariants:
 

@@ -1,10 +1,43 @@
-# OMEMO feature — instructions for contributors and AI agents
+# OMEMO — end-to-device encryption state and trust
 
-Scope: OMEMO 2 (`urn:xmpp:omemo:2`) and legacy OMEMO 0.3
-(`eu.siacs.conversations.axolotl`) protocol state, trust, transactions, PEP
-lifecycle and engine integration.
+## Purpose
 
-Invariants:
+Implements OMEMO 2 (`urn:xmpp:omemo:2`, including SCE content) and legacy
+OMEMO 0.3 (`eu.siacs.conversations.axolotl`) protocol state, device trust,
+ratchets, payload encryption/decryption and the constraints that make encrypted
+chats fail closed. OMEMO terminates at the bridge and protects only the XMPP
+leg.
+
+## Owns
+
+- `account.go`, `crypto.go`, `ratchet.go`, `persist.go`: identity and prekeys,
+  sessions, trust, atomic state updates and sealed persistence records.
+- `wire.go`, `legacy.go`: inner OMEMO payload formats and legacy conversion.
+- Interop fixtures and deterministic tests for trust, ratchets, malformed input
+  and multi-device delivery.
+
+## Does not own
+
+- PEP/pubsub IQs, reconnect scheduling, receive-loop ordering or setup retries;
+  `src/engine/omemo*.go` owns those. Outer XML element handling and parsing are
+  in `src/xmpp/wire/omemo.go` and `legacy_omemo.go`.
+- Matrix commands, notices, portal state or secret key files; `connector` owns
+  commands/notices and `security` owns at-rest encryption primitives. `store`
+  owns the SQL tables.
+- Delivery guarantees; the outbox and transport decide whether prepared bytes
+  were accepted or must be retransmitted unchanged.
+
+## Interactions
+
+Inbound XML is bounded and parsed before crypto. A valid decrypt commits state
+only in the same transaction that accepts the inbox event. Outbound preparation
+advances ratchets and stores exact ciphertext atomically with the outbox job;
+retries and XEP-0198 resumption reuse those bytes. The connector exposes trust
+and enable/disable actions while the engine serializes setup and network I/O.
+Media attachments are encrypted before upload and must never fall back to OOB
+or plaintext.
+
+## Invariants
 
 - OMEMO terminates at the bridge. It protects the XMPP leg to this endpoint,
   never end-to-end between an XMPP user and a Matrix user. Do not describe it

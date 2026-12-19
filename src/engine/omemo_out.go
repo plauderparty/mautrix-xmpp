@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
@@ -73,6 +74,97 @@ func omemoUntrustedError(devices []omemoRecipient) error {
 	return fmt.Errorf("%w: approve OMEMO device(s) first: %s", omemo.ErrUntrusted, strings.Join(parts, ", "))
 }
 
+// omemoOutboundPlan is the result of resolving the pre-ratchet OMEMO routing
+// decision. A nil plan means the chat should use plaintext messaging.
+type omemoOutboundPlan struct {
+	chatMode      string
+	rec           *omemo.StoredAccount
+	peerDevices   []xmppwire.OMEMODevice
+	legacyDevices []uint32
+}
+
+func (p *omemoOutboundPlan) legacy() bool {
+	return len(p.peerDevices) == 0 && len(p.legacyDevices) > 0
+}
+
+// resolveOMEMOOutbound decides whether an outbound message to chat must use
+// OMEMO and which recipient devices it should target. It performs PEP reads
+// only and never advances ratchet state, so media can use the same decision
+// before uploading.
+func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, chat messaging.Chat) (*omemoOutboundPlan, error) {
+	chatMode, err := store.GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID())
+	if err != nil {
+		return nil, err
+	}
+	if chat.Kind != messaging.ChatDirect {
+		if chatMode == omemo.ChatEncrypted {
+			return nil, fmt.Errorf("%w: encrypted group chats are not supported", omemo.ErrUntrusted)
+		}
+		return nil, nil
+	}
+	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		rec = &omemo.StoredAccount{Desired: omemo.DesiredEnabled, Status: omemo.StatusPending}
+	}
+	rec.Normalize()
+	if rec.Status != omemo.StatusActive {
+		if chatMode == omemo.ChatEncrypted {
+			return nil, fmt.Errorf("OMEMO is not active for this account (%s)", statusReason(rec))
+		}
+		if rec.Status == omemo.StatusPending && rec.Desired == omemo.DesiredEnabled {
+			// Setup has not completed yet. Hold the message instead of
+			// falling back to plaintext for a contact whose support is unknown.
+			return nil, errOMEMOSetupPending
+		}
+		return nil, nil
+	}
+	peerJID := chat.Peer.Bare()
+	peerDevices, err := e.omemoFetchDevices(ctx, peerJID)
+	if err != nil {
+		return nil, err
+	}
+	if len(peerDevices) > omemo.MaxDevices {
+		return nil, omemo.ErrMalformed
+	}
+	if len(peerDevices) > 0 {
+		return &omemoOutboundPlan{chatMode: chatMode, rec: rec, peerDevices: peerDevices}, nil
+	}
+	// No OMEMO 2 devices: try the legacy OMEMO 0.3 device list.
+	legacyDevices, err := e.omemoFetchLegacyDevices(ctx, peerJID)
+	if err != nil {
+		return nil, err
+	}
+	if len(legacyDevices) > omemo.MaxDevices {
+		return nil, omemo.ErrMalformed
+	}
+	if len(legacyDevices) > 0 {
+		return &omemoOutboundPlan{chatMode: chatMode, rec: rec, legacyDevices: legacyDevices}, nil
+	}
+	if chatMode == omemo.ChatEncrypted {
+		return nil, errors.New("OMEMO chat has no recipient devices")
+	}
+	// Peer advertises neither OMEMO version: normal plaintext messaging.
+	return nil, nil
+}
+
+func validateOMEMOAttachments(event *messaging.Event) error {
+	if len(event.Attachments) > 1 {
+		return errors.New("OMEMO supports one attachment per message")
+	}
+	for i := range event.Attachments {
+		if !event.Attachments[i].Encrypted() {
+			return fmt.Errorf("attachment %d was not encrypted before OMEMO send", i)
+		}
+		if err := event.Attachments[i].Validate(media.DefaultMaxFileSize, false); err != nil {
+			return fmt.Errorf("attachment %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
 // prepareOMEMOSend either returns a stored/prepared encrypted stanza (handled
 // true) or reports that the event should use the normal plaintext builder.
 // A nil stanza with handled true and a nil error must not occur.
@@ -94,69 +186,24 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 		return nil, false, nil
 	}
 
-	chatMode, err := store.GetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID())
+	plan, err := e.resolveOMEMOOutbound(ctx, store, event.Chat)
 	if err != nil {
 		return nil, true, err
 	}
-	if event.Chat.Kind != messaging.ChatDirect {
-		if chatMode == omemo.ChatEncrypted {
-			return nil, true, fmt.Errorf("%w: encrypted group chats are not supported", omemo.ErrUntrusted)
-		}
+	if plan == nil {
 		return nil, false, nil
-	}
-
-	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
-	if err != nil {
-		return nil, true, err
-	}
-	if rec == nil {
-		rec = &omemo.StoredAccount{Desired: omemo.DesiredEnabled, Status: omemo.StatusPending}
-	}
-	rec.Normalize()
-	if rec.Status != omemo.StatusActive {
-		if chatMode == omemo.ChatEncrypted {
-			return nil, true, fmt.Errorf("OMEMO is not active for this account (%s)", statusReason(rec))
-		}
-		if rec.Status == omemo.StatusPending && rec.Desired == omemo.DesiredEnabled {
-			// Setup has not completed yet. Hold the message instead of
-			// falling back to plaintext for a contact whose support is unknown.
-			return nil, true, errOMEMOSetupPending
-		}
-		return nil, false, nil
-	}
-	peerJID := event.Chat.Peer.Bare()
-	peerDevices, err := e.omemoFetchDevices(ctx, peerJID)
-	if err != nil {
-		return nil, true, err
-	}
-	encryptedChat := chatMode == omemo.ChatEncrypted
-	if len(peerDevices) == 0 {
-		// No OMEMO 2 devices: try the legacy OMEMO 0.3 device list.
-		legacyDevices, legacyErr := e.omemoFetchLegacyDevices(ctx, peerJID)
-		if legacyErr != nil {
-			return nil, true, legacyErr
-		}
-		if len(legacyDevices) > omemo.MaxDevices {
-			return nil, true, omemo.ErrMalformed
-		}
-		if len(legacyDevices) > 0 {
-			if len(event.Attachments) > 0 {
-				return nil, true, errors.New("attachments are not supported in OMEMO-encrypted chats")
-			}
-			return e.prepareLegacyOMEMOSend(ctx, job, event, rec, encryptedChat, legacyDevices)
-		}
-		if !encryptedChat {
-			// Peer advertises neither OMEMO version: normal plaintext messaging.
-			return nil, false, nil
-		}
-		return nil, true, errors.New("OMEMO chat has no recipient devices")
-	}
-	if len(peerDevices) > omemo.MaxDevices {
-		return nil, true, omemo.ErrMalformed
 	}
 	if len(event.Attachments) > 0 {
-		return nil, true, errors.New("attachments are not supported in OMEMO-encrypted chats")
+		if err := validateOMEMOAttachments(event); err != nil {
+			return nil, true, err
+		}
 	}
+	encryptedChat := plan.chatMode == omemo.ChatEncrypted
+	if plan.legacy() {
+		return e.prepareLegacyOMEMOSend(ctx, job, event, plan.rec, encryptedChat, plan.legacyDevices)
+	}
+	peerJID := event.Chat.Peer.Bare()
+	peerDevices := plan.peerDevices
 	if !encryptedChat {
 		if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
 			return nil, true, err
@@ -175,6 +222,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	// which trusted identities are pinned. Network bundle fetches happen
 	// outside omemoMu.
 	var acct *omemo.Account
+	var rec *omemo.StoredAccount
 	e.omemoMu.Lock()
 	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
 	if err != nil {

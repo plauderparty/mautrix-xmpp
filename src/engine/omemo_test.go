@@ -233,8 +233,12 @@ type omemoTestServer struct {
 	nodes    map[string]map[string]map[string]*xmppwire.Element
 	features map[string]map[string]bool
 	omitFrom map[string]bool
-	messages []*xmppwire.Element
-	closed   map[string]bool
+	// uploadPutURL and uploadGetURL, when set, let tests exercise XEP-0363
+	// uploads through the same fake connection.
+	uploadPutURL string
+	uploadGetURL string
+	messages     []*xmppwire.Element
+	closed       map[string]bool
 }
 
 func newOMEMOTestServer() *omemoTestServer {
@@ -325,6 +329,12 @@ func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
 			}
 		}
 		response.Add(q)
+	} else if iq.Child(xmppwire.NSHTTPUpload, "request") != nil && s.uploadPutURL != "" {
+		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+		slot := xmppwire.New(xmppwire.NSHTTPUpload, "slot")
+		slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "put").SetAttr("url", s.uploadPutURL))
+		slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "get").SetAttr("url", s.uploadGetURL))
+		response.Add(slot)
 	} else if pubsub := iq.Child(xmppwire.NSPubSub, "pubsub"); pubsub != nil {
 		response = s.handlePubSubLocked(account, id, pubsub)
 	} else if owner := iq.Child(xmppwire.NSPubSubOwner, "pubsub"); owner != nil {

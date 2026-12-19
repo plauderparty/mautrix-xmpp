@@ -11,7 +11,7 @@ import (
 	"mellium.im/xmpp"
 	"mellium.im/xmpp/jid"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 )
 
 func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {

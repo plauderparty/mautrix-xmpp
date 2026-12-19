@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking/xep0191"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 const (
@@ -257,11 +258,11 @@ func (e *Engine) blockingSupported(ctx context.Context) (bool, error) {
 func (e *Engine) fetchServerBlocklist(ctx context.Context) ([]identity.JID, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, blockRequestTimeout)
 	defer cancel()
-	resp, err := e.RequestIQ(reqCtx, xmppwire.BuildBlocklistGet(randomID("blocklist-")))
+	resp, err := e.RequestIQ(reqCtx, xep0191.BuildBlocklistGet(randomID("blocklist-")))
 	if err != nil {
 		return nil, fmt.Errorf("request XEP-0191 block list: %w", err)
 	}
-	jids, err := xmppwire.DecodeBlocklist(resp)
+	jids, err := xep0191.DecodeBlocklist(resp)
 	if err != nil {
 		return nil, err
 	}
@@ -281,9 +282,9 @@ func (e *Engine) sendBlockChanges(ctx context.Context, block bool, jids []identi
 		id := randomID("block-")
 		var req *xmppwire.Element
 		if block {
-			req = xmppwire.BuildBlock(id, chunk)
+			req = xep0191.BuildBlock(id, chunk)
 		} else {
-			req = xmppwire.BuildUnblock(id, chunk)
+			req = xep0191.BuildUnblock(id, chunk)
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, blockRequestTimeout)
 		_, err := e.RequestIQ(reqCtx, req)
@@ -568,7 +569,7 @@ func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *
 	if stanza == nil || stanza.Name.Local != "iq" || stanza.Attr("type") != "set" {
 		return false
 	}
-	push, handled, err := xmppwire.DecodeBlockingPush(stanza)
+	push, handled, err := xep0191.DecodeBlockingPush(stanza)
 	if !handled {
 		return false
 	}
@@ -622,7 +623,7 @@ func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *
 
 // applyBlockingPushLocked applies one validated push. The caller holds
 // blockNotifyMu; blockMu protects the cache during the mutation.
-func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xmppwire.BlockingPush) ([]BlockChange, bool, error) {
+func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xep0191.BlockingPush) ([]BlockChange, bool, error) {
 	if push == nil {
 		return nil, false, errors.New("nil blocking push")
 	}

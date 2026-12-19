@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 )
 
 // encryptedSessionStore keeps the resumable stream identifier encrypted at

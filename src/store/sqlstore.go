@@ -16,7 +16,6 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -100,7 +99,6 @@ type SQLStore struct {
 }
 
 var (
-	_ engine.Store               = (*SQLStore)(nil)
 	_ reliability.EchoOutbox     = (*SQLStore)(nil)
 	_ reliability.ScopedDeduper  = (*SQLStore)(nil)
 	_ reliability.PortalCleanup  = (*SQLStore)(nil)

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func TestForgedEnvelopesAreNotDelivered(t *testing.T) {

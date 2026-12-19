@@ -11,8 +11,8 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 const outboxClaimBatch = 32

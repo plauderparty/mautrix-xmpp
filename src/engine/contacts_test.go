@@ -8,10 +8,11 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts/roster"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 type contactMemoryStore struct {
@@ -192,8 +193,8 @@ func TestExternalRosterRemovalResetsAcceptedContactAndNotifiesSink(t *testing.T)
 		*rec = contacts.NewFromRoster(peer)
 	})
 	push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-1")
-	query := xmppwire.New(xmppwire.NSRoster, "query")
-	query.Add(xmppwire.New(xmppwire.NSRoster, "item").SetAttr("jid", peer.String()).SetAttr("subscription", "remove"))
+	query := xmppwire.New(roster.NSRoster, "query")
+	query.Add(xmppwire.New(roster.NSRoster, "item").SetAttr("jid", peer.String()).SetAttr("subscription", "remove"))
 	push.Add(query)
 	if !eng.handleRosterPush(context.Background(), conn, push) {
 		t.Fatal("roster push was not handled")

@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking"
+	xep0191 "github.com/mautrix-xmpp/mautrix-xmpp/src/features/blocking/xep0191"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 type blockingTestServer struct {
@@ -52,7 +53,7 @@ func (s *blockingTestServer) apply(container *xmppwire.Element, block bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, child := range container.Children {
-		if child.Name.Space != xmppwire.NSBlocking || child.Name.Local != "item" {
+		if child.Name.Space != xep0191.NSBlocking || child.Name.Local != "item" {
 			continue
 		}
 		jid, err := identity.ParseJID(child.Attr("jid"))
@@ -87,10 +88,10 @@ func newBlockingTestConn(supported bool) (*fakeConn, *blockingTestServer) {
 		case stanza.Child(xmppwire.NSDiscoInfo, "query") != nil:
 			query := xmppwire.New(xmppwire.NSDiscoInfo, "query")
 			if server.supported {
-				query.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", string(xmppwire.NSBlocking)))
+				query.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", string(xep0191.NSBlocking)))
 			}
 			reply.Add(query)
-		case stanza.Child(xmppwire.NSBlocking, "blocklist") != nil:
+		case stanza.Child(xep0191.NSBlocking, "blocklist") != nil:
 			server.mu.Lock()
 			server.blocklistRequests++
 			gate := server.blocklistGate
@@ -100,9 +101,9 @@ func newBlockingTestConn(supported bool) (*fakeConn, *blockingTestServer) {
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
-			list := xmppwire.New(xmppwire.NSBlocking, "blocklist")
+			list := xmppwire.New(xep0191.NSBlocking, "blocklist")
 			for _, key := range keys {
-				list.Add(xmppwire.New(xmppwire.NSBlocking, "item").SetAttr("jid", server.blocks[key].String()))
+				list.Add(xmppwire.New(xep0191.NSBlocking, "item").SetAttr("jid", server.blocks[key].String()))
 			}
 			server.mu.Unlock()
 			if started != nil {
@@ -112,10 +113,10 @@ func newBlockingTestConn(supported bool) (*fakeConn, *blockingTestServer) {
 				<-gate
 			}
 			reply.Add(list)
-		case stanza.Child(xmppwire.NSBlocking, "block") != nil:
-			server.apply(stanza.Child(xmppwire.NSBlocking, "block"), true)
-		case stanza.Child(xmppwire.NSBlocking, "unblock") != nil:
-			server.apply(stanza.Child(xmppwire.NSBlocking, "unblock"), false)
+		case stanza.Child(xep0191.NSBlocking, "block") != nil:
+			server.apply(stanza.Child(xep0191.NSBlocking, "block"), true)
+		case stanza.Child(xep0191.NSBlocking, "unblock") != nil:
+			server.apply(stanza.Child(xep0191.NSBlocking, "unblock"), false)
 		default:
 			return
 		}
@@ -432,8 +433,8 @@ func TestPushConflictWithPendingUnblockReconcilesAgain(t *testing.T) {
 	e.blockNotifyMu.Unlock()
 	push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-conflict").
 		SetAttr("from", account.Bare().String())
-	blockEl := xmppwire.New(xmppwire.NSBlocking, "block")
-	blockEl.Add(xmppwire.New(xmppwire.NSBlocking, "item").SetAttr("jid", peer.String()))
+	blockEl := xmppwire.New(xep0191.NSBlocking, "block")
+	blockEl.Add(xmppwire.New(xep0191.NSBlocking, "item").SetAttr("jid", peer.String()))
 	push.Add(blockEl)
 	conn.in <- push
 	eventually(t, "conflicting push acknowledged", func() bool {
@@ -501,8 +502,8 @@ func TestXEP0191ServerPushUpdatesBlockState(t *testing.T) {
 		if block {
 			action = "block"
 		}
-		el := xmppwire.New(xmppwire.NSBlocking, action)
-		el.Add(xmppwire.New(xmppwire.NSBlocking, "item").SetAttr("jid", peer.String()))
+		el := xmppwire.New(xep0191.NSBlocking, action)
+		el.Add(xmppwire.New(xep0191.NSBlocking, "item").SetAttr("jid", peer.String()))
 		iq.Add(el)
 		return iq
 	}

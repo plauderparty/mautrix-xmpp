@@ -22,7 +22,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppclient"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/client"
 )
 
 type XMPPClient struct {

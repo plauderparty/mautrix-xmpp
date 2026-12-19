@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func TestLiveSessionNegotiatesTLSBindSMAndCarbons(t *testing.T) {

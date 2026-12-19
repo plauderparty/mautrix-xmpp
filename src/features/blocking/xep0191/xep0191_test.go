@@ -1,10 +1,11 @@
-package xmppwire
+package xep0191
 
 import (
 	"fmt"
 	"testing"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	wire "github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func TestBlockingBuildAndDecode(t *testing.T) {
@@ -29,11 +30,11 @@ func TestBlockingBuildAndDecode(t *testing.T) {
 		t.Fatalf("blocklist IQ = %#v", list)
 	}
 
-	result := New(NSClient, "iq").SetAttr("type", "result").SetAttr("id", "list-1")
-	bl := New(NSBlocking, "blocklist")
-	bl.Add(New(NSBlocking, "item").SetAttr("jid", "Peer@Example.org"))
-	bl.Add(New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
-	bl.Add(New(NSBlocking, "item").SetAttr("jid", "example.net"))
+	result := wire.New(wire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", "list-1")
+	bl := wire.New(NSBlocking, "blocklist")
+	bl.Add(wire.New(NSBlocking, "item").SetAttr("jid", "Peer@Example.org"))
+	bl.Add(wire.New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
+	bl.Add(wire.New(NSBlocking, "item").SetAttr("jid", "example.net"))
 	result.Add(bl)
 	decoded, err := DecodeBlocklist(result)
 	if err != nil {
@@ -45,17 +46,17 @@ func TestBlockingBuildAndDecode(t *testing.T) {
 }
 
 func TestBlockingDecodePush(t *testing.T) {
-	push := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-1")
-	block := New(NSBlocking, "block")
-	block.Add(New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
+	push := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-1")
+	block := wire.New(NSBlocking, "block")
+	block.Add(wire.New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
 	push.Add(block)
 	decoded, handled, err := DecodeBlockingPush(push)
 	if err != nil || !handled || decoded == nil || !decoded.Block || len(decoded.JIDs) != 1 {
 		t.Fatalf("decode push = %#v, handled=%v, err=%v", decoded, handled, err)
 	}
-	unblock := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-2")
-	u := New(NSBlocking, "unblock")
-	u.Add(New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
+	unblock := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "push-2")
+	u := wire.New(NSBlocking, "unblock")
+	u.Add(wire.New(NSBlocking, "item").SetAttr("jid", "peer@example.org"))
 	unblock.Add(u)
 	decoded, handled, err = DecodeBlockingPush(unblock)
 	if err != nil || !handled || decoded == nil || decoded.Block {
@@ -64,35 +65,35 @@ func TestBlockingDecodePush(t *testing.T) {
 }
 
 func TestBlockingRejectsMalformedInput(t *testing.T) {
-	for _, iq := range []*Element{
+	for _, iq := range []*wire.Element{
 		nil,
-		New(NSClient, "iq").SetAttr("type", "result"),
+		wire.New(wire.NSClient, "iq").SetAttr("type", "result"),
 	} {
 		if _, err := DecodeBlocklist(iq); err == nil {
 			t.Errorf("DecodeBlocklist(%#v) accepted", iq)
 		}
 	}
-	badList := New(NSClient, "iq").SetAttr("type", "result")
-	bl := New(NSBlocking, "blocklist")
-	bl.Add(New(NSBlocking, "item").SetAttr("jid", "bad jid"))
+	badList := wire.New(wire.NSClient, "iq").SetAttr("type", "result")
+	bl := wire.New(NSBlocking, "blocklist")
+	bl.Add(wire.New(NSBlocking, "item").SetAttr("jid", "bad jid"))
 	badList.Add(bl)
 	if _, err := DecodeBlocklist(badList); err == nil {
 		t.Fatal("invalid JID in blocklist accepted")
 	}
 
-	badPush := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", "p")
-	badPush.Add(New(NSBlocking, "block"))
+	badPush := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "p")
+	badPush.Add(wire.New(NSBlocking, "block"))
 	if _, handled, err := DecodeBlockingPush(badPush); !handled || err == nil {
 		t.Fatalf("empty block push = handled=%v err=%v", handled, err)
 	}
-	multiple := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", "p")
-	multiple.Add(New(NSBlocking, "block"), New(NSBlocking, "unblock"))
+	multiple := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", "p")
+	multiple.Add(wire.New(NSBlocking, "block"), wire.New(NSBlocking, "unblock"))
 	if _, handled, err := DecodeBlockingPush(multiple); !handled || err == nil {
 		t.Fatalf("multiple blocking push = handled=%v err=%v", handled, err)
 	}
-	tooMany := New(NSBlocking, "blocklist")
+	tooMany := wire.New(NSBlocking, "blocklist")
 	for i := 0; i <= MaxBlocklistItems; i++ {
-		tooMany.Add(New(NSBlocking, "item").SetAttr("jid", fmt.Sprintf("user%d@example.org", i)))
+		tooMany.Add(wire.New(NSBlocking, "item").SetAttr("jid", fmt.Sprintf("user%d@example.org", i)))
 	}
 	if _, err := decodeBlockingItems(tooMany); err == nil {
 		t.Fatal("oversized block list accepted")

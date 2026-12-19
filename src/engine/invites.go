@@ -7,7 +7,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func (e *Engine) handleMUCInvite(ctx context.Context, conn Connection, invite *xmppwire.MUCInvite, stanza *xmppwire.Element) error {

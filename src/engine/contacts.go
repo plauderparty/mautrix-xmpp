@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts/roster"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func (e *Engine) contactStore() contacts.Store {
@@ -104,11 +105,11 @@ func (e *Engine) contactLoop(ctx context.Context, conn Connection) {
 func (e *Engine) fetchRoster(ctx context.Context) error {
 	queryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := e.RequestIQ(queryCtx, xmppwire.BuildRosterGet(randomID("roster-get")))
+	resp, err := e.RequestIQ(queryCtx, roster.BuildRosterGet(randomID("roster-get")))
 	if err != nil {
 		return err
 	}
-	items, err := xmppwire.DecodeRoster(resp)
+	items, err := roster.DecodeRoster(resp)
 	if err != nil {
 		return err
 	}
@@ -170,7 +171,7 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 			continue
 		}
 		if rec.NeedsAccept && rec.Accepted {
-			if err := conn.Send(ctx, xmppwire.BuildPresenceSubscription(rec.JID, "subscribed")); err != nil {
+			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribed")); err != nil {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to approve XMPP subscription; will retry")
 				continue
 			}
@@ -190,7 +191,7 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to add XMPP roster item; will retry")
 				continue
 			}
-			if err := conn.Send(ctx, xmppwire.BuildPresenceSubscription(rec.JID, "subscribe")); err != nil {
+			if err := conn.Send(ctx, roster.BuildPresenceSubscription(rec.JID, "subscribe")); err != nil {
 				e.log.Warn().Err(err).Str("jid", rec.JID.String()).Msg("Failed to request XMPP subscription; will retry")
 				continue
 			}
@@ -205,13 +206,13 @@ func (e *Engine) applyContacts(ctx context.Context, conn Connection) {
 }
 
 func (e *Engine) revokeContact(ctx context.Context, conn Connection, jid identity.JID) error {
-	if err := conn.Send(ctx, xmppwire.BuildPresenceSubscription(jid, "unsubscribe")); err != nil {
+	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribe")); err != nil {
 		return err
 	}
-	if err := conn.Send(ctx, xmppwire.BuildPresenceSubscription(jid, "unsubscribed")); err != nil {
+	if err := conn.Send(ctx, roster.BuildPresenceSubscription(jid, "unsubscribed")); err != nil {
 		return err
 	}
-	_, err := e.RequestIQ(ctx, xmppwire.BuildRosterRemove(randomID("roster-remove"), jid))
+	_, err := e.RequestIQ(ctx, roster.BuildRosterRemove(randomID("roster-remove"), jid))
 	if err != nil {
 		var iqErr *IQError
 		if errors.As(err, &iqErr) && (iqErr.Condition == "item-not-found" || iqErr.Condition == "feature-not-implemented") {
@@ -223,7 +224,7 @@ func (e *Engine) revokeContact(ctx context.Context, conn Connection, jid identit
 }
 
 func (e *Engine) ensureRosterItem(ctx context.Context, jid identity.JID) error {
-	_, err := e.RequestIQ(ctx, xmppwire.BuildRosterSet(randomID("roster-set"), jid))
+	_, err := e.RequestIQ(ctx, roster.BuildRosterSet(randomID("roster-set"), jid))
 	if err != nil {
 		return err
 	}
@@ -231,7 +232,7 @@ func (e *Engine) ensureRosterItem(ctx context.Context, jid identity.JID) error {
 }
 
 func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *xmppwire.Element) bool {
-	if stanza.Attr("type") != "set" || stanza.Child(xmppwire.NSRoster, "query") == nil {
+	if stanza.Attr("type") != "set" || stanza.Child(roster.NSRoster, "query") == nil {
 		return false
 	}
 	if !e.validRosterSender(stanza.Attr("from")) {
@@ -241,7 +242,7 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 		}
 		return true
 	}
-	items, err := xmppwire.DecodeRoster(stanza)
+	items, err := roster.DecodeRoster(stanza)
 	if err == nil && len(items) != 1 {
 		err = errors.New("roster push must contain exactly one item")
 	}
@@ -306,7 +307,7 @@ func (e *Engine) validRosterSender(from string) bool {
 }
 
 func (e *Engine) handleSubscriptionPresence(ctx context.Context, stanza *xmppwire.Element) bool {
-	jid, kind, ok := xmppwire.DecodeSubscriptionPresence(stanza)
+	jid, kind, ok := roster.DecodeSubscriptionPresence(stanza)
 	if !ok || jid.EqualBare(e.cfg.Account) {
 		return false
 	}

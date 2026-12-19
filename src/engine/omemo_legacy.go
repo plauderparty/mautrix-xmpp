@@ -7,7 +7,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func (e *Engine) omemoFetchLegacyDevices(ctx context.Context, jid identity.JID) ([]uint32, error) {

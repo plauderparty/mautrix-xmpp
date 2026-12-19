@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 func TestRequestIQFromAcceptsMissingSenderOnlyForOwnAccount(t *testing.T) {

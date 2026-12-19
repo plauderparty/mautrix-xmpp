@@ -1,4 +1,7 @@
-package xmppwire
+// Package xep0191 encodes and decodes the XEP-0191 block list protocol.
+// It is a pure XML adapter: policy, durable pending changes and enforcement
+// live in the parent blocking package and in the account engine.
+package xep0191
 
 import (
 	"errors"
@@ -6,7 +9,11 @@ import (
 	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	wire "github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
+
+// NSBlocking is the XEP-0191 blocking namespace.
+const NSBlocking = "urn:xmpp:blocking"
 
 // MaxBlocklistItems bounds the number of JIDs accepted from one server
 // response or push. It matches the bridge's local safety limit and prevents a
@@ -20,30 +27,30 @@ type BlockingPush struct {
 }
 
 // BuildBlocklistGet requests the account's server-side block list.
-func BuildBlocklistGet(id string) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
-	iq.Add(New(NSBlocking, "blocklist"))
+func BuildBlocklistGet(id string) *wire.Element {
+	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	iq.Add(wire.New(NSBlocking, "blocklist"))
 	return iq
 }
 
 // BuildBlock requests server-side blocks for the given JIDs.
-func BuildBlock(id string, jids []identity.JID) *Element {
+func BuildBlock(id string, jids []identity.JID) *wire.Element {
 	return buildBlockingSet(id, "block", jids)
 }
 
 // BuildUnblock requests server-side unblocks for the given JIDs.
-func BuildUnblock(id string, jids []identity.JID) *Element {
+func BuildUnblock(id string, jids []identity.JID) *wire.Element {
 	return buildBlockingSet(id, "unblock", jids)
 }
 
-func buildBlockingSet(id, action string, jids []identity.JID) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
-	container := New(NSBlocking, action)
+func buildBlockingSet(id, action string, jids []identity.JID) *wire.Element {
+	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	container := wire.New(NSBlocking, action)
 	for _, jid := range jids {
 		if jid.IsZero() {
 			continue
 		}
-		container.Add(New(NSBlocking, "item").SetAttr("jid", jid.String()))
+		container.Add(wire.New(NSBlocking, "item").SetAttr("jid", jid.String()))
 	}
 	iq.Add(container)
 	return iq
@@ -51,7 +58,7 @@ func buildBlockingSet(id, action string, jids []identity.JID) *Element {
 
 // DecodeBlocklist parses an XEP-0191 blocklist IQ result. The blocklist element
 // must be present; an empty block list is valid.
-func DecodeBlocklist(iq *Element) ([]identity.JID, error) {
+func DecodeBlocklist(iq *wire.Element) ([]identity.JID, error) {
 	if iq == nil {
 		return nil, errors.New("blocklist response is nil")
 	}
@@ -65,12 +72,12 @@ func DecodeBlocklist(iq *Element) ([]identity.JID, error) {
 // DecodeBlockingPush recognises a server-originated XEP-0191 IQ set. handled
 // is true when the stanza contains a blocking namespace child, even if the
 // push is malformed, so the caller can return a protocol error.
-func DecodeBlockingPush(iq *Element) (push *BlockingPush, handled bool, err error) {
+func DecodeBlockingPush(iq *wire.Element) (push *BlockingPush, handled bool, err error) {
 	if iq == nil || iq.Name.Local != "iq" || iq.Attr("type") != "set" {
 		return nil, false, nil
 	}
 	var action string
-	var container *Element
+	var container *wire.Element
 	count := 0
 	for _, child := range iq.Children {
 		if child.Name.Space != NSBlocking || (child.Name.Local != "block" && child.Name.Local != "unblock") {
@@ -98,7 +105,7 @@ func DecodeBlockingPush(iq *Element) (push *BlockingPush, handled bool, err erro
 	return &BlockingPush{Block: action == "block", JIDs: items}, true, nil
 }
 
-func decodeBlockingItems(container *Element) ([]identity.JID, error) {
+func decodeBlockingItems(container *wire.Element) ([]identity.JID, error) {
 	var out []identity.JID
 	seen := make(map[string]struct{})
 	for _, child := range container.Children {

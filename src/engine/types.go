@@ -16,7 +16,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 )
 
 // Connection and Dialer are aliases of the transport boundary package so the

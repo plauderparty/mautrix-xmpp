@@ -11,8 +11,8 @@ import (
 
 	"mellium.im/xmpp"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppconn"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmppwire"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 var (

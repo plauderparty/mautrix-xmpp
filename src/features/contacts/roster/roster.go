@@ -1,9 +1,12 @@
-package xmppwire
+// Package roster encodes and decodes RFC 6121 roster and subscription stanzas.
+// Policy and durable operations live in contacts and the account engine.
+package roster
 
 import (
 	"errors"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	wire "github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
 // NSRoster is the RFC 6121 roster namespace.
@@ -18,39 +21,39 @@ type RosterItem struct {
 }
 
 // BuildRosterGet requests the complete roster.
-func BuildRosterGet(id string) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
-	iq.Add(New(NSRoster, "query"))
+func BuildRosterGet(id string) *wire.Element {
+	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "get").SetAttr("id", id)
+	iq.Add(wire.New(NSRoster, "query"))
 	return iq
 }
 
 // BuildRosterSet adds or updates a roster item. The server owns the resulting
 // subscription state, so this stanza deliberately sets no subscription attrs.
-func BuildRosterSet(id string, jid identity.JID) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
-	query := New(NSRoster, "query")
-	query.Add(New(NSRoster, "item").SetAttr("jid", jid.Bare().String()))
+func BuildRosterSet(id string, jid identity.JID) *wire.Element {
+	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	query := wire.New(NSRoster, "query")
+	query.Add(wire.New(NSRoster, "item").SetAttr("jid", jid.Bare().String()))
 	iq.Add(query)
 	return iq
 }
 
 // BuildRosterRemove asks the server to remove the item and its subscriptions.
-func BuildRosterRemove(id string, jid identity.JID) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
-	query := New(NSRoster, "query")
-	query.Add(New(NSRoster, "item").SetAttr("jid", jid.Bare().String()).SetAttr("subscription", "remove"))
+func BuildRosterRemove(id string, jid identity.JID) *wire.Element {
+	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+	query := wire.New(NSRoster, "query")
+	query.Add(wire.New(NSRoster, "item").SetAttr("jid", jid.Bare().String()).SetAttr("subscription", "remove"))
 	iq.Add(query)
 	return iq
 }
 
 // BuildPresenceSubscription builds the four RFC 6121 subscription presences.
-func BuildPresenceSubscription(jid identity.JID, kind string) *Element {
-	return New(NSClient, "presence").SetAttr("to", jid.Bare().String()).SetAttr("type", kind)
+func BuildPresenceSubscription(jid identity.JID, kind string) *wire.Element {
+	return wire.New(wire.NSClient, "presence").SetAttr("to", jid.Bare().String()).SetAttr("type", kind)
 }
 
 // DecodeRoster parses a roster query or push. It requires the roster namespace
 // so an extension named "query" cannot be mistaken for the contact list.
-func DecodeRoster(element *Element) ([]RosterItem, error) {
+func DecodeRoster(element *wire.Element) ([]RosterItem, error) {
 	if element == nil {
 		return nil, errors.New("nil roster element")
 	}
@@ -83,7 +86,7 @@ func DecodeRoster(element *Element) ([]RosterItem, error) {
 
 // DecodeSubscriptionPresence returns the peer and subscription type for one of
 // the four presence subscription stanzas. It rejects MUC and directed presence.
-func DecodeSubscriptionPresence(element *Element) (identity.JID, string, bool) {
+func DecodeSubscriptionPresence(element *wire.Element) (identity.JID, string, bool) {
 	if element == nil || element.Name.Local != "presence" {
 		return identity.JID{}, "", false
 	}

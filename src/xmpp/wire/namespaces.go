@@ -18,7 +18,6 @@ const (
 	NSRetract1         = "urn:xmpp:message-retract:1"
 	NSRetract0         = "urn:xmpp:message-retract:0"
 	NSCarbons          = "urn:xmpp:carbons:2"
-	NSBlocking         = "urn:xmpp:blocking"
 	NSForward          = "urn:xmpp:forward:0"
 	NSMAM              = "urn:xmpp:mam:2"
 	NSMAMRSM           = "http://jabber.org/protocol/rsm"

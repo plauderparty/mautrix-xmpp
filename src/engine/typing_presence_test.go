@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
@@ -205,5 +206,104 @@ func TestTypingCoalescesLatestStateAndClearsOnDisconnect(t *testing.T) {
 	defer e.typingMu.Unlock()
 	if len(e.typingPending) != 0 || e.typingConn != nil {
 		t.Fatalf("disconnect retained typing state: %+v", e.typingPending)
+	}
+}
+
+func TestRosterPresenceForwardsTransitionsAndForget(t *testing.T) {
+	conn := newFakeConn()
+	e, _, sink, _ := newTestEngine(conn)
+	cancel, _ := startEngine(t, e)
+	defer cancel()
+	waitConnected(t, e)
+
+	conn.in <- parseWire(t, `<presence xmlns="jabber:client" from="peer@example.org/phone"><show>away</show><status>lunch</status><priority>5</priority></presence>`)
+	eventually(t, "away presence sink event", func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return len(sink.rosterPresence) == 1
+	})
+	sink.mu.Lock()
+	first := sink.rosterPresence[0]
+	sink.mu.Unlock()
+	if first.jid != "peer@example.org" || !first.summary.Known || !first.summary.Online || first.summary.Show != "away" || first.summary.Status != "lunch" {
+		t.Fatalf("first presence event = %+v", first)
+	}
+
+	// A second resource removed must keep the peer online and must not emit a
+	// disconnect transition.
+	conn.in <- parseWire(t, `<presence from="peer@example.org/laptop" type="unavailable"/>`)
+	conn.in <- parseWire(t, `<presence from="peer@example.org/phone" type="unavailable"/>`)
+	eventually(t, "offline presence sink event", func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.rosterPresence) < 2 {
+			return false
+		}
+		last := sink.rosterPresence[len(sink.rosterPresence)-1]
+		return last.summary.Known && !last.summary.Online
+	})
+
+	conn.in <- parseWire(t, `<presence from="peer@example.org/phone"/>`)
+	eventually(t, "relogin presence", func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		last := sink.rosterPresence[len(sink.rosterPresence)-1]
+		return last.summary.Online
+	})
+	e.forgetPresence(context.Background(), peer)
+	eventually(t, "forgotten presence event", func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		last := sink.rosterPresence[len(sink.rosterPresence)-1]
+		return !last.summary.Known
+	})
+}
+
+func TestOwnPresenceUpdatesUseAvailableAwayStanza(t *testing.T) {
+	conn := newFakeConn()
+	e, _, _, _ := newTestEngine(conn)
+	cancel, _ := startEngine(t, e)
+	defer cancel()
+	waitConnected(t, e)
+
+	e.SetOwnPresence(presence.Options{Show: "away", Status: "from matrix"})
+	select {
+	case stanza := <-conn.sent:
+		if stanza.Name.Local != "presence" || stanza.Attr("type") != "" {
+			t.Fatalf("presence stanza = %#v", stanza)
+		}
+		show := stanza.Child(xmppwire.NSClient, "show")
+		status := stanza.Child(xmppwire.NSClient, "status")
+		if show == nil || show.Text != "away" || status == nil || status.Text != "from matrix" {
+			t.Fatalf("away presence = %#v", stanza)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("away presence was not sent")
+	}
+	// Repeating the same desired state must not spam the stream.
+	e.SetOwnPresence(presence.Options{Show: "away", Status: "from matrix"})
+	select {
+	case stanza := <-conn.sent:
+		t.Fatalf("unchanged presence was resent: %#v", stanza)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestOwnPresenceDesiredStateSurvivesOfflineUntilConnect(t *testing.T) {
+	conn := newFakeConn()
+	e, _, _, _ := newTestEngine(conn)
+	e.SetOwnPresence(presence.Options{Show: "away", Priority: 3})
+	cancel, _ := startEngine(t, e)
+	defer cancel()
+	waitConnected(t, e)
+	select {
+	case stanza := <-conn.sent:
+		show := stanza.Child(xmppwire.NSClient, "show")
+		priority := stanza.Child(xmppwire.NSClient, "priority")
+		if show == nil || show.Text != "away" || priority == nil || priority.Text != "3" {
+			t.Fatalf("desired presence = %#v", stanza)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("desired presence was not applied after connect")
 	}
 }

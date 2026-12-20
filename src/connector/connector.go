@@ -6,13 +6,16 @@ package connector
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	up "go.mau.fi/util/configupgrade"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/store"
@@ -30,8 +33,22 @@ type Connector struct {
 	manageBotAvatar bool
 	lifecycleWake   chan struct{}
 
-	decisions    *decisionManager
-	userLanguage languagePreferenceCache
+	decisions     *decisionManager
+	userLanguage  languagePreferenceCache
+	presenceModes presenceModeCache
+
+	rosterPresenceMu   sync.Mutex
+	rosterSources      map[string]map[string]presence.Summary
+	rosterDesired      map[string]rosterPresenceTarget
+	rosterApplied      map[string]rosterPresenceTarget
+	rosterDirty        map[string]struct{}
+	rosterPresenceWake chan struct{}
+
+	matrixPresenceMu       sync.Mutex
+	matrixPresence         map[id.UserID]presence.MatrixState
+	matrixPresenceRooms    map[id.UserID]id.RoomID
+	matrixPresenceWake     chan struct{}
+	matrixPresenceInterval time.Duration
 
 	// Unused in production; tests replace these narrow seams to avoid network
 	// access while exercising login state transitions.
@@ -58,9 +75,19 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
 	c.lifecycleWake = make(chan struct{}, 1)
+	c.rosterPresenceWake = make(chan struct{}, 1)
+	c.rosterSources = make(map[string]map[string]presence.Summary)
+	c.rosterDesired = make(map[string]rosterPresenceTarget)
+	c.rosterApplied = make(map[string]rosterPresenceTarget)
+	c.rosterDirty = make(map[string]struct{})
+	c.matrixPresence = make(map[id.UserID]presence.MatrixState)
+	c.matrixPresenceRooms = make(map[id.UserID]id.RoomID)
+	c.matrixPresenceWake = make(chan struct{}, 1)
+	c.matrixPresenceInterval = defaultMatrixPresencePollInterval
 	c.decisions = newDecisionManager(c)
 	c.installManagementRoomBot()
 	c.registerMatrixLifecycleObservers()
+	c.registerMatrixPresenceObserver()
 	if proc, ok := bridge.Commands.(*commands.Processor); ok {
 		c.registerCommands(proc)
 	}
@@ -88,6 +115,8 @@ func (c *Connector) Start(ctx context.Context) error {
 	}
 	c.ensureNetworkIcon(ctx)
 	go c.lifecycleLoop(ctx)
+	go c.rosterPresenceLoop(ctx)
+	go c.matrixPresenceLoop(ctx)
 	if cleaner, ok := any(c.Store).(reliability.ExpiredCleanup); ok {
 		go c.maintenanceLoop(ctx, cleaner)
 	}

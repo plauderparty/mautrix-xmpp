@@ -1,23 +1,41 @@
 # Presence and chat states
 
-The bridge keeps two separate notions of availability:
+The bridge synchronizes availability in both directions while keeping the
+XMPP account connected when Matrix reports the owner as offline or away.
 
-- **Own account presence:** while connected, the XMPP account advertises available
-  presence. `presence_show` (empty, `chat`, `away`, `xa` or `dnd`),
-  `presence_status` and `presence_priority` (-128 to 127) configure that
-  presence. It does not follow individual Matrix client activity, because the
-  XMPP account may also be used by other clients and must stay reachable while
-  the bridge is connected.
+- **Own account presence:** the XMPP account advertises presence automatically.
+  The bridge reads the owning Matrix user's presence from a room shared with
+  the bot (the management/bot room is preferred, otherwise the first joined
+  room containing the user). Matrix `online` maps to XMPP available, while
+  Matrix `unavailable` and `offline` map to an available XMPP stanza with
+  `<show>away</show>` (never `type="unavailable"`), so XMPP message routing is
+  not disrupted. The Matrix status message becomes the XMPP status when set.
+  Ephemeral `m.presence` events are used when the homeserver pushes them, with
+  a periodic presence poll (15 seconds) over a shared room as the fallback.
+- **Presence mode:** `!xmpp presence auto` follows Matrix automatically
+  (default), `!xmpp presence online` always advertises the configured baseline
+  available presence, and `!xmpp presence away` always advertises XMPP away.
+  The mode is stored per Matrix user and applies to all of that user's XMPP
+  accounts. `presence_show`, `presence_status` and `presence_priority` in the
+  connector config remain the baseline available presence for online/auto
+  modes.
 - **Roster contact presence:** presence received from accepted roster contacts
   is aggregated per bare JID and full resource. Priority selects the summary
   resource; any available resource makes the contact online. Unavailable
   presence removes only that resource, while bare-JID unavailable removes all
   resources. Data is bounded and discarded on a fresh connection until the
-  server replays it.
+  server replays it. Changes are forwarded asynchronously to Matrix: available
+  and chat shows become `online`, away/xa/dnd become `unavailable` with the
+  XMPP status as status text, and no available resource becomes `offline`.
+  Multiple XMPP logins for the same contact ghost are aggregated, preferring an
+  online resource by priority.
+- **Ghost updates are best-effort:** Matrix has no reliable appservice-ghost
+  presence API on every homeserver, and many Matrix clients do not display
+  presence for bridged users. Updates only apply to ghosts that already exist,
+  never create portals or fake presence with room messages/state, and are
+  retried on the next presence change if the homeserver rejects them.
 
-Matrix has no reliable appservice-ghost presence API, and most Matrix clients do
-not display presence for bridged users. The bridge therefore does not fake
-presence with messages or room state. Inspect cached roster availability with:
+Inspect cached roster availability without changing your own mode using:
 
 ```text
 !xmpp presence <contact-jid> [account-jid]

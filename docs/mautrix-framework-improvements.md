@@ -21,3 +21,13 @@ A framework method that explicitly resets or retires a direct portal's message-r
 `bridgev2` sends a hardcoded welcome message when a user invites the bot into a new management room. The `management_room_texts` config fields exist in the framework but are not used by the current release. The connector wraps the bridge bot intent in `src/connector/management_room.go` to replace the management-room welcome and send the regular user help menu immediately afterwards. The wrapper forwards `GetJoinedRooms` for the framework's unknown-room cleanup and replaces the framework `set-pl` handler because that handler type-asserts the bot intent to `*matrix.ASIntent`.
 
 A framework API for configuring management-room welcome messages, or a bot intent decorator that preserves optional interfaces and concrete-intent commands, would remove this workaround.
+
+## Presence observation and ghost presence
+
+`bridgev2.MatrixAPI` has no presence methods. The connector reads the owner's
+presence and writes ghost presence through concrete `matrix.ASIntent` clients
+(`GetPresence`/`SetPresence`) and observes ephemeral `m.presence` events through
+the concrete event processor where homeservers deliver them, falling back to
+polling a shared room's presence. A framework API for user presence observation
+and ghost presence updates, plus a supported source for Matrix user presence,
+would remove these assertions and the polling fallback.

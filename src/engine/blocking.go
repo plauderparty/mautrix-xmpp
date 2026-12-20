@@ -204,7 +204,7 @@ func (e *Engine) SetBlocked(ctx context.Context, jid identity.JID, block bool) e
 		return err
 	}
 	if block && changed {
-		e.forgetPresence(jid)
+		e.forgetPresence(ctx, jid)
 	}
 	if needsSync {
 		e.signalBlockSync()

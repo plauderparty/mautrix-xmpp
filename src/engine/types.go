@@ -14,6 +14,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
@@ -59,6 +60,15 @@ type NameSink interface {
 // remove=true means the room no longer advertises an avatar.
 type AvatarSink interface {
 	HandleMUCAvatar(ctx context.Context, room identity.JID, data []byte, mimeType string, remove bool) error
+}
+
+// RosterPresenceSink is optionally implemented by a Sink to receive changes to
+// aggregated XMPP roster contact availability. A summary with Known=false means
+// the contact is no longer tracked (removed, blocked or reset). Implementations
+// must queue their work and return promptly; callbacks run on the receive loop
+// and must not perform blocking network I/O.
+type RosterPresenceSink interface {
+	HandleRosterPresence(ctx context.Context, jid identity.JID, summary presence.Summary) error
 }
 
 // StateSink is optionally implemented by a Sink to receive connection status.
@@ -227,7 +237,11 @@ const (
 // Config contains per-account runtime policy. Zero durations receive safe
 // defaults in New.
 type Config struct {
-	Account      identity.JID
+	Account identity.JID
+	// Presence is the baseline available presence configured for the account.
+	// Initial transport presence uses it, and dynamic own-presence updates
+	// override it when different.
+	Presence     presence.Options
 	AllowRealJID bool
 	AllowHTTP    bool
 	AutoReceipts bool

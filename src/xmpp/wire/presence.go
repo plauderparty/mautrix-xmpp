@@ -60,24 +60,22 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 	return info, nil
 }
 
-// PresenceOptions configures the bridge account's own availability.
-type PresenceOptions struct {
-	Show     string
-	Status   string
-	Priority int
-}
+// PresenceOptions configures the bridge account's own availability. It is an
+// alias of the protocol-neutral presence options so the engine and transport
+// share one normalized representation.
+type PresenceOptions = presence.Options
 
 // BuildPresenceOptions sends initial or updated available presence with the
 // optional show, status and nonzero priority fields.
 func BuildPresenceOptions(opts PresenceOptions) *Element {
+	opts = presence.NormalizeOptions(opts)
 	out := New(NSClient, "presence")
-	if status := presence.NormalizeStatus(opts.Status); status != "" {
-		out.Add(WithText(NSClient, "status", status))
+	if opts.Status != "" {
+		out.Add(WithText(NSClient, "status", opts.Status))
 	}
-	if show := presence.NormalizeShow(opts.Show); show != "" {
-		out.Add(WithText(NSClient, "show", show))
+	if opts.Show != "" {
+		out.Add(WithText(NSClient, "show", opts.Show))
 	}
-	opts.Priority = max(-128, min(127, opts.Priority))
 	if opts.Priority != 0 {
 		out.Add(WithText(NSClient, "priority", strconv.Itoa(opts.Priority)))
 	}

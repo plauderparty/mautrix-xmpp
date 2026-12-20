@@ -193,18 +193,23 @@ var germanCatalog = Catalog{
 	KeyOMEMOCouldNotReset:            Text("OMEMO-Gerät {jid}/{device} konnte nicht zurückgesetzt werden: {error}"),
 	KeyOMEMOResetDone:                Plural("count", "Die fixierte OMEMO-Sitzung und Identität für {jid}/{device} wurde auf {count} Konto vergessen. Die nächste Nachricht fixiert es wieder als nicht vertrauenswürdiges Gerät.", "Die fixierte OMEMO-Sitzung und Identität für {jid}/{device} wurde auf {count} Konten vergessen. Die nächste Nachricht fixiert es wieder als nicht vertrauenswürdiges Gerät."),
 
-	KeyPresenceUsage:       Text("Verwendung: presence <einfache Kontakt-JID> [einfache Konto-JID]"),
-	KeyPresenceInvalid:     Text("Gib eine einfache Kontakt-JID ein."),
-	KeyPresenceUnknown:     Text("offline oder noch nicht beobachtet (der Kontakt muss in der XMPP-Kontaktliste stehen und Präsenz teilen)"),
-	KeyPresenceOffline:     Text("offline"),
-	KeyPresenceOnline:      Text("online ({show}, Priorität {priority}"),
-	KeyPresenceResources:   Plural("count", ", {count} Ressource", ", {count} Ressourcen"),
-	KeyPresenceShowChat:    Text("frei zum Chatten"),
-	KeyPresenceShowAway:    Text("abwesend"),
-	KeyPresenceShowXA:      Text("länger abwesend"),
-	KeyPresenceShowDND:     Text("nicht stören"),
-	KeyPresenceShowDefault: Text("verfügbar"),
-	KeyPresencePrefix:      Text("**{account}** → `{peer}`: "),
+	KeyPresenceUsage:          Text("Verwendung: presence <einfache Kontakt-JID> [einfache Konto-JID] | presence <auto|online|away>"),
+	KeyPresenceInvalid:        Text("Gib eine einfache Kontakt-JID oder den Präsenzmodus auto, online oder away ein."),
+	KeyPresenceUnknown:        Text("offline oder noch nicht beobachtet (der Kontakt muss in der XMPP-Kontaktliste stehen und Präsenz teilen)"),
+	KeyPresenceOffline:        Text("offline"),
+	KeyPresenceOnline:         Text("online ({show}, Priorität {priority}"),
+	KeyPresenceResources:      Plural("count", ", {count} Ressource", ", {count} Ressourcen"),
+	KeyPresenceShowChat:       Text("frei zum Chatten"),
+	KeyPresenceShowAway:       Text("abwesend"),
+	KeyPresenceShowXA:         Text("länger abwesend"),
+	KeyPresenceShowDND:        Text("nicht stören"),
+	KeyPresenceShowDefault:    Text("verfügbar"),
+	KeyPresencePrefix:         Text("**{account}** → `{peer}`: "),
+	KeyPresenceModeSet:        Text("Der Präsenzmodus ist jetzt {mode}."),
+	KeyPresenceModeSaveFailed: Text("Dein Präsenzmodus konnte nicht gespeichert werden. Bitte versuche es erneut."),
+	KeyPresenceModeAuto:       Text("automatisch (folgt deiner Matrix-Präsenz)"),
+	KeyPresenceModeOnline:     Text("immer online"),
+	KeyPresenceModeAway:       Text("immer abwesend"),
 
 	KeyBlockContactRequest:     Text("Das XMPP-Konto {account} hat eine Kontaktanfrage von {person} erhalten. Starte einen Chat mit {person} oder öffne die Nachrichtenanfrage, um sie anzunehmen; eingehende Nachrichten dieses Kontakts bleiben bis dahin ausstehend."),
 	KeyBlockStillBlocked:       Text("Das XMPP-Konto {account} blockiert {person} weiterhin, weil ein anderer Blockeintrag gilt, etwa eine serverseitige Domain- oder vollständige Adresssperre."),
@@ -354,9 +359,12 @@ var germanCatalog = Catalog{
 		"- `chat|mode <einfache Peer-JID> [auto|encrypted|plaintext] [Konto-JID]`: die Verschlüsselungsrichtlinie für einen Direktchat anzeigen oder setzen.\n\n" +
 		"Die Konto-JID ist optional, wenn nur ein XMPP-Konto angemeldet ist. Gib die einfache JID an, wenn mehrere Konten " +
 		"angemeldet sind. Details werden privat in deinem Chat mit dem Bridge-Bot zugestellt."),
-	HelpSummaryKey("presence"): Text("Die zwischengespeicherte XMPP-Präsenz eines Kontakts aus der Kontaktliste anzeigen."),
-	HelpDetailsKey("presence"): Text("Der Kontakt muss als einfache JID in der XMPP-Kontaktliste stehen und Präsenz teilen. Wenn die optionale Konto-JID " +
-		"weggelassen wird, wird die Präsenz für alle angemeldeten XMPP-Konten angezeigt."),
+	HelpSummaryKey("presence"): Text("Die zwischengespeicherte XMPP-Präsenz eines Kontakts anzeigen oder festlegen, wie deine eigene XMPP-Präsenz gemeldet wird."),
+	HelpDetailsKey("presence"): Text("Mit einer einfachen Kontakt-JID wird die zwischengespeicherte XMPP-Präsenz dieses Kontakts aus der Kontaktliste angezeigt. " +
+		"Der Kontakt muss in der XMPP-Kontaktliste stehen und Präsenz teilen; wenn die optionale Konto-JID weggelassen wird, wird die Präsenz für alle " +
+		"angemeldeten XMPP-Konten angezeigt.\n\nVerwende `presence auto`, um deiner Matrix-Präsenz automatisch zu folgen, oder `presence online` / " +
+		"`presence away`, um auf XMPP immer online oder abwesend zu melden. Matrix offline oder nicht verfügbar wird als XMPP abwesend und nicht " +
+		"als nicht verfügbar gemeldet."),
 	HelpSummaryKey("bridge"):             Text("Einen bestehenden Chat im entfernten Netzwerk mit diesem Matrix-Raum verbinden."),
 	HelpDetailsKey("bridge"):             Text("Die Chat-ID ist die interne XMPP-Portalkennung. Erfordert die Berechtigung zum Verbinden von Räumen."),
 	HelpSummaryKey("unbridge"):           Text("Die Verbindung des aktuellen Portalraums trennen."),

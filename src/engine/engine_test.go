@@ -17,6 +17,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
@@ -144,12 +145,25 @@ type collectingSink struct {
 	events         []*messaging.Event
 	typingEvents   []*messaging.Event
 	groupPresences []*groups.Presence
+	rosterPresence []rosterPresenceEvent
 	blockChanges   []BlockChange
 	fail           int
 	ch             chan struct{}
 }
 
 func newSink() *collectingSink { return &collectingSink{ch: make(chan struct{}, 32)} }
+
+type rosterPresenceEvent struct {
+	jid     string
+	summary presence.Summary
+}
+
+func (s *collectingSink) HandleRosterPresence(_ context.Context, jid identity.JID, summary presence.Summary) error {
+	s.mu.Lock()
+	s.rosterPresence = append(s.rosterPresence, rosterPresenceEvent{jid: jid.Bare().String(), summary: summary})
+	s.mu.Unlock()
+	return nil
+}
 
 func (s *collectingSink) HandleBlocklistChanges(_ context.Context, changes []BlockChange) error {
 	s.mu.Lock()

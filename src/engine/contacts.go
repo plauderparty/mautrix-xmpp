@@ -52,7 +52,7 @@ func (e *Engine) RemoveContact(ctx context.Context, jid identity.JID) error {
 	if err != nil {
 		return fmt.Errorf("remove XMPP contact: %w", err)
 	}
-	e.forgetPresence(jid)
+	e.forgetPresence(ctx, jid)
 	e.signalContacts()
 	return nil
 }
@@ -276,8 +276,8 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 				e.log.Warn().Err(err).Str("jid", item.JID.String()).Msg("Failed to apply XMPP roster push")
 				continue
 			}
-			if item.Subscription == "remove" {
-				e.forgetPresence(item.JID)
+			if item.Subscription == "remove" || (item.Subscription != "to" && item.Subscription != "both") {
+				e.forgetPresence(ctx, item.JID)
 			}
 			if existed && wasAccepted && item.Subscription == "remove" {
 				if sink, ok := e.sink.(ContactSink); ok {
@@ -333,6 +333,9 @@ func (e *Engine) handleSubscriptionPresence(ctx context.Context, stanza *xmppwir
 	if err != nil {
 		e.log.Warn().Err(err).Str("jid", jid.String()).Msg("Failed to persist XMPP subscription presence")
 		return true
+	}
+	if kind == "unsubscribed" {
+		e.forgetPresence(ctx, jid)
 	}
 	if notifyRequest {
 		if sink, ok := e.sink.(ContactRequestSink); ok {

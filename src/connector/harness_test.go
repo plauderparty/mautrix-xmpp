@@ -32,6 +32,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
@@ -69,10 +70,34 @@ type fakeMatrix struct {
 	members        map[id.RoomID]map[id.UserID]*event.MemberEventContent
 	createdRooms   []mautrix.ReqCreateRoom
 	createRoomErr  error
+
+	userPresence  map[id.UserID]*mautrix.RespPresence
+	ghostPresence map[id.UserID]mautrix.ReqPresence
+	joinedRooms   []id.RoomID
 }
 
 func newFakeMatrix() *fakeMatrix {
-	return &fakeMatrix{uploads: make(map[string][]byte), downloads: make(map[id.ContentURIString][]byte)}
+	return &fakeMatrix{
+		uploads: make(map[string][]byte), downloads: make(map[id.ContentURIString][]byte),
+		userPresence:  make(map[id.UserID]*mautrix.RespPresence),
+		ghostPresence: make(map[id.UserID]mautrix.ReqPresence),
+	}
+}
+
+func (m *fakeMatrix) setUserPresence(userID id.UserID, presence event.Presence, status string) {
+	m.mu.Lock()
+	m.userPresence[userID] = &mautrix.RespPresence{Presence: presence, StatusMsg: status}
+	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) snapshotGhostPresence() map[id.UserID]mautrix.ReqPresence {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[id.UserID]mautrix.ReqPresence, len(m.ghostPresence))
+	for userID, req := range m.ghostPresence {
+		out[userID] = req
+	}
+	return out
 }
 
 func (m *fakeMatrix) Init(*bridgev2.Bridge)       {}
@@ -236,6 +261,30 @@ type fakeIntent struct {
 
 func (i *fakeIntent) GetMXID() id.UserID   { return i.mxid }
 func (i *fakeIntent) IsDoublePuppet() bool { return false }
+
+func (i *fakeIntent) GetPresenceFor(_ context.Context, userID id.UserID) (*mautrix.RespPresence, error) {
+	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	resp := i.matrix.userPresence[userID]
+	if resp == nil {
+		return nil, errors.New("presence not configured")
+	}
+	copied := *resp
+	return &copied, nil
+}
+
+func (i *fakeIntent) SetPresenceFor(_ context.Context, userID id.UserID, req mautrix.ReqPresence) error {
+	i.matrix.mu.Lock()
+	i.matrix.ghostPresence[userID] = req
+	i.matrix.mu.Unlock()
+	return nil
+}
+
+func (i *fakeIntent) GetJoinedRooms(context.Context) ([]id.RoomID, error) {
+	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	return append([]id.RoomID(nil), i.matrix.joinedRooms...), nil
+}
 
 func (i *fakeIntent) nextEventID() id.EventID {
 	i.matrix.mu.Lock()
@@ -545,11 +594,16 @@ func (tb *testBridge) replaceEngineWithTestConnection(client *XMPPClient) *testE
 	conn := newTestEngineConnection()
 	client.Engine = engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
+		Presence: presence.Options{
+			Show: tb.connector.Config.PresenceShow, Status: tb.connector.Config.PresenceStatus,
+			Priority: tb.connector.Config.PresencePriority,
+		},
 		AutoReceipts: tb.connector.Config.AutoReceipts, OutboundTimeout: 2 * time.Second,
 		MAMPageSize:      tb.connector.Config.BackfillCount,
 		AllowHTTP:        tb.connector.Config.AllowHTTPAttachments,
 		AllowPrivateHTTP: true,
 		UploadService:    tb.connector.Config.UploadService,
 	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
+	tb.connector.applyPresenceToClient(tb.ctx, client)
 	return conn
 }

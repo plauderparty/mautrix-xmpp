@@ -127,11 +127,16 @@ var helpCommands = []helpCommandInfo{
 		},
 	},
 	{
-		Name:     "presence",
-		Section:  "OMEMO and presence",
-		Normal:   true,
-		Args:     "<contact bare JID> [account bare JID]",
-		Examples: []string{"presence bob@example.org", "presence bob@example.org alice@example.com"},
+		Name:    "presence",
+		Section: "OMEMO and presence",
+		Normal:  true,
+		Args:    "<contact bare JID> [account bare JID] | <auto|online|away>",
+		Examples: []string{
+			"presence bob@example.org",
+			"presence bob@example.org alice@example.com",
+			"presence auto",
+			"presence away",
+		},
 	},
 	{
 		Name:    "bridge",
@@ -541,8 +546,8 @@ func (c *Connector) registerCommands(proc *commands.Processor) {
 		Func: c.commandPresence,
 		Help: commands.HelpMeta{
 			Section:     helpSectionOMEMO,
-			Description: "Show cached XMPP roster presence for a contact.",
-			Args:        "<contact bare JID> [account bare JID]",
+			Description: "Show cached XMPP roster presence or choose your own presence mode.",
+			Args:        "<contact bare JID> [account bare JID] | <auto|online|away>",
 		},
 	})
 	proc.AddHandler(&commands.FullHandler{

@@ -193,18 +193,23 @@ var englishCatalog = Catalog{
 	KeyOMEMOCouldNotReset:            Text("Could not reset OMEMO device {jid}/{device}: {error}"),
 	KeyOMEMOResetDone:                Plural("count", "Forgot pinned OMEMO session and identity for {jid}/{device} on {count} account. The next message will pin it as an untrusted device again.", "Forgot pinned OMEMO session and identity for {jid}/{device} on {count} accounts. The next message will pin it as an untrusted device again."),
 
-	KeyPresenceUsage:       Text("Usage: presence <contact bare JID> [account bare JID]"),
-	KeyPresenceInvalid:     Text("Enter a contact bare JID."),
-	KeyPresenceUnknown:     Text("offline or not yet observed (the contact must be on the XMPP roster and share presence)"),
-	KeyPresenceOffline:     Text("offline"),
-	KeyPresenceOnline:      Text("online ({show}, priority {priority}"),
-	KeyPresenceResources:   Plural("count", ", {count} resource", ", {count} resources"),
-	KeyPresenceShowChat:    Text("free to chat"),
-	KeyPresenceShowAway:    Text("away"),
-	KeyPresenceShowXA:      Text("extended away"),
-	KeyPresenceShowDND:     Text("do not disturb"),
-	KeyPresenceShowDefault: Text("available"),
-	KeyPresencePrefix:      Text("**{account}** → `{peer}`: "),
+	KeyPresenceUsage:          Text("Usage: presence <contact bare JID> [account bare JID] | presence <auto|online|away>"),
+	KeyPresenceInvalid:        Text("Enter a contact bare JID or presence mode auto, online or away."),
+	KeyPresenceUnknown:        Text("offline or not yet observed (the contact must be on the XMPP roster and share presence)"),
+	KeyPresenceOffline:        Text("offline"),
+	KeyPresenceOnline:         Text("online ({show}, priority {priority}"),
+	KeyPresenceResources:      Plural("count", ", {count} resource", ", {count} resources"),
+	KeyPresenceShowChat:       Text("free to chat"),
+	KeyPresenceShowAway:       Text("away"),
+	KeyPresenceShowXA:         Text("extended away"),
+	KeyPresenceShowDND:        Text("do not disturb"),
+	KeyPresenceShowDefault:    Text("available"),
+	KeyPresencePrefix:         Text("**{account}** → `{peer}`: "),
+	KeyPresenceModeSet:        Text("Presence mode is now {mode}."),
+	KeyPresenceModeSaveFailed: Text("Could not save your presence mode. Please try again."),
+	KeyPresenceModeAuto:       Text("automatic (follows your Matrix presence)"),
+	KeyPresenceModeOnline:     Text("always online"),
+	KeyPresenceModeAway:       Text("always away"),
 
 	KeyBlockContactRequest:     Text("XMPP account {account} received a contact request from {person}. Start a chat with {person} or open the message request to approve it; incoming messages from this contact remain pending until you do."),
 	KeyBlockStillBlocked:       Text("XMPP account {account} still blocks {person} because another block entry applies, such as a server-side domain or full-address block."),
@@ -354,9 +359,11 @@ var englishCatalog = Catalog{
 		"- `chat|mode <peer bare JID> [auto|encrypted|plaintext] [account JID]`: show or set the encryption policy for a direct chat.\n\n" +
 		"The account JID is optional when only one XMPP account is logged in. Specify the bare JID when multiple accounts " +
 		"are logged in. Details are delivered privately in your chat with the bridge bot."),
-	HelpSummaryKey("presence"): Text("Show cached XMPP roster presence for a contact."),
-	HelpDetailsKey("presence"): Text("The contact must be a bare JID on the XMPP roster and share presence. When the optional account JID is " +
-		"omitted, presence is shown for all of your logged-in XMPP accounts."),
+	HelpSummaryKey("presence"): Text("Show cached XMPP roster presence or choose how your own XMPP presence is advertised."),
+	HelpDetailsKey("presence"): Text("With a contact bare JID, shows that contact's cached XMPP roster presence. The contact must be on the " +
+		"XMPP roster and share presence; when the optional account JID is omitted, presence is shown for all of your logged-in XMPP accounts.\n\n" +
+		"Use `presence auto` to follow your Matrix presence automatically, or `presence online` / `presence away` to always advertise " +
+		"presence as online or away on XMPP. Matrix offline or unavailable maps to XMPP away, not unavailable."),
 	HelpSummaryKey("bridge"):             Text("Bridge an existing chat on the remote network to this Matrix room."),
 	HelpDetailsKey("bridge"):             Text("The chat ID is the internal XMPP portal identifier. Requires permission to plumb rooms."),
 	HelpSummaryKey("unbridge"):           Text("Unbridge the current portal room."),

@@ -1,0 +1,196 @@
+package connector
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
+)
+
+func TestRosterPresenceUpdatesGhostPresence(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	uid := networkid.UserID(identity.UserID(peer))
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	ghostMXID := tb.matrix.FormatGhostMXID(uid)
+	if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
+		Known: true, Online: true, Show: "", Status: "working",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got, ok := tb.matrix.snapshotGhostPresence()[ghostMXID]
+		return ok && got.Presence == event.PresenceOnline && got.StatusMsg == "working"
+	}, "online ghost presence")
+
+	if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
+		Known: true, Online: true, Show: "away", Status: "lunch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
+		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "lunch"
+	}, "away ghost presence")
+
+	if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
+		Known: true, Online: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
+		return got.Presence == event.PresenceOffline
+	}, "offline ghost presence")
+}
+
+func TestRosterPresenceAggregatesMultipleLogins(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	first := tb.createLogin("@alice:test", "one@example.com", "secret", "one")
+	second := tb.createLogin("@alice:test", "two@example.com", "secret", "two")
+	peer := identity.MustParseJID("peer@example.org")
+	uid := networkid.UserID(identity.UserID(peer))
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	ghostMXID := tb.matrix.FormatGhostMXID(uid)
+	if err := first.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Show: "away", Priority: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: false}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return tb.matrix.snapshotGhostPresence()[ghostMXID].Presence == event.PresenceUnavailable
+	}, "aggregated online/away presence")
+
+	// The first account still has another online resource in a higher-priority
+	// summary; the second account going online must not clear that status.
+	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Show: "", Priority: 10}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return tb.matrix.snapshotGhostPresence()[ghostMXID].Presence == event.PresenceOnline
+	}, "higher priority online account")
+
+	if err := first.HandleRosterPresence(tb.ctx, peer, presence.Summary{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return tb.matrix.snapshotGhostPresence()[ghostMXID].Presence == event.PresenceOffline
+	}, "all accounts forgotten")
+}
+
+func TestMatrixUserPresenceDrivesOwnXMPPPresenceAway(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.ManagementRoom = "!management:test"
+	tb.matrix.setUserPresence("@alice:test", event.PresenceOnline, "at desk")
+
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	conn := tb.replaceEngineWithTestConnection(client)
+	runCtx, cancel := context.WithCancel(tb.ctx)
+	defer cancel()
+	client.Connect(runCtx)
+	defer client.Disconnect()
+	waitForCondition(t, 3*time.Second, func() bool { return client.connected.Load() }, "engine connection")
+
+	tb.matrix.setUserPresence("@alice:test", event.PresenceOffline, "sleeping")
+	if !tb.connector.refreshMatrixPresenceForUser(tb.ctx, user) {
+		t.Fatal("Matrix presence refresh failed")
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		for _, stanza := range conn.snapshot() {
+			if stanza.Name.Local != "presence" {
+				continue
+			}
+			show := stanza.Child(xmppwire.NSClient, "show")
+			status := stanza.Child(xmppwire.NSClient, "status")
+			if stanza.Attr("type") == "" && show != nil && show.Text == "away" &&
+				status != nil && status.Text == "sleeping" {
+				return true
+			}
+		}
+		return false
+	}, "XMPP away presence")
+	for _, stanza := range conn.snapshot() {
+		if stanza.Name.Local == "presence" && stanza.Attr("type") == "unavailable" {
+			t.Fatalf("Matrix offline produced XMPP unavailable presence: %#v", stanza)
+		}
+	}
+}
+
+func TestPresenceCommandSwitchesMode(t *testing.T) {
+	tb, user, now := setupHelpTestBridge(t, false)
+	send := func(index int, message string) string {
+		t.Helper()
+		*now = now.Add(2 * time.Second)
+		tb.bridge.Commands.Handle(tb.ctx, "!management:test", id.EventID("$presence-mode-"+string(rune('a'+index))+":test"), user, message, "")
+		return lastMatrixBody(t, tb, "!management:test")
+	}
+	if got := send(0, "presence away"); !strings.Contains(got, "always away") {
+		t.Fatalf("away mode reply = %q", got)
+	}
+	value, found, err := tb.connector.Store.GetUserPreference(tb.ctx, "@alice:test", userPresenceModePreference)
+	if err != nil || !found || value != "away" {
+		t.Fatalf("stored away mode = %q, %v, %v", value, found, err)
+	}
+	if got := send(1, "presence online"); !strings.Contains(got, "always online") {
+		t.Fatalf("online mode reply = %q", got)
+	}
+	if got := send(2, "presence auto"); !strings.Contains(got, "automatic") {
+		t.Fatalf("auto mode reply = %q", got)
+	}
+	if got := send(3, "presence"); !strings.Contains(got, "presence <auto|online|away>") {
+		t.Fatalf("usage reply = %q", got)
+	}
+}
+
+func TestMatrixPresenceAutomaticallyAppliesOnConnect(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.ManagementRoom = "!management:test"
+	tb.matrix.setUserPresence("@alice:test", event.PresenceUnavailable, "brb")
+
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	conn := tb.replaceEngineWithTestConnection(client)
+	runCtx, cancel := context.WithCancel(tb.ctx)
+	defer cancel()
+	client.Connect(runCtx)
+	defer client.Disconnect()
+	waitForCondition(t, 3*time.Second, func() bool { return client.connected.Load() }, "engine connection")
+	waitForCondition(t, 3*time.Second, func() bool {
+		for _, stanza := range conn.snapshot() {
+			if stanza.Name.Local != "presence" {
+				continue
+			}
+			show := stanza.Child(xmppwire.NSClient, "show")
+			status := stanza.Child(xmppwire.NSClient, "status")
+			if stanza.Attr("type") == "" && show != nil && show.Text == "away" &&
+				status != nil && status.Text == "brb" {
+				return true
+			}
+		}
+		return false
+	}, "automatic away presence after connect")
+}

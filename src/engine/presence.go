@@ -8,10 +8,18 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
-func (e *Engine) resetPresence() {
+func (e *Engine) resetPresence(ctx context.Context) {
 	e.presenceMu.Lock()
+	entries := e.presence.Snapshot()
 	e.presence.Reset()
 	e.presenceMu.Unlock()
+	for _, entry := range entries {
+		jid, err := identity.ParseJID(entry.Bare)
+		if err != nil {
+			continue
+		}
+		e.notifyRosterPresence(ctx, jid.Bare(), presence.Summary{})
+	}
 }
 
 // Presence returns the aggregated roster availability seen on the current
@@ -27,6 +35,22 @@ func (e *Engine) Presence(jid identity.JID) presence.Summary {
 	e.presenceMu.Lock()
 	defer e.presenceMu.Unlock()
 	return e.presence.Summary(jid.Bare().String())
+}
+
+func (e *Engine) notifyRosterPresence(ctx context.Context, jid identity.JID, summary presence.Summary) {
+	if e == nil || e.sink == nil || jid.IsZero() {
+		return
+	}
+	sink, ok := e.sink.(RosterPresenceSink)
+	if !ok {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := sink.HandleRosterPresence(ctx, jid.Bare(), summary); err != nil {
+		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to forward roster presence update")
+	}
 }
 
 func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Element) {
@@ -52,9 +76,7 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 		return
 	}
 	if blocked {
-		e.presenceMu.Lock()
-		e.presence.Forget(bare.String())
-		e.presenceMu.Unlock()
+		e.forgetPresence(ctx, bare)
 		return
 	}
 	if store := e.contactStore(); store != nil {
@@ -69,12 +91,25 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	}
 	available := info.Type == ""
 	e.presenceMu.Lock()
+	before := e.presence.Summary(bare.String())
 	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, info.Priority)
+	after := e.presence.Summary(bare.String())
 	e.presenceMu.Unlock()
+	if !before.Equal(after) {
+		e.notifyRosterPresence(ctx, bare, after)
+	}
 }
 
-func (e *Engine) forgetPresence(jid identity.JID) {
+func (e *Engine) forgetPresence(ctx context.Context, jid identity.JID) {
+	if jid.IsZero() {
+		return
+	}
+	bare := jid.Bare()
 	e.presenceMu.Lock()
-	e.presence.Forget(jid.Bare().String())
+	before := e.presence.Summary(bare.String())
+	e.presence.Forget(bare.String())
 	e.presenceMu.Unlock()
+	if before.Known {
+		e.notifyRosterPresence(ctx, bare, presence.Summary{})
+	}
 }

@@ -42,6 +42,15 @@ type Engine struct {
 	presenceMu sync.Mutex
 	presence   *presence.Tracker
 
+	// Own presence is ephemeral live XMPP state: updates are coalesced and
+	// sent only on the current connection, never queued in the durable outbox.
+	ownPresenceMu      sync.Mutex
+	ownPresenceDesired presence.Options
+	ownPresenceLast    presence.Options
+	ownPresenceHasLast bool
+	ownPresenceConn    Connection
+	ownPresenceWake    chan struct{}
+
 	// Typing notifications are ephemeral: latest state per portal is coalesced
 	// in memory and dropped on disconnect, never persisted in the outbox.
 	typingMu      sync.Mutex
@@ -141,22 +150,25 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	cfg.Presence = presence.NormalizeOptions(cfg.Presence)
 	return &Engine{
 		cfg: cfg, dialer: dialer, store: store, sink: sink, log: log,
-		caps:          capabilities.NewTable(cfg.Now),
-		wake:          make(chan struct{}, 1),
-		contactWake:   make(chan struct{}, 1),
-		blockWake:     make(chan struct{}, 1),
-		typingWake:    make(chan struct{}, 1),
-		presence:      presence.New(),
-		typingPending: make(map[string]typingUpdate),
-		rooms:         make(map[string]*mucRoom),
-		joins:         make(map[string]chan error),
-		queries:       make(map[string]*mamQuery),
-		requests:      make(map[string]chan iqResponse),
-		syncing:       make(map[string]struct{}),
-		inboxClaims:   make(map[string]struct{}),
-		blocks:        make(map[string]blocking.Entry),
+		caps:               capabilities.NewTable(cfg.Now),
+		wake:               make(chan struct{}, 1),
+		contactWake:        make(chan struct{}, 1),
+		blockWake:          make(chan struct{}, 1),
+		typingWake:         make(chan struct{}, 1),
+		presence:           presence.New(),
+		ownPresenceDesired: cfg.Presence,
+		ownPresenceWake:    make(chan struct{}, 1),
+		typingPending:      make(map[string]typingUpdate),
+		rooms:              make(map[string]*mucRoom),
+		joins:              make(map[string]chan error),
+		queries:            make(map[string]*mamQuery),
+		requests:           make(map[string]chan iqResponse),
+		syncing:            make(map[string]struct{}),
+		inboxClaims:        make(map[string]struct{}),
+		blocks:             make(map[string]blocking.Entry),
 	}
 }
 
@@ -217,6 +229,7 @@ func (e *Engine) Run(ctx context.Context) {
 		if err != nil {
 			if xmppconn.IsPermanent(err) {
 				e.log.Error().Err(err).Msg("XMPP account cannot connect without operator action")
+				e.resetPresence(ctx)
 				e.setState(ctx, StateBadCredentials, err)
 				e.mu.Lock()
 				e.runCtx = nil
@@ -235,7 +248,7 @@ func (e *Engine) Run(ctx context.Context) {
 		resumable, _ := conn.(xmppconn.ResumableConnection)
 		resumed := resumable != nil && resumable.Resumed()
 		if !resumed {
-			e.resetPresence()
+			e.resetPresence(ctx)
 		}
 		e.mu.Lock()
 		e.conn = conn
@@ -244,6 +257,12 @@ func (e *Engine) Run(ctx context.Context) {
 		e.log.Info().Int("attempt", attempt+1).Msg("Connected XMPP account")
 
 		runCtx, cancel := context.WithCancel(ctx)
+		e.startOwnPresenceSession(conn, resumed)
+		ownPresenceDone := make(chan struct{})
+		go func() {
+			defer close(ownPresenceDone)
+			e.ownPresenceLoop(runCtx, conn)
+		}()
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
 		go e.contactLoop(runCtx, conn)
@@ -302,8 +321,10 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		cancel()
 		e.endTypingSession(conn)
+		e.endOwnPresenceSession(conn)
 		_ = conn.Close()
 		<-results
+		<-ownPresenceDone
 		<-typingDone
 		<-historyDone
 		<-blockSyncDone
@@ -326,6 +347,7 @@ func (e *Engine) Run(ctx context.Context) {
 		e.caps.InvalidateAll()
 		e.setState(ctx, StateDisconnected, firstErr)
 	}
+	e.resetPresence(context.Background())
 	e.log.Info().Msg("Stopped XMPP account")
 	e.setState(ctx, StateDisconnected, nil)
 	e.mu.Lock()

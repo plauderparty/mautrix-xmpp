@@ -31,7 +31,7 @@ XMPP passwords and OMEMO private state are encrypted at rest using a separate ke
 - Backfill history through MAM, automatically discover recently contacted direct chats, and catch up on missed messages after reconnecting when the XMPP server supports it.
 - Queue outgoing messages with retries and deduplicate inbound copies across live messages, carbons, and MAM.
 - OMEMO 2 (with SCE content) and legacy OMEMO 0.3 for direct chats, with per-device trust, automatic setup and recovery, one-time failure notices, local chat-enabled notices, per-chat automatic/encrypted/plaintext policy, and Matrix commands (`!xmpp omemo status|enable|disable|devices|trust|verify|reject|reset|chat`).
-- Roster presence aggregation with configurable own-account availability and `!xmpp presence` inspection. Matrix ghost presence itself is not expected to display reliably, so the bridge reports availability through the command instead of fabricating Matrix presence events.
+- Automatic bidirectional presence: XMPP roster availability updates Matrix ghost presence, and the owner's Matrix presence drives the XMPP account's presence (`online`/`unavailable`/`offline` mapped to available/away). Use `!xmpp presence auto|online|away` to choose the mode and `!xmpp presence <contact>` to inspect cached roster availability. Matrix clients may not display ghost presence reliably.
 
 MAM, carbons, MUC, and HTTP file upload are optional XMPP server features. Without them, the corresponding bridge features are unavailable or degraded.
 

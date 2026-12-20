@@ -47,9 +47,11 @@ sync_initial_messages: 50
 # service discovery on the account's server domain.
 upload_service: ""
 
-# Optional presence advertised by the connected XMPP account. The bridge stays
-# online while connected regardless of individual Matrix client activity.
-# Show may be empty (available), chat, away, xa or dnd; priority is -128..127.
+# Baseline available presence for the connected XMPP account. Automatic mode
+# follows the owner's Matrix presence (Matrix offline/unavailable maps to XMPP
+# away with show=away; the stream stays connected). Users can select auto,
+# always online or always away with `presence auto|online|away`. Show may be
+# empty (available), chat, away, xa or dnd; priority is -128..127.
 presence_show: ""
 presence_status: ""
 presence_priority: 0

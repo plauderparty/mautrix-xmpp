@@ -22,6 +22,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/client"
 )
@@ -109,7 +110,10 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 		plain[i] = 0
 	}
 	cfg := engine.Config{
-		Account:                account,
+		Account: account,
+		Presence: presence.Options{
+			Show: c.Config.PresenceShow, Status: c.Config.PresenceStatus, Priority: c.Config.PresencePriority,
+		},
 		InviteBox:              c.box,
 		OMEMOBox:               c.omemoBox,
 		AllowRealJID:           c.Config.AllowRealJID,
@@ -128,6 +132,7 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 		},
 	}
 	client.Engine = engine.New(cfg, dialer, c.Store, client, login.Log)
+	c.applyPresenceToClient(ctx, client)
 	if c.Store != nil && login.SpaceRoom != "" {
 		if err := c.Store.EnsureSpace(ctx, string(login.ID), string(login.SpaceRoom)); err != nil {
 			login.Log.Warn().Err(err).Msg("Failed to record existing personal space lifecycle state")
@@ -233,8 +238,15 @@ func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete XMPP account data during logout")
 		}
 	}
-	if c.Main != nil && c.Main.Store != nil {
-		_ = c.Main.Store.DeleteStreamSession(cleanupCtx, c.Account.Bare().String())
+	if c.Main != nil {
+		source := c.Account.Bare().String()
+		if c.UserLogin != nil && c.UserLogin.ID != "" {
+			source = string(c.UserLogin.ID)
+		}
+		c.Main.clearRosterPresenceForLogin(source)
+		if c.Main.Store != nil {
+			_ = c.Main.Store.DeleteStreamSession(cleanupCtx, c.Account.Bare().String())
+		}
 	}
 	c.loggedIn.Store(false)
 }
@@ -280,6 +292,9 @@ func (c *XMPPClient) HandleConnectionState(ctx context.Context, state engine.Sta
 	switch state {
 	case engine.StateConnected:
 		c.connected.Store(true)
+		if c.Main != nil {
+			c.Main.wakeMatrixPresence()
+		}
 		bs.StateEvent = status.StateConnected
 	case engine.StateConnecting:
 		bs.StateEvent = status.StateConnecting
@@ -446,6 +461,7 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 	if err != nil {
 		return nil, err
 	}
+	c.Main.syncGhostPresence(ctx, string(userID))
 	resp := &bridgev2.ResolveIdentifierResponse{Ghost: ghost, UserID: userID}
 	if createChat {
 		chat := messaging.DirectChat(peer)

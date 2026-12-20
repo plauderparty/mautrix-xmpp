@@ -1,12 +1,15 @@
 package connector
 
 import (
+	"context"
 	"strings"
+	"time"
 
 	"maunium.net/go/mautrix/bridgev2/commands"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 )
 
 func formatPresenceShowForLanguage(lang, show string) string {
@@ -28,9 +31,47 @@ func formatPresenceShow(show string) string {
 	return formatPresenceShowForLanguage(string(i18n.English), show)
 }
 
+func (c *Connector) setUserPresenceMode(ce *commands.Event, mode presence.Mode) {
+	if ce == nil || ce.User == nil {
+		return
+	}
+	mode = normalizePresenceMode(mode)
+	if c.Store == nil {
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceModeSaveFailed, nil))
+		return
+	}
+	baseCtx := ce.Ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
+	defer cancel()
+	if err := c.Store.SetUserPreference(saveCtx, string(ce.User.MXID), userPresenceModePreference, string(mode), time.Now().UTC()); err != nil {
+		if c.br != nil {
+			c.br.Log.Warn().Err(err).Stringer("user_id", ce.User.MXID).Msg("Failed to save user presence mode")
+		}
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceModeSaveFailed, nil))
+		return
+	}
+	c.setPresenceModeCache(ce.User.MXID, mode)
+	c.applyMatrixPresenceToUser(ce.Ctx, ce.User)
+	c.wakeMatrixPresence()
+	label := c.text(ce.Ctx, ce.User, presenceModeLabelKey(mode), nil)
+	ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceModeSet, i18n.Params{"mode": label}))
+}
+
 func (c *Connector) commandPresence(ce *commands.Event) {
 	args := ce.Args
 	if len(args) == 0 || len(args) > 2 {
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceUsage, nil))
+		return
+	}
+	if len(args) == 1 {
+		if mode, ok := presence.ParseMode(args[0]); ok {
+			c.setUserPresenceMode(ce, mode)
+			return
+		}
+	} else if _, ok := presence.ParseMode(args[0]); ok {
 		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceUsage, nil))
 		return
 	}

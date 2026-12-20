@@ -1253,6 +1253,25 @@ func (e *Engine) persistOMEMOTrust(ctx context.Context, store OMEMOStore, rec *o
 	return e.saveOMEMOAccount(ctx, store, rec, acct)
 }
 
+// trustOwnOMEMODevice marks another OMEMO endpoint of this same XMPP account
+// as trusted when its identity is first seen. Contact devices still require an
+// explicit user decision; explicit rejections are preserved and identity
+// changes are rejected by RecordPeer before this helper is called.
+func (e *Engine) trustOwnOMEMODevice(acct *omemo.Account, protocol string, jid identity.JID, device uint32, now time.Time) error {
+	if acct == nil {
+		return nil
+	}
+	jid = jid.Bare()
+	if !jid.EqualBare(e.cfg.Account) {
+		return nil
+	}
+	peer := acct.Peer(protocol, jid.String(), device)
+	if peer == nil || (peer.State != omemo.TrustUnknown && peer.State != "") {
+		return nil
+	}
+	return acct.SetPeerState(protocol, jid.String(), device, omemo.TrustTrusted, now)
+}
+
 // SetOMEMOTrust updates the trust decision for a pinned device. If only one
 // protocol version has this device id it is selected automatically.
 func (e *Engine) SetOMEMOTrust(ctx context.Context, jid string, device uint32, state string) error {

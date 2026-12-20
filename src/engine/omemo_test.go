@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -1384,6 +1385,201 @@ func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
 	}
 	if err := eng.SetOMEMOChatMode(ctx, messaging.GroupChat(peer), omemo.ChatPlaintext); err == nil {
 		t.Fatal("group chat accepted a direct-chat encryption policy")
+	}
+}
+
+func TestOMEMOOwnOtherDevicesAreAutoTrusted(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, _, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(ctx)
+		stB, _ = engB.OMEMOStatus(ctx)
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	const ownOtherDevice = 515151
+	other, err := omemo.NewAccount(ownOtherDevice, time.Now().UTC(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBundle, err := other.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	if server.nodes[account.String()] == nil {
+		server.nodes[account.String()] = make(map[string]map[string]*xmppwire.Element)
+	}
+	if server.nodes[account.String()][xmppwire.OMEMONodeBundles] == nil {
+		server.nodes[account.String()][xmppwire.OMEMONodeBundles] = make(map[string]*xmppwire.Element)
+	}
+	server.nodes[account.String()][xmppwire.OMEMONodeBundles][xmppwire.DeviceIDString(ownOtherDevice)] = xmppwire.BuildOMEMOBundle(otherBundle)
+	server.nodes[account.String()][xmppwire.OMEMONodeDevices] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildOMEMODeviceList([]xmppwire.OMEMODevice{{ID: stA.DeviceID}, {ID: ownOtherDevice}}),
+	}
+	server.mu.Unlock()
+
+	send := func(origin string) string {
+		t.Helper()
+		jobID, err := engA.Enqueue(ctx, &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: "own device test", Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobID
+	}
+	// The first send pins the peer's device but must auto-trust our own other
+	// device instead of asking the user to approve it.
+	first := send("own-device-1")
+	waitFor(t, 2*time.Second, "peer device blocks first send", func() bool {
+		job, err := engA.store.(*testOMEMOStore).Get(ctx, first)
+		return err == nil && job.State == reliability.JobDead
+	})
+	firstJob, _ := engA.store.(*testOMEMOStore).Get(ctx, first)
+	if !strings.Contains(firstJob.LastError, peer.String()) || strings.Contains(firstJob.LastError, account.String()) {
+		t.Fatalf("first send error mentioned wrong devices: %q", firstJob.LastError)
+	}
+	states := make(map[string]string)
+	devices, err := engA.OMEMODevices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range devices {
+		states[fmt.Sprintf("%s/%d", device.JID, device.DeviceID)] = device.State
+	}
+	if got := states[fmt.Sprintf("%s/%d", account.String(), ownOtherDevice)]; got != omemo.TrustTrusted {
+		t.Fatalf("own OMEMO2 device state = %q, devices=%+v", got, devices)
+	}
+	if got := states[fmt.Sprintf("%s/%d", peer.String(), stB.DeviceID)]; got != omemo.TrustUnknown {
+		t.Fatalf("peer OMEMO2 device state = %q, devices=%+v", got, devices)
+	}
+	// A previously pinned but still unknown own device is promoted on the
+	// next send as well, rather than blocking behind a trust prompt.
+	if err := engA.SetOMEMOTrust(ctx, account.String(), ownOtherDevice, omemo.TrustUnknown); err != nil {
+		t.Fatal(err)
+	}
+	if err := engA.SetOMEMOTrust(ctx, peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	second := send("own-device-2")
+	waitFor(t, 3*time.Second, "message with own device succeeds", func() bool {
+		job, err := engA.store.(*testOMEMOStore).Get(ctx, second)
+		return err == nil && job.State == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "peer receives OMEMO message", func() bool { return sinkB.count() == 1 })
+	if sinkA.count() != 0 {
+		t.Fatalf("own message echoed unexpectedly: %d", sinkA.count())
+	}
+	devices, _ = engA.OMEMODevices(ctx)
+	for _, device := range devices {
+		if device.JID == account.String() && device.DeviceID == ownOtherDevice && device.State != omemo.TrustTrusted {
+			t.Fatalf("own OMEMO2 device was not promoted: %+v", device)
+		}
+	}
+}
+
+func TestOMEMOLegacyOwnOtherDeviceIsAutoTrusted(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, _, _, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(ctx)
+		stB, _ = engB.OMEMOStatus(ctx)
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	// Force the legacy protocol by removing the peer's OMEMO 2 device list.
+	server.mu.Lock()
+	delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+	server.mu.Unlock()
+
+	const ownOtherDevice = 616161
+	other, err := omemo.NewAccount(ownOtherDevice, time.Now().UTC(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.EnsureLegacy(time.Now().Unix(), 30*24*time.Hour, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	legacyBundle, err := other.LegacyBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	if server.nodes[account.String()] == nil {
+		server.nodes[account.String()] = make(map[string]map[string]*xmppwire.Element)
+	}
+	server.nodes[account.String()][xmppwire.LegacyBundleNode(ownOtherDevice)] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildLegacyBundle(legacyBundle),
+	}
+	server.nodes[account.String()][xmppwire.LegacyNodeDevices] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildLegacyDeviceList([]uint32{stA.DeviceID, ownOtherDevice}),
+	}
+	server.mu.Unlock()
+
+	send := func(origin string) string {
+		t.Helper()
+		jobID, err := engA.Enqueue(ctx, &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: "legacy own device test", Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobID
+	}
+	first := send("legacy-own-1")
+	waitFor(t, 2*time.Second, "peer legacy device blocks first send", func() bool {
+		job, err := engA.store.(*testOMEMOStore).Get(ctx, first)
+		return err == nil && job.State == reliability.JobDead
+	})
+	firstJob, _ := engA.store.(*testOMEMOStore).Get(ctx, first)
+	if !strings.Contains(firstJob.LastError, peer.String()) || strings.Contains(firstJob.LastError, account.String()) {
+		t.Fatalf("legacy first send error mentioned wrong devices: %q", firstJob.LastError)
+	}
+	if err := engA.SetOMEMOTrust(ctx, peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := engA.OMEMODevices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range devices {
+		if device.JID == account.String() && device.DeviceID == ownOtherDevice &&
+			device.Protocol == omemo.ProtocolLegacy && device.State != omemo.TrustTrusted {
+			t.Fatalf("own legacy device was not auto-trusted: %+v", device)
+		}
+	}
+	// Re-pin the own device as unknown to exercise promotion of a record that
+	// was pinned earlier by an inbound message or another path.
+	if err := engA.SetOMEMOTrust(ctx, account.String(), ownOtherDevice, omemo.TrustUnknown); err != nil {
+		t.Fatal(err)
+	}
+	second := send("legacy-own-2")
+	waitFor(t, 3*time.Second, "legacy message with own device succeeds", func() bool {
+		job, err := engA.store.(*testOMEMOStore).Get(ctx, second)
+		return err == nil && job.State == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "peer receives legacy OMEMO message", func() bool { return sinkB.count() == 1 })
+	devices, _ = engA.OMEMODevices(ctx)
+	for _, device := range devices {
+		if device.JID == account.String() && device.DeviceID == ownOtherDevice &&
+			device.Protocol == omemo.ProtocolLegacy && device.State != omemo.TrustTrusted {
+			t.Fatalf("own legacy device was not promoted: %+v", device)
+		}
 	}
 }
 

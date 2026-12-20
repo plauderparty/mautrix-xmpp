@@ -90,6 +90,10 @@ and unselected devices remain pending for the next send. Incoming messages from 
 decrypted (so the user sees them) while the device remains untrusted. Identity
 changes and messages from rejected devices are blocked. Enabling OMEMO or
 auto-recovering an account after inbox OMEMO never auto-trusts a peer device.
+Other devices of the same XMPP account are trusted automatically on first sight
+so multi-client delivery works without asking the user to approve their own
+client; explicit rejection is still honored, and an identity change is still a
+hard error.
 
 ```text
 !xmpp omemo devices [account-jid]

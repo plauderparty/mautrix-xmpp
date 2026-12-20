@@ -318,8 +318,10 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 				r.Bundle = nil // marked skipped below by empty bundle and rejected check
 				continue
 			case omemo.TrustUnknown, "":
-				blocked = append(blocked, *r)
-				continue
+				if !r.JID.Bare().EqualBare(e.cfg.Account) {
+					blocked = append(blocked, *r)
+					continue
+				}
 			}
 		}
 		if session == nil {
@@ -395,10 +397,14 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 				e.omemoMu.Unlock()
 				return nil, true, recErr
 			}
-			if recorded.State == omemo.TrustUnknown {
+			peer = recorded
+			if peer.State == omemo.TrustUnknown && !r.JID.Bare().EqualBare(e.cfg.Account) {
 				newUnknown = append(newUnknown, r)
 			}
-			peer = recorded
+		}
+		if err := e.trustOwnOMEMODevice(acct, omemo.Protocol2, r.JID, r.Device, now); err != nil {
+			e.omemoMu.Unlock()
+			return nil, true, err
 		}
 		switch peer.State {
 		case omemo.TrustRejected:

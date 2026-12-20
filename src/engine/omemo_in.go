@@ -132,6 +132,10 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 		e.log.Debug().Str("error_type", errorCategory(decErr)).Msg("OMEMO message could not be decrypted")
 		return false, nil
 	}
+	if err := e.trustOwnOMEMODevice(acct, omemo.Protocol2, senderBare, enc.OMEMO2.SID, now); err != nil {
+		e.omemoMu.Unlock()
+		return true, fmt.Errorf("%w: trust own OMEMO device: %v", ErrStorage, err)
+	}
 
 	// From this point the ratchet has advanced in memory and must be committed
 	// even if the decrypted content itself is malformed. Otherwise the message

@@ -126,8 +126,10 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 			case omemo.TrustRejected:
 				continue
 			case omemo.TrustUnknown, "":
-				blocked = append(blocked, r)
-				continue
+				if !r.JID.Bare().EqualBare(e.cfg.Account) {
+					blocked = append(blocked, r)
+					continue
+				}
 			}
 		}
 		if !acct.LegacyHasSession(r.JID.Bare().String(), r.Device) {
@@ -188,11 +190,17 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 					return nil, true, recErr
 				}
 				peer = recorded
-				newUnknown = append(newUnknown, r)
+				if !r.JID.Bare().EqualBare(e.cfg.Account) {
+					newUnknown = append(newUnknown, r)
+				}
 			}
 		}
 		if peer == nil {
 			continue
+		}
+		if err := e.trustOwnOMEMODevice(acct, omemo.ProtocolLegacy, r.JID, r.Device, now); err != nil {
+			e.omemoMu.Unlock()
+			return nil, true, err
 		}
 		switch peer.State {
 		case omemo.TrustRejected:

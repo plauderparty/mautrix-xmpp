@@ -128,6 +128,10 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 		e.log.Debug().Str("error_type", errorCategory(decErr)).Msg("Legacy OMEMO message could not be decrypted")
 		return false, nil
 	}
+	if err := e.trustOwnOMEMODevice(acct, omemo.ProtocolLegacy, senderBare, senderDevice, now); err != nil {
+		e.omemoMu.Unlock()
+		return true, fmt.Errorf("%w: trust own legacy OMEMO device: %v", ErrStorage, err)
+	}
 	newSession := enc.Legacy.PreKey && !hadLegacySession
 	var event *messaging.Event
 	if !enc.Legacy.HasPayload {

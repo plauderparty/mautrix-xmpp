@@ -57,7 +57,9 @@ or plaintext.
   outer extensions. Legacy OMEMO carries only a body; edits, reactions, replies
   and attachments are rejected or stripped rather than leaked.
 - New devices are pinned on first sight but block outbound content until
-  trusted/verified. Identity-key changes are hard errors and never overwrite the
+  trusted/verified. Other devices belonging to the same account are trusted on
+  first sight and never produce a contact trust prompt; an explicit rejection
+  stays rejected. Identity-key changes are hard errors and never overwrite the
   pinned identity. Rejected devices are excluded and their sessions dropped.
 - Ratchet state, consumed prekeys, skipped keys and prepared ciphertext are
   updated atomically with inbound inbox insertion or outbound job preparation.

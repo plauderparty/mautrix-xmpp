@@ -15,3 +15,9 @@ A suitable framework API would let a `NetworkConnector` register a non-portal ro
 Accepting a message request is a one-way transition in `bridgev2`. A connector can set `portal.MessageRequest = true` and save the portal to require acceptance again, but there is no supported API for that transition, no generated state change for clients, and no guarantee that future framework code treats an old portal as a fresh request. The connector currently did this when a direct channel is removed from the personal filtering space.
 
 A framework method that explicitly resets or retires a direct portal's message-request state would make this safe. It should define whether the room is retained, whether existing messages remain visible, and how a new inbound message is presented while the request is pending.
+
+## Custom management room welcome
+
+`bridgev2` sends a hardcoded welcome message when a user invites the bot into a new management room. The `management_room_texts` config fields exist in the framework but are not used by the current release. The connector wraps the bridge bot intent in `src/connector/management_room.go` to replace the management-room welcome and send the regular user help menu immediately afterwards. The wrapper forwards `GetJoinedRooms` for the framework's unknown-room cleanup and replaces the framework `set-pl` handler because that handler type-asserts the bot intent to `*matrix.ASIntent`.
+
+A framework API for configuring management-room welcome messages, or a bot intent decorator that preserves optional interfaces and concrete-intent commands, would remove this workaround.

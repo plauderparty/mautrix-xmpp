@@ -127,6 +127,8 @@ Full deployment instructions, including homeserver registration details, are in 
 3. Start a direct chat from the bridge bot with `!xmpp start-chat <jid>`.
 4. Join a MUC room with `!xmpp start-chat muc:<room>@<service>`, or create one with `!xmpp start-chat muc-new:<room>@<service>`.
 
+Use `help` in the management room for the normal command list, `help dev` for every command available to your account, and `help <command>` for detailed argument descriptions. Commands are limited to one per second per Matrix user.
+
 When you have more than one XMPP login, pass the login's bare JID as the first argument so the bridge uses the right account.
 
 Unsolicited XMPP direct messages create a Matrix room marked as a message request; accepting the request or replying clears the request state. XMPP has no network-side message-request handshake, so this state is tracked by the bridge. Use the bridge block-user command or a supporting Matrix client to block a direct peer; blocking is enforced locally and synchronized with XEP-0191 when the server supports it. Incoming MUC invitations are never accepted automatically.

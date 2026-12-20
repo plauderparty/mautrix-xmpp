@@ -85,6 +85,7 @@ func (e *Engine) deferOMEMOInbound(ctx context.Context, stanza *xmppwire.Element
 	if err != nil {
 		return false, fmt.Errorf("%w: persist deferred OMEMO inbound: %v", ErrStorage, err)
 	}
+	signalChannel(e.deferredWake)
 	return true, nil
 }
 
@@ -110,55 +111,69 @@ func (e *Engine) hasDeferredOMEMOForChat(ctx context.Context, chat messaging.Cha
 // deferredInboundLoop retries deferred encrypted messages after setup state
 // changes. It never runs on the receive loop and keeps arrival order.
 func (e *Engine) deferredInboundLoop(ctx context.Context) {
-	ticker := time.NewTicker(e.cfg.ClaimInterval)
-	defer ticker.Stop()
+	base := e.cfg.ClaimInterval
+	if base <= 0 {
+		base = 500 * time.Millisecond
+	}
+	interval := base
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		case <-e.deferredWake:
+			interval = base
 		}
-		if err := e.processDeferredOMEMOInbound(ctx); err != nil && ctx.Err() == nil {
+		hasWork, err := e.processDeferredOMEMOInbound(ctx)
+		if err != nil && ctx.Err() == nil {
 			e.log.Warn().Err(err).Msg("Deferred OMEMO inbound processing failed; will retry")
 		}
+		if err == nil && hasWork {
+			interval = base
+		} else {
+			interval = nextIdlePollInterval(base, interval)
+		}
+		resetTimer(timer, interval)
 	}
 }
 
-func (e *Engine) processDeferredOMEMOInbound(ctx context.Context) error {
+func (e *Engine) processDeferredOMEMOInbound(ctx context.Context) (bool, error) {
 	e.omemoDeferredMu.Lock()
 	defer e.omemoDeferredMu.Unlock()
 	store, ok := e.omemoInfra()
 	if !ok {
-		return nil
+		return false, nil
 	}
 	deferred, ok := e.deferredInboundStore()
 	if !ok {
-		return nil
+		return false, nil
 	}
 	items, err := deferred.ListDeferredInbound(ctx, e.cfg.Account, deferredInboundBatch)
 	if err != nil {
-		return fmt.Errorf("list deferred OMEMO inbound: %w", err)
+		return false, fmt.Errorf("list deferred OMEMO inbound: %w", err)
 	}
 	if len(items) == 0 {
-		return nil
+		return false, nil
 	}
 
 	for i := range items {
 		if ctx.Err() != nil {
-			return nil
+			return true, nil
 		}
 		item := items[i]
 		var payload deferredOMEMOInbound
 		if err := json.Unmarshal(item.Payload, &payload); err != nil || len(payload.Stanza) == 0 {
 			e.log.Error().Err(err).Str("deferred_id", item.ID).Msg("Dropping corrupt deferred OMEMO inbound item")
 			if delErr := deferred.DeleteDeferredInbound(ctx, item.ID); delErr != nil {
-				return fmt.Errorf("delete corrupt deferred OMEMO inbound: %w", delErr)
+				return true, fmt.Errorf("delete corrupt deferred OMEMO inbound: %w", delErr)
 			}
 			continue
 		}
 		rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 		if err != nil {
-			return fmt.Errorf("load OMEMO state for deferred inbound: %w", err)
+			return true, fmt.Errorf("load OMEMO state for deferred inbound: %w", err)
 		}
 		if rec == nil {
 			rec = &omemo.StoredAccount{
@@ -171,14 +186,14 @@ func (e *Engine) processDeferredOMEMOInbound(ctx context.Context) error {
 		case rec.Status == omemo.StatusActive:
 			handled, err := e.processActiveDeferredOMEMO(ctx, rec, &payload)
 			if err != nil {
-				return err
+				return true, err
 			}
 			if handled {
 				if err := deferred.DeleteDeferredInbound(ctx, item.ID); err != nil {
-					return fmt.Errorf("delete processed deferred OMEMO inbound: %w", err)
+					return true, fmt.Errorf("delete processed deferred OMEMO inbound: %w", err)
 				}
 			} else if err := e.fallbackDeferredOMEMO(ctx, deferred, item, &payload); err != nil {
-				return err
+				return true, err
 			}
 			if payload.Notify {
 				e.notifyOMEMOChatEnabled(ctx, payload.Event.Chat)
@@ -203,22 +218,22 @@ func (e *Engine) processDeferredOMEMOInbound(ctx context.Context) error {
 				}
 			}
 			if err := e.fallbackDeferredOMEMO(ctx, deferred, item, &payload); err != nil {
-				return err
+				return true, err
 			}
 		case rec.Status == omemo.StatusPending:
 			if rec.Desired == omemo.DesiredDisabled {
 				if err := e.fallbackDeferredOMEMO(ctx, deferred, item, &payload); err != nil {
-					return err
+					return true, err
 				}
 			}
 			// Otherwise wait for setup to finish; the next pass re-reads state.
 		default:
 			if err := e.fallbackDeferredOMEMO(ctx, deferred, item, &payload); err != nil {
-				return err
+				return true, err
 			}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (e *Engine) processActiveDeferredOMEMO(ctx context.Context, rec *omemo.StoredAccount, payload *deferredOMEMOInbound) (bool, error) {

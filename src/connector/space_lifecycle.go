@@ -269,6 +269,42 @@ func (c *XMPPClient) HandleContactRemoved(ctx context.Context, jid identity.JID)
 	return nil
 }
 
+// applySpaceMembership maps a Matrix membership to the local personal-space
+// lifecycle state. It reports whether any field changed.
+func applySpaceMembership(st *store.SpaceState, member *event.MemberEventContent, memberErr error, now time.Time) bool {
+	if memberErr != nil || member == nil {
+		return false
+	}
+	switch member.Membership {
+	case event.MembershipJoin:
+		if !st.EverJoined || st.Rejoin || st.InviteSent || st.InviteRejected {
+			st.EverJoined, st.Rejoin, st.InviteSent, st.InviteRejected = true, false, false, false
+			st.Attempts, st.LastError, st.NextAttempt = 0, "", time.Time{}
+			st.Generation++
+			return true
+		}
+	case event.MembershipLeave:
+		// Invite rejection is recorded by the membership event handler.
+		// Reconciliation only arms the guard after a known join followed by a
+		// leave; an outstanding invite must not be reinterpreted here before
+		// queued events are processed.
+		if st.EverJoined && !st.InviteSent && !st.Rejoin && !st.InviteRejected {
+			st.Rejoin = true
+			st.NextAttempt = now
+			st.Attempts = 0
+			st.Generation++
+			return true
+		}
+	case event.MembershipBan:
+		if st.Rejoin || st.InviteSent || !st.InviteRejected {
+			st.Rejoin, st.InviteSent, st.InviteRejected = false, false, true
+			st.Generation++
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Connector) reconcileSpaces(ctx context.Context) {
 	if c.Store == nil || c.br == nil || !c.br.Config.PersonalFilteringSpaces {
 		return
@@ -293,35 +329,19 @@ func (c *Connector) reconcileSpaces(ctx context.Context) {
 			continue
 		}
 		member, memberErr := c.br.Matrix.GetMemberInfo(ctx, id.RoomID(listed.RoomID), login.UserMXID)
+		probe := listed
+		if !applySpaceMembership(&probe, member, memberErr, now) {
+			// The common idle case must not open a write transaction every
+			// tick. A concurrent event is handled by the next pass.
+			if listed.Rejoin && !listed.NextAttempt.After(now) {
+				c.tryReinvite(ctx, login, listed.RoomID, listed.Generation)
+			}
+			continue
+		}
 		var due bool
 		var generation int64
 		_, err := c.Store.MutateSpace(ctx, string(login.ID), listed.RoomID, func(st *store.SpaceState) {
-			if memberErr == nil && member != nil {
-				switch member.Membership {
-				case event.MembershipJoin:
-					if !st.EverJoined || st.Rejoin || st.InviteSent || st.InviteRejected {
-						st.EverJoined, st.Rejoin, st.InviteSent, st.InviteRejected = true, false, false, false
-						st.Attempts, st.LastError, st.NextAttempt = 0, "", time.Time{}
-						st.Generation++
-					}
-				case event.MembershipLeave:
-					// Invite rejection is recorded by the membership event
-					// handler. Reconciliation only arms the guard after a known
-					// join followed by a leave; an outstanding invite must not
-					// be reinterpreted here before queued events are processed.
-					if st.EverJoined && !st.InviteSent && !st.Rejoin && !st.InviteRejected {
-						st.Rejoin = true
-						st.NextAttempt = now
-						st.Attempts = 0
-						st.Generation++
-					}
-				case event.MembershipBan:
-					if st.Rejoin || st.InviteSent || !st.InviteRejected {
-						st.Rejoin, st.InviteSent, st.InviteRejected = false, false, true
-						st.Generation++
-					}
-				}
-			}
+			applySpaceMembership(st, member, memberErr, now)
 			due = st.Rejoin && !st.NextAttempt.After(now)
 			generation = st.Generation
 		})
@@ -409,6 +429,7 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 	type loginChannels struct {
 		space    *store.SpaceState
 		channels map[string]store.Channel
+		purging  bool
 	}
 	cache := make(map[string]*loginChannels)
 	for _, portal := range portals {
@@ -429,6 +450,11 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 				cache[loginID] = &loginChannels{}
 				continue
 			}
+			purging, _ := c.Store.HasCleanupJob(ctx, loginID)
+			if purging {
+				cache[loginID] = &loginChannels{purging: true}
+				continue
+			}
 			channels, err := c.Store.ListChannels(ctx, loginID)
 			if err != nil {
 				cache[loginID] = &loginChannels{}
@@ -441,10 +467,7 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 			cache[loginID] = state
 		}
 		space := state.space
-		if space == nil || loginIsPurging(login) {
-			continue
-		}
-		if purging, _ := c.Store.HasCleanupJob(ctx, loginID); purging {
+		if space == nil || state.purging || loginIsPurging(login) {
 			continue
 		}
 		existing, known := state.channels[string(portal.ID)]
@@ -458,8 +481,11 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 		}
 		present := evt != nil && spaceChildPresent(evt)
 		ch := channelFromPortal(login, portal)
-		if err := c.Store.SaveChannel(ctx, ch); err != nil {
-			continue
+		if !known {
+			if err := c.Store.SaveChannel(ctx, ch); err != nil {
+				continue
+			}
+			state.channels[ch.PortalID] = ch
 		}
 		if known && existing.InSpace && !present {
 			if err := c.handleChannelRemoved(ctx, login, portal, true); err != nil {
@@ -467,8 +493,13 @@ func (c *Connector) reconcileChannels(ctx context.Context) {
 			}
 			continue
 		}
-		if err := c.Store.SetChannelInSpace(ctx, string(login.ID), string(portal.ID), present); err != nil {
-			c.br.Log.Warn().Err(err).Msg("Failed to reconcile channel membership")
+		if (!known && present) || (known && existing.InSpace != present) {
+			if err := c.Store.SetChannelInSpace(ctx, string(login.ID), string(portal.ID), present); err != nil {
+				c.br.Log.Warn().Err(err).Msg("Failed to reconcile channel membership")
+				continue
+			}
+			ch.InSpace = present
+			state.channels[ch.PortalID] = ch
 		}
 	}
 }

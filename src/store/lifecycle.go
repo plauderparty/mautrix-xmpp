@@ -54,6 +54,13 @@ func (s *SQLStore) scanContact(row rowScanner) (*contacts.Record, error) {
 	return &rec, nil
 }
 
+func contactRecordEqual(a, b contacts.Record) bool {
+	return a.JID.EqualBare(b.JID) &&
+		a.Accepted == b.Accepted && a.PendingIn == b.PendingIn &&
+		a.NeedsAccept == b.NeedsAccept && a.NeedsSubscribe == b.NeedsSubscribe && a.NeedsRevoke == b.NeedsRevoke &&
+		a.SubscribedTo == b.SubscribedTo && a.SubscribedFrom == b.SubscribedFrom && a.SubscribePending == b.SubscribePending
+}
+
 // MutateContact applies mutate to the latest record inside a transaction.
 func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid identity.JID, mutate func(*contacts.Record)) (*contacts.Record, error) {
 	if mutate == nil {
@@ -71,9 +78,11 @@ func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid 
 		if err != nil {
 			return fmt.Errorf("read contact: %w", err)
 		}
+		existed := rec != nil
 		if rec == nil {
 			rec = &contacts.Record{JID: jid}
 		}
+		before := *rec
 		mutate(rec)
 		rec.JID = rec.JID.Bare()
 		if !rec.JID.EqualBare(jid) {
@@ -81,6 +90,11 @@ func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid 
 		}
 		if err := rec.Validate(); err != nil {
 			return err
+		}
+		if existed && contactRecordEqual(before, *rec) {
+			copy := *rec
+			result = &copy
+			return nil
 		}
 		_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_contacts (`+contactColumns+`, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -181,6 +195,13 @@ func (s *SQLStore) GetSpace(ctx context.Context, loginID string) (*SpaceState, e
 	return &st, nil
 }
 
+func spaceStateEqual(a, b SpaceState) bool {
+	return a.LoginID == b.LoginID && a.RoomID == b.RoomID &&
+		a.EverJoined == b.EverJoined && a.InviteSent == b.InviteSent && a.Rejoin == b.Rejoin &&
+		a.Generation == b.Generation && a.InviteRejected == b.InviteRejected &&
+		a.Attempts == b.Attempts && a.NextAttempt.Equal(b.NextAttempt) && a.LastError == b.LastError
+}
+
 // MutateSpace applies a state transition transactionally. This prevents a
 // membership event and a background reconciliation pass from overwriting each
 // other with stale whole-row snapshots.
@@ -193,23 +214,33 @@ func (s *SQLStore) MutateSpace(ctx context.Context, loginID, roomID string, muta
 		var st SpaceState
 		var ever, invite, rejoin, rejected int
 		var next int64
+		var before SpaceState
 		err := s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
 			generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
 			Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
+		existed := true
 		if errors.Is(err, sql.ErrNoRows) {
+			existed = false
 			st = SpaceState{LoginID: loginID, RoomID: roomID}
 		} else if err != nil {
 			return err
-		} else if roomID != "" {
-			st.RoomID = roomID
+		} else {
+			st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
+			st.InviteRejected = rejected != 0
+			st.NextAttempt = timeFromDB(next)
+			before = st
+			if roomID != "" {
+				st.RoomID = roomID
+			}
 		}
 		if st.RoomID == "" {
 			return errors.New("personal space state requires a room ID")
 		}
-		st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
-		st.InviteRejected = rejected != 0
-		st.NextAttempt = timeFromDB(next)
 		mutate(&st)
+		if existed && spaceStateEqual(before, st) {
+			result = st
+			return nil
+		}
 		_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_spaces
 			(login_id, space_room, ever_joined, invite_pending, rejoin_pending, generation, invite_rejected, attempts, next_attempt, last_error, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -288,7 +319,7 @@ type Channel struct {
 func (s *SQLStore) SaveChannel(ctx context.Context, ch Channel) error {
 	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_channels
 		(login_id, portal_id, in_space, updated_at) VALUES ($1, $2, 0, $3)
-		ON CONFLICT (login_id, portal_id) DO UPDATE SET updated_at = excluded.updated_at`,
+		ON CONFLICT (login_id, portal_id) DO NOTHING`,
 		ch.LoginID, ch.PortalID, timeToDB(time.Now()))
 	if err != nil {
 		return fmt.Errorf("save channel state: %w", err)
@@ -298,7 +329,8 @@ func (s *SQLStore) SaveChannel(ctx context.Context, ch Channel) error {
 
 func (s *SQLStore) SetChannelInSpace(ctx context.Context, loginID, portalID string, inSpace bool) error {
 	_, err := s.Exec(ctx, `UPDATE mautrix_xmpp_channels SET in_space = $1, updated_at = $2
-		WHERE login_id = $3 AND portal_id = $4`, lifecycleBoolInt(inSpace), timeToDB(time.Now()), loginID, portalID)
+		WHERE login_id = $3 AND portal_id = $4 AND in_space <> $1`,
+		lifecycleBoolInt(inSpace), timeToDB(time.Now()), loginID, portalID)
 	if err != nil {
 		return fmt.Errorf("update channel space membership: %w", err)
 	}
@@ -375,8 +407,18 @@ func (s *SQLStore) ClaimCleanupJobs(ctx context.Context, now time.Time, limit in
 	}
 	nowDB := timeToDB(now)
 	lease := timeToDB(now.Add(5 * time.Minute))
+	// Match ClaimDue: avoid opening a write transaction on empty polls.
+	var one int
+	err := s.QueryRow(ctx, `SELECT 1 FROM mautrix_xmpp_cleanup_jobs
+		WHERE next_attempt <= $1 AND (lease_until = 0 OR lease_until <= $2) LIMIT 1`,
+		nowDB, nowDB).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("check logout cleanup jobs: %w", err)
+	}
 	var jobs []CleanupJob
-	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+	err = s.DoTxn(ctx, nil, func(ctx context.Context) error {
 		query := `SELECT id, login_id, payload, attempts, next_attempt, lease_until, last_error, created_at, updated_at
 			FROM mautrix_xmpp_cleanup_jobs
 			WHERE next_attempt <= $1 AND (lease_until = 0 OR lease_until <= $2)

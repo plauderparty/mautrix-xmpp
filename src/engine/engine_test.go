@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,6 +120,60 @@ func (f *fakeConn) snapshot() []*xmppwire.Element {
 		default:
 			return out
 		}
+	}
+}
+
+type countingStore struct {
+	*reliability.MemoryStore
+	claims atomic.Int64
+}
+
+func (s *countingStore) ClaimDue(ctx context.Context, account identity.JID, now time.Time, limit int) ([]reliability.Job, error) {
+	s.claims.Add(1)
+	return s.MemoryStore.ClaimDue(ctx, account, now, limit)
+}
+
+func TestIdleOutboxPollingBacksOffAndWakesOnEnqueue(t *testing.T) {
+	conn := newFakeConn()
+	store := &countingStore{MemoryStore: reliability.NewMemoryStore()}
+	e := New(Config{
+		Account: account, Reconnect: reliability.BackoffConfig{Base: time.Millisecond, Max: 2 * time.Millisecond},
+		ClaimInterval: 5 * time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}, &fakeDialer{conns: []Connection{conn}}, store, newSink(), zerolog.Nop())
+	startEngine(t, e)
+	waitConnected(t, e)
+	eventually(t, "initial idle polls", func() bool { return store.claims.Load() >= 4 })
+	before := store.claims.Load()
+	time.Sleep(150 * time.Millisecond)
+	if delta := store.claims.Load() - before; delta > 4 {
+		t.Fatalf("idle polling did not back off: %d claims in 150ms", delta)
+	}
+	jobID, err := e.Enqueue(context.Background(), &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(peer),
+		Sender: account, OriginID: "idle-wake", Body: "wake", Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "enqueue wakes the idle outbox worker", func() bool {
+		job, err := store.Get(context.Background(), jobID)
+		return err == nil && job.State == reliability.JobSent
+	})
+}
+
+func TestNextIdlePollInterval(t *testing.T) {
+	base := 500 * time.Millisecond
+	if got := nextIdlePollInterval(base, 0); got != base {
+		t.Fatalf("initial interval = %v, want %v", got, base)
+	}
+	if got := nextIdlePollInterval(base, base); got != 2*base {
+		t.Fatalf("first backed-off interval = %v, want %v", got, 2*base)
+	}
+	if got := nextIdlePollInterval(base, 4*time.Second); got != maxIdlePollInterval {
+		t.Fatalf("capped interval = %v, want %v", got, maxIdlePollInterval)
+	}
+	if got := nextIdlePollInterval(10*time.Second, 10*time.Second); got != 10*time.Second {
+		t.Fatalf("long configured interval was shortened to %v", got)
 	}
 }
 

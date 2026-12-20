@@ -45,7 +45,11 @@ Retention calls remove only rows permitted by the reliability contracts.
   hand-roll placeholder rebinding.
 - `ClaimDue` is transactional and uses `FOR UPDATE SKIP LOCKED` on PostgreSQL
   plus a conditional update on both dialects. Two workers must never claim one
-  job.
+  job. Empty polls use a read-only preflight and must not open a write
+  transaction; `ClaimCleanupJobs` follows the same rule.
+- Contact, space, channel and channel-membership mutations must not write rows
+  whose values are unchanged, because roster and lifecycle reconciliation runs
+  on timers even when the bridge is idle.
 - `Claim` must reject if any identifier is already delivered. Rejected claims
   must not commit new keys. Release deletes only pending rows.
 - Store timestamps as UTC nanoseconds. Preserve zero as zero.

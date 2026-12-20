@@ -10,6 +10,7 @@ Invariants:
 - Outbound work is claimed from the store and sent with the same origin ID on every retry. Never call the sink before a persistence step accepts the event.
 - The outbound worker claims one job at a time to preserve portal order. Do not batch sends across a failed job.
 - Inbound delivery is two-phase: Claim identifiers, call Sink, Commit only after Sink returns nil, Release on failure. Never Commit before the Matrix side accepted the event.
+- Idle outbox, inbox and deferred-inbound polling backs off exponentially to a bounded interval; enqueue, retry due-time and completion signals wake the relevant worker immediately so retries and ordering are not delayed.
 - The sink must durably enqueue. A sink error releases the claim so a later MAM copy or live duplicate can retry.
 - Bridge-origin echo markers are written at enqueue time, before sending, because MUC servers reflect groupchat messages.
 - A stanza that fails to decode is logged and skipped without dropping the connection.

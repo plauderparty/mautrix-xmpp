@@ -21,6 +21,11 @@ const outboxClaimBatch = 32
 // that only the oldest unfinished job of a portal is claimed, so a failed
 // portal never overtakes itself or blocks unrelated portals.
 func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
+	base := e.cfg.ClaimInterval
+	if base <= 0 {
+		base = 500 * time.Millisecond
+	}
+	interval := time.Duration(0)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var workers sync.WaitGroup
@@ -31,9 +36,11 @@ func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 			return ctx.Err()
 		case <-timer.C:
 		case <-e.wake:
+			interval = 0
 		}
 		select {
 		case <-e.wake:
+			interval = 0
 		default:
 		}
 		if ctx.Err() != nil {
@@ -51,9 +58,15 @@ func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 				e.sendClaimed(ctx, conn, job)
 			}()
 		}
+		if err == nil && len(jobs) > 0 {
+			interval = base
+		} else {
+			interval = nextIdlePollInterval(base, interval)
+		}
 		// Polling also picks up retries and jobs whose portal was busy during
-		// the previous pass. A wake signal makes the common case immediate.
-		timer.Reset(e.cfg.ClaimInterval)
+		// the previous pass. Enqueue, retry and completion wake the worker
+		// immediately, so an idle backoff does not delay normal sends.
+		resetTimer(timer, interval)
 	}
 }
 
@@ -186,6 +199,8 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 	} else {
 		e.log.Warn().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send ended without acceptance")
 	}
+	// The next queued job for this portal can now be claimed immediately.
+	e.signal()
 	if sink, ok := e.sink.(ResultSink); ok {
 		sink.HandleSendResult(ctx, event, state, cause)
 	}
@@ -196,7 +211,9 @@ func (e *Engine) retryJob(job reliability.Job, delay time.Duration, cause string
 	defer cancel()
 	if err := e.store.Retry(ctx, job.ID, e.cfg.Now().Add(delay), cause); err != nil {
 		e.log.Error().Err(err).Str("job_id", job.ID).Msg("Failed to reschedule XMPP send")
+		return
 	}
+	e.wakeAfter(e.wake, delay)
 }
 
 func (e *Engine) isRoomJoined(room identity.JID) bool {

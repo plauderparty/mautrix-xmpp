@@ -118,7 +118,9 @@ func (e *Engine) scheduleInboxRetry(id string, attempt int, cause error) {
 	delay := e.cfg.Reconnect.Delay(attempt, e.cfg.RandomFloat)
 	if err := e.store.RetryInbox(ctx, id, e.cfg.Now().Add(delay), cause.Error()); err != nil {
 		e.log.Warn().Err(err).Str("inbox_id", id).Msg("Failed to reschedule inbound event")
+		return
 	}
+	e.wakeAfter(e.inboxWake, delay)
 }
 
 func (e *Engine) deliverClaimedInbox(ctx context.Context, id string, event *messaging.Event, attempts int, createdAt time.Time) {
@@ -142,19 +144,28 @@ func (e *Engine) deliverClaimedInbox(ctx context.Context, id string, event *mess
 }
 
 func (e *Engine) inboxLoop(ctx context.Context) {
-	ticker := time.NewTicker(e.cfg.ClaimInterval)
-	defer ticker.Stop()
+	base := e.cfg.ClaimInterval
+	if base <= 0 {
+		base = 500 * time.Millisecond
+	}
+	interval := base
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		case <-e.inboxWake:
+			interval = base
 		}
 		items, err := e.store.ListInboxDue(ctx, e.cfg.Account, e.cfg.Now(), 16)
 		if err != nil {
 			if ctx.Err() == nil {
 				e.log.Warn().Err(err).Msg("Failed to list pending inbound events")
 			}
+			interval = nextIdlePollInterval(base, interval)
+			resetTimer(timer, interval)
 			continue
 		}
 		for i := range items {
@@ -179,6 +190,12 @@ func (e *Engine) inboxLoop(ctx context.Context) {
 			event.AllowHTTPAttachments = e.cfg.AllowHTTP
 			e.deliverClaimedInbox(ctx, item.ID, &event, item.Attempts, item.CreatedAt)
 		}
+		if len(items) > 0 {
+			interval = base
+		} else {
+			interval = nextIdlePollInterval(base, interval)
+		}
+		resetTimer(timer, interval)
 	}
 }
 

@@ -33,10 +33,12 @@ type Engine struct {
 	sink   Sink
 	log    zerolog.Logger
 
-	wake        chan struct{}
-	contactWake chan struct{}
-	blockWake   chan struct{}
-	typingWake  chan struct{}
+	wake         chan struct{}
+	inboxWake    chan struct{}
+	deferredWake chan struct{}
+	contactWake  chan struct{}
+	blockWake    chan struct{}
+	typingWake   chan struct{}
 
 	// Presence is bounded roster availability learned on the current session.
 	presenceMu sync.Mutex
@@ -155,6 +157,8 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		cfg: cfg, dialer: dialer, store: store, sink: sink, log: log,
 		caps:               capabilities.NewTable(cfg.Now),
 		wake:               make(chan struct{}, 1),
+		inboxWake:          make(chan struct{}, 1),
+		deferredWake:       make(chan struct{}, 1),
 		contactWake:        make(chan struct{}, 1),
 		blockWake:          make(chan struct{}, 1),
 		typingWake:         make(chan struct{}, 1),
@@ -172,11 +176,64 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	}
 }
 
-func (e *Engine) signal() {
+const maxIdlePollInterval = 5 * time.Second
+
+func signalChannel(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
 	select {
-	case e.wake <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
+}
+
+func (e *Engine) signal() {
+	signalChannel(e.wake)
+}
+
+func (e *Engine) wakeAfter(ch chan struct{}, delay time.Duration) {
+	if ch == nil {
+		return
+	}
+	if delay <= 0 {
+		signalChannel(ch)
+		return
+	}
+	time.AfterFunc(delay, func() { signalChannel(ch) })
+}
+
+// nextIdlePollInterval exponentially backs off an empty poll up to a small
+// cap. Any real work or explicit wake resets the interval to the base value.
+func nextIdlePollInterval(base, current time.Duration) time.Duration {
+	if base <= 0 {
+		base = 500 * time.Millisecond
+	}
+	max := maxIdlePollInterval
+	if max < base {
+		max = base
+	}
+	if current < base {
+		return base
+	}
+	if current >= max {
+		return max
+	}
+	next := current * 2
+	if next > max || next <= current {
+		return max
+	}
+	return next
+}
+
+func resetTimer(timer *time.Timer, delay time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(delay)
 }
 
 // Run connects, serves and reconnects until ctx is cancelled. It returns only

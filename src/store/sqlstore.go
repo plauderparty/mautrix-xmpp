@@ -201,26 +201,39 @@ func scanJob(row rowScanner) (reliability.Job, error) {
 	return job, nil
 }
 
+const outboxClaimPredicate = `FROM mautrix_xmpp_outbox j
+	WHERE j.account = $1 AND j.state IN ('queued', 'sending')
+	  AND NOT EXISTS (
+		SELECT 1 FROM mautrix_xmpp_outbox older
+		WHERE older.account = j.account AND older.portal = j.portal
+		  AND older.state IN ('queued', 'sending')
+		  AND (older.created_at < j.created_at OR (older.created_at = j.created_at AND older.id < j.id))
+	  )
+	  AND ((j.state = 'queued' AND j.next_attempt <= $2) OR (j.state = 'sending' AND j.lease_until <= $3))`
+
 func (s *SQLStore) ClaimDue(ctx context.Context, account identity.JID, now time.Time, limit int) ([]reliability.Job, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 	nowNanos := timeToDB(now)
 	leaseUntil := timeToDB(now.Add(reliability.ClaimDuration))
+	// Avoid opening a write transaction for every empty poll. The preflight
+	// query is read-only; a row appearing after it is picked up by the next
+	// poll, while the transactional query below remains the atomic authority.
+	var one int
+	err := s.QueryRow(ctx, `SELECT 1 `+outboxClaimPredicate+` LIMIT 1`,
+		account.Bare().String(), nowNanos, nowNanos).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("check due outbox jobs: %w", err)
+	}
 	var claimed []reliability.Job
-	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
+	err = s.DoTxn(ctx, nil, func(ctx context.Context) error {
 		// Only the oldest unfinished job of a portal may be claimed. This keeps
 		// per-portal order even when that job is waiting for a retry: a later
 		// message must not overtake it.
-		query := `SELECT ` + outboxColumns + ` FROM mautrix_xmpp_outbox j
-			WHERE j.account = $1 AND j.state IN ('queued', 'sending')
-			  AND NOT EXISTS (
-				SELECT 1 FROM mautrix_xmpp_outbox older
-				WHERE older.account = j.account AND older.portal = j.portal
-				  AND older.state IN ('queued', 'sending')
-				  AND (older.created_at < j.created_at OR (older.created_at = j.created_at AND older.id < j.id))
-			  )
-			  AND ((j.state = 'queued' AND j.next_attempt <= $2) OR (j.state = 'sending' AND j.lease_until <= $3))
+		query := `SELECT ` + outboxColumns + ` ` + outboxClaimPredicate + `
 			ORDER BY j.created_at, j.id LIMIT $4`
 		if s.Dialect == dbutil.Postgres {
 			query += ` FOR UPDATE SKIP LOCKED`

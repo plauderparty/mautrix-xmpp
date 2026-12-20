@@ -16,6 +16,20 @@ Accepting a message request is a one-way transition in `bridgev2`. A connector c
 
 A framework method that explicitly resets or retires a direct portal's message-request state would make this safe. It should define whether the room is retained, whether existing messages remain visible, and how a new inbound message is presented while the request is pending.
 
+## Consume a Matrix event locally without failing it
+
+The decision gate records a local trust answer and must not forward the
+`yes`/`no` message to the contact. `HandleMatrixMessage` has no way to accept
+and discard an event: returning nil without a database message is treated as a
+connector bug, while returning an error makes bridgev2 log
+`Failed to handle Matrix message` at error level and mark the event as failed.
+The connector currently returns a user-facing `RespError` explaining that the
+answer was recorded but not sent.
+
+A framework result or response flag for "consumed locally, no remote message"
+would let those events complete quietly (or carry an informational status)
+without pretending a matrix message was saved or reporting an error.
+
 ## Custom management room welcome
 
 `bridgev2` sends a hardcoded welcome message when a user invites the bot into a new management room. The `management_room_texts` config fields exist in the framework but are not used by the current release. The connector wraps the bridge bot intent in `src/connector/management_room.go` to replace the management-room welcome and send the regular user help menu immediately afterwards. The wrapper forwards `GetJoinedRooms` for the framework's unknown-room cleanup and replaces the framework `set-pl` handler because that handler type-asserts the bot intent to `*matrix.ASIntent`.

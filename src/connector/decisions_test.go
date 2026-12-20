@@ -208,7 +208,7 @@ func queuedOutboundCount(t *testing.T, tb *testBridge, client *XMPPClient) int {
 	return len(jobs)
 }
 
-func TestDecisionPromptInPrivateContactChatAndYes(t *testing.T) {
+func TestDecisionPromptInPrivateContactChatAndAll(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -237,7 +237,7 @@ func TestDecisionPromptInPrivateContactChatAndYes(t *testing.T) {
 		t.Fatalf("repeated prompt = %#v", notices)
 	}
 
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes:test", "YES"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes:test", "ALL"); err == nil {
 		t.Fatal("answer should be consumed locally, not sent")
 	}
 	if got := queuedOutboundCount(t, tb, client); got != 0 {
@@ -245,7 +245,7 @@ func TestDecisionPromptInPrivateContactChatAndYes(t *testing.T) {
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
 	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustTrusted {
-		t.Fatalf("devices after yes = %+v, err=%v", devices, err)
+		t.Fatalf("devices after all = %+v, err=%v", devices, err)
 	}
 	if got := len(decisionNotices(tb, portal.MXID)); got != 2 {
 		t.Fatalf("yes sent a new message instead of editing the prompt; notices=%d", got)
@@ -259,7 +259,7 @@ func TestDecisionPromptInPrivateContactChatAndYes(t *testing.T) {
 	requireRichNotice(t, edits[0], "Approved", "<code>!xmpp omemo reject peer@example.org 77 omemo2 me@example.com</code>")
 
 	// A rapid duplicate answer must not slip through the now-open gate.
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-again:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-again:test", "all"); err == nil {
 		t.Fatal("duplicate answer was not suppressed")
 	}
 	if got := queuedOutboundCount(t, tb, client); got != 0 {
@@ -330,12 +330,12 @@ func TestDecisionMultipleDevicesAreApprovedTogether(t *testing.T) {
 		t.Fatalf("multi-device prompt = %#v", notices)
 	}
 
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-both:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-both:test", "all"); err == nil {
 		t.Fatal("answer should be consumed locally")
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
 	if err != nil || len(devices) != 2 {
-		t.Fatalf("devices after one yes = %+v, err=%v", devices, err)
+		t.Fatalf("devices after one all answer = %+v, err=%v", devices, err)
 	}
 	for _, device := range devices {
 		if device.State != omemo.TrustTrusted {
@@ -356,6 +356,121 @@ func TestDecisionMultipleDevicesAreApprovedTogether(t *testing.T) {
 	}
 	if got := queuedOutboundCount(t, tb, client); got != 1 {
 		t.Fatalf("message after batch approval queued %d jobs, want 1", got)
+	}
+}
+
+func TestDecisionSelectionParsing(t *testing.T) {
+	cases := []struct {
+		lang  string
+		body  string
+		count int
+		want  decisionSelection
+		valid bool
+	}{
+		{lang: "en", body: "all", count: 3, want: decisionSelection{All: true}, valid: true},
+		{lang: "en", body: " no ", count: 3, want: decisionSelection{Reject: true}, valid: true},
+		{lang: "de", body: "ALLE", count: 3, want: decisionSelection{All: true}, valid: true},
+		{lang: "de", body: "Nein", count: 3, want: decisionSelection{Reject: true}, valid: true},
+		{lang: "en", body: "1,3", count: 3, want: decisionSelection{Numbers: []int{1, 3}}, valid: true},
+		{lang: "en", body: "1, 3", count: 3, want: decisionSelection{Numbers: []int{1, 3}}, valid: true},
+		{lang: "en", body: "1 3", count: 3, want: decisionSelection{Numbers: []int{1, 3}}, valid: true},
+		{lang: "en", body: "3 , 1, 3", count: 3, want: decisionSelection{Numbers: []int{1, 3}}, valid: true},
+		{lang: "en", body: "2", count: 3, want: decisionSelection{Numbers: []int{2}}, valid: true},
+		{lang: "en", body: "0", count: 3, valid: false},
+		{lang: "en", body: "4", count: 3, valid: false},
+		{lang: "en", body: "1 x", count: 3, valid: false},
+		{lang: "en", body: "yes", count: 3, valid: false},
+		{lang: "en", body: "all 1", count: 3, valid: false},
+	}
+	for _, tc := range cases {
+		got, valid := parseDecisionSelectionForLanguage(tc.lang, tc.body, tc.count)
+		if valid != tc.valid {
+			t.Errorf("parse(%q, %q, %d) valid = %v, want %v", tc.lang, tc.body, tc.count, valid, tc.valid)
+			continue
+		}
+		if !valid {
+			continue
+		}
+		if got.All != tc.want.All || got.Reject != tc.want.Reject || len(got.Numbers) != len(tc.want.Numbers) {
+			t.Errorf("parse(%q, %q, %d) = %+v, want %+v", tc.lang, tc.body, tc.count, got, tc.want)
+			continue
+		}
+		for i := range got.Numbers {
+			if got.Numbers[i] != tc.want.Numbers[i] {
+				t.Errorf("parse(%q, %q, %d) = %+v, want %+v", tc.lang, tc.body, tc.count, got, tc.want)
+				break
+			}
+		}
+	}
+}
+
+func TestDecisionSelectsNumberedDevicesAndLeavesOthers(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 171, "First")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 172, "Second")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 173, "Third")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	raiseDecision(t, tb, client, peer,
+		&engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 171, Protocol: omemo.Protocol2},
+		&engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 172, Protocol: omemo.Protocol2},
+		&engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 173, Protocol: omemo.Protocol2})
+
+	prompt := decisionNotices(tb, portal.MXID)
+	if len(prompt) != 1 || !containsPlain(prompt[0], "device ID 171") || !containsPlain(prompt[0], "device ID 172") ||
+		!containsPlain(prompt[0], "device ID 173") || !strings.Contains(prompt[0], "`all`") ||
+		!strings.Contains(prompt[0], "`1, 3`") || !strings.Contains(prompt[0], "`no`") {
+		t.Fatalf("numbered prompt = %#v", prompt)
+	}
+	requireRichNotice(t, decisionMessages(tb, portal.MXID)[0], "<code>all</code>", "<code>1, 3</code>", "<strong>1.</strong>")
+
+	// An out-of-range number is not applied and repeats the same prompt.
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$bad-number:test", "4"); err == nil {
+		t.Fatal("invalid device selection was not blocked")
+	}
+	devices, _ := client.Engine.OMEMODevices(tb.ctx)
+	for _, device := range devices {
+		if device.State != omemo.TrustUnknown {
+			t.Fatalf("invalid selection changed device %d: %+v", device.DeviceID, device)
+		}
+	}
+	if got := decisionNotices(tb, portal.MXID); len(got) != 2 || !containsPlain(got[1], "Still waiting") {
+		t.Fatalf("invalid selection did not repeat the prompt: %#v", got)
+	}
+
+	// Numbers 1 and 3 approve only those devices; device 2 stays unknown.
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$selected:test", "1, 3"); err == nil {
+		t.Fatal("selected answer should be consumed locally")
+	}
+	devices, _ = client.Engine.OMEMODevices(tb.ctx)
+	states := map[uint32]string{}
+	for _, device := range devices {
+		states[device.DeviceID] = device.State
+	}
+	if states[171] != omemo.TrustTrusted || states[172] != omemo.TrustUnknown || states[173] != omemo.TrustTrusted {
+		t.Fatalf("states after selecting 1 and 3 = %#v", states)
+	}
+	edits := decisionEdits(tb, portal.MXID)
+	if len(edits) != 1 || !containsPlain(edits[0].Body, "2 selected devices") ||
+		!strings.Contains(edits[0].Body, "Not approved: 1") ||
+		!containsPlain(edits[0].Body, "device ID 171") || !containsPlain(edits[0].Body, "device ID 173") ||
+		containsPlain(edits[0].Body, "device ID 172") || strings.Count(edits[0].Body, "omemo reject") != 2 {
+		t.Fatalf("partial approval edit = %#v", edits)
+	}
+	requests, err := tb.connector.Store.ListDecisionRequestsForScope(tb.ctx, string(client.UserLogin.User.MXID), contactDecisionScope(client.Account.Bare().String(), peer.String()))
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("partial selection left a request: %+v, err=%v", requests, err)
+	}
+	// A repeated answer cannot consume the remaining unapproved device.
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$repeat-all:test", "all"); err == nil {
+		t.Fatal("duplicate answer after partial approval was not suppressed")
+	}
+	devices, _ = client.Engine.OMEMODevices(tb.ctx)
+	for _, device := range devices {
+		if device.DeviceID == 172 && device.State != omemo.TrustUnknown {
+			t.Fatalf("duplicate answer approved the remaining device: %+v", device)
+		}
 	}
 }
 
@@ -407,8 +522,8 @@ func TestDecisionInSharedRoomUsesPrivateBotChatAndOneDecision(t *testing.T) {
 	if tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$help:test", client.UserLogin.User, "omemo trust peer@example.org 91 omemo2 me@example.com") {
 		t.Fatal("command was swallowed while a decision was pending")
 	}
-	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-bot:test", client.UserLogin.User, "yes") {
-		t.Fatal("yes in bot chat was not handled")
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-bot:test", client.UserLogin.User, "all") {
+		t.Fatal("all answer in bot chat was not handled")
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
 	if err != nil {
@@ -416,11 +531,11 @@ func TestDecisionInSharedRoomUsesPrivateBotChatAndOneDecision(t *testing.T) {
 	}
 	for _, d := range devices {
 		if d.State != omemo.TrustTrusted {
-			t.Fatalf("device %d state = %s, want trusted after one yes", d.DeviceID, d.State)
+			t.Fatalf("device %d state = %s, want trusted after one all answer", d.DeviceID, d.State)
 		}
 	}
 	if got := len(decisionNotices(tb, "!management:test")); got != 2 {
-		t.Fatalf("one yes presented a second prompt; notices=%d", got)
+		t.Fatalf("one all answer presented a second prompt; notices=%d", got)
 	}
 	edits := decisionEdits(tb, "!management:test")
 	if len(edits) != 1 || !containsPlain(edits[0].Body, "2 devices") || !strings.Contains(edits[0].Body, "Approved") {
@@ -451,7 +566,7 @@ func TestDecisionDoesNotAutoPresentAnotherContactsDecision(t *testing.T) {
 		t.Fatalf("only the first decision should be visible: %#v", botNotices)
 	}
 
-	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-a:test", client.UserLogin.User, "yes") {
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-a:test", client.UserLogin.User, "all") {
 		t.Fatal("yes for the visible decision was not handled")
 	}
 	botNotices = decisionNotices(tb, "!management:test")
@@ -466,8 +581,8 @@ func TestDecisionDoesNotAutoPresentAnotherContactsDecision(t *testing.T) {
 	}
 	// A repeated answer is consumed as a duplicate and cannot reach the queued
 	// decision for the other contact.
-	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-a-again:test", client.UserLogin.User, "yes") {
-		t.Fatal("duplicate yes in the bot chat was not handled")
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-a-again:test", client.UserLogin.User, "all") {
+		t.Fatal("duplicate all answer in the bot chat was not handled")
 	}
 	devices, _ = client.Engine.OMEMODevices(tb.ctx)
 	for _, device := range devices {
@@ -518,7 +633,7 @@ func TestDecisionDeviceAddedWhilePendingReplacesPrompt(t *testing.T) {
 	if err != nil || len(requests) != 1 {
 		t.Fatalf("pending requests after refresh = %+v, err=%v", requests, err)
 	}
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-new-set:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-new-set:test", "all"); err == nil {
 		t.Fatal("answer should be consumed locally")
 	}
 	devices, _ := client.Engine.OMEMODevices(tb.ctx)
@@ -567,7 +682,7 @@ func TestDecisionRejectsAnswerAfterKeyChange(t *testing.T) {
 	}
 	newFingerprint := omemo.Fingerprint(newKey)
 
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-old:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-old:test", "all"); err == nil {
 		t.Fatal("stale answer was not blocked")
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
@@ -591,7 +706,7 @@ func TestDecisionRejectsAnswerAfterKeyChange(t *testing.T) {
 	if len(edits) != 1 || !strings.Contains(edits[0].Body, "key changed") {
 		t.Fatalf("old key prompt was not retired: %#v", edits)
 	}
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-new:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-new:test", "all"); err == nil {
 		t.Fatal("replacement answer should be consumed locally")
 	}
 	devices, err = client.Engine.OMEMODevices(tb.ctx)
@@ -615,7 +730,7 @@ func TestDecisionMovesWhenContactRoomBecomesShared(t *testing.T) {
 
 	// A later invite makes the previously private contact room shared.
 	joinRoomMembers(tb, portal.MXID, "@mallory:test")
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$after-share:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$after-share:test", "all"); err == nil {
 		t.Fatal("answer in newly shared room was not blocked")
 	}
 	if got := queuedOutboundCount(t, tb, client); got != 0 {
@@ -634,7 +749,7 @@ func TestDecisionMovesWhenContactRoomBecomesShared(t *testing.T) {
 	if len(botNotices) != 1 || !containsPlain(botNotices[0], "device ID 111") {
 		t.Fatalf("moved prompt = %#v", botNotices)
 	}
-	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-moved:test", client.UserLogin.User, "yes") {
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-moved:test", client.UserLogin.User, "all") {
 		t.Fatal("answer in moved prompt was not handled")
 	}
 	devices, _ = client.Engine.OMEMODevices(tb.ctx)
@@ -659,7 +774,7 @@ func TestDecisionMessagesUseSafeRichFormatting(t *testing.T) {
 	if strings.Contains(messages[0].FormattedBody, "<b>bold</b>") || strings.Contains(messages[0].FormattedBody, `href="https://evil.example"`) {
 		t.Fatalf("contact label became active markup: %s", messages[0].FormattedBody)
 	}
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-format:test", "yes"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-format:test", "all"); err == nil {
 		t.Fatal("answer should be consumed locally")
 	}
 	edits := decisionEdits(tb, portal.MXID)

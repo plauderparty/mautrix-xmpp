@@ -250,8 +250,44 @@ func omemoDecisionDeviceKey(protocol, jid string, device uint32) string {
 	return protocol + "\x00" + jid + "\x00" + strconv.FormatUint(uint64(device), 10)
 }
 
-func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error) {
+func selectOMEMODecisionDevices(payload *omemoDecisionPayload, selection decisionSelection) ([]omemoDecisionDevice, []int, error) {
+	if selection.Reject || selection.All {
+		positions := make([]int, len(payload.Devices))
+		for i := range positions {
+			positions[i] = i + 1
+		}
+		return payload.Devices, positions, nil
+	}
+	if len(selection.Numbers) == 0 {
+		return nil, nil, errors.New("OMEMO decision answer selects no devices")
+	}
+	selected := make([]omemoDecisionDevice, 0, len(selection.Numbers))
+	positions := make([]int, 0, len(selection.Numbers))
+	for _, number := range selection.Numbers {
+		if number < 1 || number > len(payload.Devices) {
+			return nil, nil, errors.New("OMEMO decision answer selects an unknown device")
+		}
+		selected = append(selected, payload.Devices[number-1])
+		positions = append(positions, number)
+	}
+	return selected, positions, nil
+}
+
+func (h *omemoDecisionHandler) ParseAnswer(ctx context.Context, user *bridgev2.User, req *decisions.Request, message string) (decisionSelection, bool) {
 	payload, err := decodeOMEMODecision(req)
+	if err != nil {
+		return decisionSelection{}, false
+	}
+	lang := h.connector.effectiveLanguageForUser(ctx, user)
+	return parseDecisionSelectionForLanguage(lang, message, len(payload.Devices))
+}
+
+func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, selection decisionSelection) (decisionOutcome, error) {
+	payload, err := decodeOMEMODecision(req)
+	if err != nil {
+		return decisionFailed, err
+	}
+	selected, _, err := selectOMEMODecisionDevices(payload, selection)
 	if err != nil {
 		return decisionFailed, err
 	}
@@ -259,12 +295,12 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 	if client == nil {
 		return decisionFailed, errors.New("XMPP account for this decision is unavailable")
 	}
-	state := omemo.TrustRejected
-	if approve {
-		state = omemo.TrustTrusted
+	state := omemo.TrustTrusted
+	if selection.Reject {
+		state = omemo.TrustRejected
 	}
-	targets := make([]engine.OMEMOTrustTarget, 0, len(payload.Devices))
-	for _, device := range payload.Devices {
+	targets := make([]engine.OMEMOTrustTarget, 0, len(selected))
+	for _, device := range selected {
 		targets = append(targets, engine.OMEMOTrustTarget{
 			JID: device.JID, DeviceID: device.DeviceID, Protocol: device.Protocol,
 			ExpectedFingerprint: device.Fingerprint,
@@ -330,7 +366,7 @@ func formatOMEMODecisionDeviceForLanguage(lang string, device omemoDecisionDevic
 	return l.Render(lang, i18n.KeyDecisionDevice, params)
 }
 
-func formatOMEMODecisionDeviceListForLanguage(lang string, devices []omemoDecisionDevice, labels []string) string {
+func formatOMEMODecisionDeviceListForLanguage(lang string, devices []omemoDecisionDevice, labels []string, positions []int) string {
 	l := i18n.Default()
 	lines := make([]string, 0, len(devices))
 	for i, device := range devices {
@@ -338,16 +374,16 @@ func formatOMEMODecisionDeviceListForLanguage(lang string, devices []omemoDecisi
 		if i < len(labels) {
 			label = labels[i]
 		}
+		position := i + 1
+		if i < len(positions) {
+			position = positions[i]
+		}
 		description := formatOMEMODecisionDeviceForLanguage(lang, device, label)
 		fingerprint := l.Render(lang, i18n.KeyDecisionFingerprint, i18n.Params{
 			"fingerprint": markdownCode(device.Fingerprint),
 		})
-		key := i18n.KeyDecisionDeviceListItem
-		if label != "" {
-			key = i18n.KeyDecisionDeviceListItemLabeled
-		}
-		lines = append(lines, l.Render(lang, key, i18n.Params{
-			"device": description, "fingerprint": fingerprint,
+		lines = append(lines, l.Render(lang, i18n.KeyDecisionDeviceListItem, i18n.Params{
+			"index": position, "device": description, "fingerprint": fingerprint,
 		}))
 	}
 	return strings.Join(lines, "\n")
@@ -360,7 +396,7 @@ func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, 
 	}
 	lang := h.connector.effectiveLanguageForUser(ctx, user)
 	labels := h.decisionLabels(ctx, user, req, payload)
-	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, payload.Devices, labels)
+	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, payload.Devices, labels, nil)
 	l := i18n.Default()
 	key := i18n.KeyDecisionPromptPortal
 	if inBotRoom {
@@ -372,24 +408,45 @@ func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, 
 	} else if repeated {
 		key = i18n.KeyDecisionPromptPortalRepeat
 	}
+	example := "1"
+	if len(payload.Devices) == 2 {
+		example = "1, 2"
+	} else if len(payload.Devices) > 2 {
+		example = "1, 3"
+	}
 	return h.connector.textForLanguage(lang, key, i18n.Params{
 		"count":   len(payload.Devices),
 		"account": markdownCode(req.Account),
 		"target":  markdownCode(payload.Devices[0].JID),
 		"devices": deviceList,
-		"yes":     markdownCode(l.Render(lang, i18n.KeyDecisionYes, nil)),
+		"all":     markdownCode(l.Render(lang, i18n.KeyDecisionAnswerAll, nil)),
 		"no":      markdownCode(l.Render(lang, i18n.KeyDecisionNo, nil)),
+		"example": markdownCode(example),
 	})
 }
 
-func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool, outcome decisionOutcome) string {
+func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, selection decisionSelection, outcome decisionOutcome) string {
 	payload, err := decodeOMEMODecision(req)
 	if err != nil {
 		return h.connector.text(ctx, user, i18n.KeyDecisionMalformedAck, nil)
 	}
+	selected, positions, err := selectOMEMODecisionDevices(payload, selection)
+	if err != nil {
+		return h.connector.text(ctx, user, i18n.KeyDecisionMalformedAck, nil)
+	}
 	lang := h.connector.effectiveLanguageForUser(ctx, user)
-	labels := h.decisionLabels(ctx, user, req, payload)
-	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, payload.Devices, labels)
+	allLabels := h.decisionLabels(ctx, user, req, payload)
+	labels := make([]string, len(selected))
+	for i, position := range positions {
+		if position > 0 && position <= len(allLabels) {
+			labels[i] = allLabels[position-1]
+		}
+	}
+	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, selected, labels, positions)
+	remaining := len(payload.Devices) - len(selected)
+	if selection.Reject {
+		remaining = 0
+	}
 	prefix := h.connector.decisionPrefix()
 	if prefix == "" {
 		prefix = "!xmpp"
@@ -398,18 +455,23 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 	commandVerb := ""
 	switch outcome {
 	case decisionApplied:
-		if approve {
-			key = i18n.KeyDecisionApproved
-			commandVerb = "reject"
-		} else {
+		if selection.Reject {
 			key = i18n.KeyDecisionRejected
 			commandVerb = "trust"
+		} else if remaining > 0 {
+			key = i18n.KeyDecisionApprovedPartial
+			commandVerb = "reject"
+		} else {
+			key = i18n.KeyDecisionApproved
+			commandVerb = "reject"
 		}
 	case decisionAlready:
-		if approve {
-			key = i18n.KeyDecisionAlreadyApproved
-		} else {
+		if selection.Reject {
 			key = i18n.KeyDecisionAlreadyRejected
+		} else if remaining > 0 {
+			key = i18n.KeyDecisionAlreadyApprovedPartial
+		} else {
+			key = i18n.KeyDecisionAlreadyApproved
 		}
 	case decisionSuperseded:
 		key = i18n.KeyDecisionSuperseded
@@ -418,18 +480,19 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 	case decisionConflict:
 		key = i18n.KeyDecisionConflict
 	}
-	commands := make([]string, 0, len(payload.Devices))
+	commands := make([]string, 0, len(selected))
 	if commandVerb != "" {
-		for _, device := range payload.Devices {
+		for _, device := range selected {
 			commands = append(commands, markdownCode(omemoDecisionCommand(prefix, commandVerb, device, req.Account)))
 		}
 	}
 	return h.connector.textForLanguage(lang, key, i18n.Params{
-		"count":    len(payload.Devices),
-		"target":   markdownCode(payload.Devices[0].JID),
-		"devices":  deviceList,
-		"commands": strings.Join(commands, "\n"),
-		"command":  markdownCode(prefix + " omemo devices"),
+		"count":           len(selected),
+		"remaining_count": remaining,
+		"target":          markdownCode(payload.Devices[0].JID),
+		"devices":         deviceList,
+		"commands":        strings.Join(commands, "\n"),
+		"command":         markdownCode(prefix + " omemo devices"),
 	})
 }
 

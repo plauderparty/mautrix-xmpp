@@ -151,10 +151,10 @@ func TestValidateDetectsCatalogDefects(t *testing.T) {
 func TestDecisionAnswerWordsExistInBothLanguages(t *testing.T) {
 	localizer := Default()
 	for _, lang := range []string{"en", "de"} {
-		yes := strings.ToLower(strings.TrimSpace(localizer.Render(lang, KeyDecisionYes, nil)))
+		all := strings.ToLower(strings.TrimSpace(localizer.Render(lang, KeyDecisionAnswerAll, nil)))
 		no := strings.ToLower(strings.TrimSpace(localizer.Render(lang, KeyDecisionNo, nil)))
-		if yes == "" || no == "" || yes == no {
-			t.Errorf("invalid %s answer words: %q / %q", lang, yes, no)
+		if all == "" || no == "" || all == no {
+			t.Errorf("invalid %s answer words: %q / %q", lang, all, no)
 		}
 	}
 }

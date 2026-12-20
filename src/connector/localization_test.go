@@ -69,8 +69,8 @@ func TestConfigLanguageValidationAndFallbacks(t *testing.T) {
 	if effective != "de" {
 		t.Fatalf("effective default language = %q, want de", effective)
 	}
-	if approve, _, valid := decisionAnswerForLanguage(effective, "ja"); !valid || !approve {
-		t.Fatal("configured German default did not accept ja")
+	if selection, valid := parseDecisionSelectionForLanguage(effective, "alle", 1); !valid || !selection.All {
+		t.Fatal("configured German default did not accept alle")
 	}
 }
 
@@ -214,18 +214,18 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 		t.Fatalf("prompts = %#v", notices)
 	}
 	for _, want := range []string{
-		"OMEMO-Gerätefreigabe erforderlich", "genau mit `ja`", "oder mit `nein`",
+		"OMEMO-Gerätefreigabe erforderlich", "mit `alle`", "mit `nein`", "Nummer (`1`)",
 		"Geräte-ID `77`", fingerprint, "Fingerabdruck:",
 	} {
 		if !strings.Contains(notices[0], want) {
 			t.Fatalf("German prompt missing %q:\n%s", want, notices[0])
 		}
 	}
-	if strings.Contains(notices[0], "Reply exactly yes") {
+	if strings.Contains(notices[0], "Reply all") {
 		t.Fatalf("German prompt leaked English answer instructions:\n%s", notices[0])
 	}
 	// Localized answers are consumed locally and never sent to XMPP.
-	if err := sendDecisionPortalMessage(t, tb, client, portal, "$ja:test", "JA"); err == nil {
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$alle:test", "ALLE"); err == nil {
 		t.Fatal("localized answer should be consumed locally")
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
@@ -239,7 +239,7 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 		}
 	}
 	if state != omemo.TrustTrusted {
-		t.Fatalf("device state after ja = %q, want trusted", state)
+		t.Fatalf("device state after alle = %q, want trusted", state)
 	}
 	edits := decisionEdits(tb, portal.MXID)
 	if len(edits) != 1 {
@@ -250,14 +250,17 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 		!strings.Contains(last, "omemo reject peer@example.org 77 omemo2 me@example.com") {
 		t.Fatalf("German acknowledgement = %q", last)
 	}
-	// English answers remain accepted while German is selected.
-	if approve, _, valid := decisionAnswerForLanguage("de", "yes"); !valid || !approve {
-		t.Fatal("English yes was not accepted in German mode")
+	// English answer words remain accepted while German is selected.
+	if selection, valid := parseDecisionSelectionForLanguage("de", "all", 1); !valid || !selection.All {
+		t.Fatal("English all was not accepted in German mode")
 	}
-	if approve, _, valid := decisionAnswerForLanguage("de", "nein"); !valid || approve {
+	if selection, valid := parseDecisionSelectionForLanguage("de", "nein", 1); !valid || !selection.Reject {
 		t.Fatal("German nein was not accepted")
 	}
-	if _, _, valid := decisionAnswerForLanguage("de", "maybe"); valid {
+	if selection, valid := parseDecisionSelectionForLanguage("de", "1", 1); !valid || len(selection.Numbers) != 1 || selection.Numbers[0] != 1 {
+		t.Fatal("numeric selection was not accepted")
+	}
+	if _, valid := parseDecisionSelectionForLanguage("de", "maybe", 1); valid {
 		t.Fatal("unrelated answer text was accepted")
 	}
 }

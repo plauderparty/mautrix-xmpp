@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,15 +41,25 @@ type decisionUpdate struct {
 	RetiredReason string
 }
 
+// decisionSelection is one answer to a prompt. All or Number selection
+// approves the listed devices; Reject rejects the complete remaining list.
+// Numbers are one-based positions in the prompt, sorted and deduplicated.
+type decisionSelection struct {
+	All     bool
+	Reject  bool
+	Numbers []int
+}
+
 // decisionHandler owns one kind of choice: how it gates conversations, how its
 // snapshot is checked, how answers are applied and how prompts are worded.
 type decisionHandler interface {
 	Kind() string
 	ScopesForChat(account string, chat messaging.Chat) []string
 	Reconcile(ctx context.Context, user *bridgev2.User, req *decisions.Request) (decisionUpdate, error)
-	Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error)
+	ParseAnswer(ctx context.Context, user *bridgev2.User, req *decisions.Request, message string) (decisionSelection, bool)
+	Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, selection decisionSelection) (decisionOutcome, error)
 	Prompt(ctx context.Context, user *bridgev2.User, req *decisions.Request, inBotRoom, repeated bool) string
-	Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool, outcome decisionOutcome) string
+	Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, selection decisionSelection, outcome decisionOutcome) string
 }
 
 // decisionFailureHandler is an optional extension for kinds that can derive a
@@ -392,7 +403,7 @@ func (m *decisionManager) noteAnswerLocked(owner id.UserID, room id.RoomID) {
 }
 
 func (m *decisionManager) consumeDuplicateAnswerLocked(owner id.UserID, room id.RoomID, body string, lang string) bool {
-	if _, _, valid := decisionAnswerForLanguage(lang, body); !valid {
+	if !decisionLooksLikeAnswerForLanguage(lang, body) {
 		return false
 	}
 	key := string(owner) + "\x00" + string(room)
@@ -404,30 +415,30 @@ func (m *decisionManager) consumeDuplicateAnswerLocked(owner id.UserID, room id.
 	return time.Since(at) <= decisionAnswerGrace
 }
 
-func (m *decisionManager) applyDecision(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error) {
+func (m *decisionManager) applyDecision(ctx context.Context, user *bridgev2.User, req *decisions.Request, selection decisionSelection) (decisionOutcome, error) {
 	handler := m.handler(req.Kind)
 	if handler == nil {
 		return decisionFailed, fmt.Errorf("unknown decision kind %q", req.Kind)
 	}
-	return handler.Apply(ctx, user, req, approve)
+	return handler.Apply(ctx, user, req, selection)
 }
 
-func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User, req *decisions.Request, roomID id.RoomID, approve bool) error {
+func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User, req *decisions.Request, roomID id.RoomID, selection decisionSelection) error {
 	store := m.store()
 	handler := m.handler(req.Kind)
-	outcome, err := m.applyDecision(ctx, user, req, approve)
+	outcome, err := m.applyDecision(ctx, user, req, selection)
 	if err != nil {
 		return err
 	}
 	if outcome == decisionFailed {
-		_ = m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, approve, outcome), "")
+		_ = m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, selection, outcome), "")
 		return errors.New("could not apply decision")
 	}
 	if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
 		return err
 	}
 	m.noteAnswerLocked(user.MXID, roomID)
-	acknowledgement := handler.Acknowledge(ctx, user, req, approve, outcome)
+	acknowledgement := handler.Acknowledge(ctx, user, req, selection, outcome)
 	if err := m.editPrompt(ctx, roomID, req.PromptEventID, acknowledgement, "resolved"); err != nil {
 		// Editing can fail when the original event is unavailable. Still
 		// deliver the final result instead of leaving the answer unexplained.
@@ -438,20 +449,67 @@ func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User
 	return nil
 }
 
-// decisionAnswerForLanguage accepts the answer words of the effective language
-// and always accepts English yes/no for compatibility and fallback paths.
-func decisionAnswerForLanguage(lang string, body string) (approve, no bool, valid bool) {
+func decisionWord(lang string, key i18n.Key) string {
+	word := strings.ToLower(strings.TrimSpace(i18n.Default().Render(lang, key, nil)))
+	if word == "" {
+		return strings.ToLower(strings.TrimSpace(i18n.Default().Render(string(i18n.English), key, nil)))
+	}
+	return word
+}
+
+// parseDecisionSelectionForLanguage accepts the localized all/no words,
+// English fallback words, and a comma- or whitespace-separated list of
+// one-based prompt numbers. A zero count skips the upper-bound check, which is
+// used to recognize duplicate answers after their request has been deleted.
+func parseDecisionSelectionForLanguage(lang, body string, count int) (decisionSelection, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(body))
-	localized := i18n.Default()
-	yesWord := strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionYes, nil)))
-	noWord := strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionNo, nil)))
-	if normalized == "yes" || (yesWord != "" && normalized == yesWord) {
-		return true, false, true
+	allWords := []string{"all", decisionWord(lang, i18n.KeyDecisionAnswerAll)}
+	noWords := []string{"no", decisionWord(lang, i18n.KeyDecisionNo)}
+	for _, word := range allWords {
+		if word != "" && normalized == word {
+			return decisionSelection{All: true}, true
+		}
 	}
-	if normalized == "no" || (noWord != "" && normalized == noWord) {
-		return false, true, true
+	for _, word := range noWords {
+		if word != "" && normalized == word {
+			return decisionSelection{Reject: true}, true
+		}
 	}
-	return false, false, false
+	if normalized == "" {
+		return decisionSelection{}, false
+	}
+	fields := strings.Fields(strings.ReplaceAll(normalized, ",", " "))
+	seen := make(map[int]struct{}, len(fields))
+	numbers := make([]int, 0, len(fields))
+	for _, field := range fields {
+		if field == "" {
+			continue
+		}
+		for _, r := range field {
+			if r < '0' || r > '9' {
+				return decisionSelection{}, false
+			}
+		}
+		number, err := strconv.Atoi(field)
+		if err != nil || number < 1 || (count > 0 && number > count) {
+			return decisionSelection{}, false
+		}
+		if _, duplicate := seen[number]; duplicate {
+			continue
+		}
+		seen[number] = struct{}{}
+		numbers = append(numbers, number)
+	}
+	if len(numbers) == 0 {
+		return decisionSelection{}, false
+	}
+	sort.Ints(numbers)
+	return decisionSelection{Numbers: numbers}, true
+}
+
+func decisionLooksLikeAnswerForLanguage(lang, body string) bool {
+	_, valid := parseDecisionSelectionForLanguage(lang, body, 0)
+	return valid
 }
 
 // decisionIsBridgeCommand distinguishes commands from ordinary reply text.
@@ -508,14 +566,17 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 		return true
 	}
 	req = remaining[0]
-	if approve, _, valid := decisionAnswerForLanguage(lang, message); valid {
-		if err := m.resolveLocked(ctx, user, &req, roomID, approve); err != nil {
-			m.connector.br.Log.Warn().Err(err).Msg("Failed to resolve decision from bot chat")
+	handler := m.handler(req.Kind)
+	if handler != nil {
+		if selection, valid := handler.ParseAnswer(ctx, user, &req, message); valid {
+			if err := m.resolveLocked(ctx, user, &req, roomID, selection); err != nil {
+				m.connector.br.Log.Warn().Err(err).Msg("Failed to resolve decision from bot chat")
+			}
+			return true
 		}
-		return true
 	}
 	body := m.connector.text(ctx, user, i18n.KeyDecisionStillWaiting, nil)
-	if handler := m.handler(req.Kind); handler != nil {
+	if handler != nil {
 		body = handler.Prompt(ctx, user, &req, true, true)
 	}
 	if err := m.sendReply(ctx, roomID, body, string(eventID)); err != nil {
@@ -554,7 +615,7 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionReconcileFailedError, nil))
 	}
 	if len(remaining) == 0 {
-		if _, _, isAnswer := decisionAnswerForLanguage(lang, body); isAnswer {
+		if decisionLooksLikeAnswerForLanguage(lang, body) {
 			_ = m.sendReply(ctx, portal.MXID,
 				m.connector.text(ctx, owner, i18n.KeyDecisionResolvedElsewhere, nil), sourceEventID)
 			return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionResolvedElsewhereError, nil))
@@ -577,15 +638,15 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionNewPromptError, nil))
 	}
 	if req != nil && req.Presented && req.DestinationRoom == string(portal.MXID) {
-		if approve, _, valid := decisionAnswerForLanguage(lang, body); valid {
-			if err := m.resolveLocked(ctx, owner, req, portal.MXID, approve); err != nil {
-				client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve decision from direct chat")
-				return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionSaveFailedPortal, nil))
-			}
-			return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionAnswerRecorded, nil))
-		}
 		handler := m.handler(req.Kind)
 		if handler != nil {
+			if selection, valid := handler.ParseAnswer(ctx, owner, req, body); valid {
+				if err := m.resolveLocked(ctx, owner, req, portal.MXID, selection); err != nil {
+					client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve decision from direct chat")
+					return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionSaveFailedPortal, nil))
+				}
+				return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionAnswerRecorded, nil))
+			}
 			_ = m.sendReply(ctx, portal.MXID, handler.Prompt(ctx, owner, req, false, true), sourceEventID)
 		}
 		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionReplyFirstError, nil))

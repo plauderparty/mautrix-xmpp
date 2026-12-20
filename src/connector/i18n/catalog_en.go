@@ -43,70 +43,75 @@ var englishCatalog = Catalog{
 		"**OMEMO device approval needed**\n\n"+
 			"The last message for XMPP account {account} was not sent because {count} device belonging to {target} needs approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve or {no} to reject. Until you do, nothing else can be sent here. Bridge commands still work.",
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve the listed device, its number ({example}) to approve only that device, or {no} to reject it. Until you do, nothing else can be sent here. Bridge commands still work.",
 		"**OMEMO device approval needed**\n\n"+
 			"The last message for XMPP account {account} was not sent because {count} devices belonging to {target} need approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve all of them or {no} to reject all of them. Until you do, nothing else can be sent here. Bridge commands still work."),
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve all listed devices, their numbers (for example {example}) to approve only those, or {no} to reject all of them. Until you do, nothing else can be sent here. Bridge commands still work."),
 	KeyDecisionPromptBotRepeat: Plural("count",
 		"**Still waiting for your answer — your message was not sent**\n\n"+
 			"The last message for XMPP account {account} was not sent because {count} device belonging to {target} needs approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve or {no} to reject. Until you do, nothing else can be sent here. Bridge commands still work.",
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve the listed device, its number ({example}) to approve only that device, or {no} to reject it. Until you do, nothing else can be sent here. Bridge commands still work.",
 		"**Still waiting for your answer — your message was not sent**\n\n"+
 			"The last message for XMPP account {account} was not sent because {count} devices belonging to {target} need approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve all of them or {no} to reject all of them. Until you do, nothing else can be sent here. Bridge commands still work."),
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve all listed devices, their numbers (for example {example}) to approve only those, or {no} to reject all of them. Until you do, nothing else can be sent here. Bridge commands still work."),
 	KeyDecisionPromptPortal: Plural("count",
 		"**OMEMO device approval needed**\n\n"+
 			"Your message was not sent because {count} device belonging to {target} needs approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve or {no} to reject. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated.",
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve the listed device, its number ({example}) to approve only that device, or {no} to reject it. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated.",
 		"**OMEMO device approval needed**\n\n"+
 			"Your message was not sent because {count} devices belonging to {target} need approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve all of them or {no} to reject all of them. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated."),
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve all listed devices, their numbers (for example {example}) to approve only those, or {no} to reject all of them. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated."),
 	KeyDecisionPromptPortalRepeat: Plural("count",
 		"**Still waiting for your answer — your message was not sent**\n\n"+
 			"Your message was not sent because {count} device belonging to {target} needs approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve or {no} to reject. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated.",
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve the listed device, its number ({example}) to approve only that device, or {no} to reject it. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated.",
 		"**Still waiting for your answer — your message was not sent**\n\n"+
 			"Your message was not sent because {count} devices belonging to {target} need approval.\n\n"+
 			"{devices}\n\n"+
-			"Only the devices shown here are being approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
-			"Reply exactly {yes} to approve all of them or {no} to reject all of them. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated."),
-	KeyDecisionDevice:                Text("{protocol} · device ID {device}"),
-	KeyDecisionDeviceLabeled:         Text("{protocol} · device ID {device} · label {label}"),
-	KeyDecisionDeviceListItem:        Text("- {device}\n  {fingerprint}"),
-	KeyDecisionDeviceListItemLabeled: Text("- {device}\n  {fingerprint}"),
-	KeyDecisionFingerprint:           Text("Fingerprint: {fingerprint}"),
-	KeyDecisionYes:                   Text("yes"),
-	KeyDecisionNo:                    Text("no"),
-	KeyDecisionProtocolLegacy:        Text("legacy OMEMO"),
+			"Only the devices you select are approved. Approving lets them exchange OMEMO messages with this contact.\n\n"+
+			"Reply {all} to approve all listed devices, their numbers (for example {example}) to approve only those, or {no} to reject all of them. Until you do, nothing else can be sent here. Any other message here will not be sent and this prompt will be repeated."),
+	KeyDecisionDevice:         Text("{protocol} · device ID {device}"),
+	KeyDecisionDeviceLabeled:  Text("{protocol} · device ID {device} · label {label}"),
+	KeyDecisionDeviceListItem: Text("- **{index}.** {device}\n  {fingerprint}"),
+	KeyDecisionFingerprint:    Text("Fingerprint: {fingerprint}"),
+	KeyDecisionAnswerAll:      Text("all"),
+	KeyDecisionNo:             Text("no"),
+	KeyDecisionProtocolLegacy: Text("legacy OMEMO"),
 	KeyDecisionApproved: Plural("count",
 		"Approved {count} device listed below for {target}. Messages can now use it. Your earlier message was not sent; send it again when ready.\n\n{devices}\n\nTo revoke it later, use:\n\n{commands}",
 		"Approved {count} devices listed below for {target}. Messages can now use them. Your earlier message was not sent; send it again when ready.\n\n{devices}\n\nTo revoke them later, use:\n\n{commands}"),
+	KeyDecisionApprovedPartial: Plural("count",
+		"Approved {count} selected device for {target}. Messages can now use it. Not approved: {remaining_count}. Send another message to review the remaining devices.\n\n{devices}\n\nTo revoke it later, use:\n\n{commands}",
+		"Approved {count} selected devices for {target}. Messages can now use them. Not approved: {remaining_count}. Send another message to review the remaining devices.\n\n{devices}\n\nTo revoke them later, use:\n\n{commands}"),
 	KeyDecisionRejected: Plural("count",
 		"Rejected {count} device listed below for {target}. It was not added: messages encrypted only for it will not be decrypted, and it will not be used for messages to {target}. Your earlier message was not sent.\n\n{devices}\n\nTo approve it later, use:\n\n{commands}",
 		"Rejected {count} devices listed below for {target}. They were not added: messages encrypted only for them will not be decrypted, and they will not be used for messages to {target}. Your earlier message was not sent.\n\n{devices}\n\nTo approve them later, use:\n\n{commands}"),
 	KeyDecisionAlreadyApproved: Plural("count",
 		"Already approved {count} device listed below for {target}. Your earlier message was not sent; send it again when ready.\n\n{devices}",
 		"Already approved {count} devices listed below for {target}. Your earlier message was not sent; send it again when ready.\n\n{devices}"),
+	KeyDecisionAlreadyApprovedPartial: Plural("count",
+		"Already approved {count} selected device for {target}. Not approved: {remaining_count}. Send another message to review the remaining devices.\n\n{devices}",
+		"Already approved {count} selected devices for {target}. Not approved: {remaining_count}. Send another message to review the remaining devices.\n\n{devices}"),
 	KeyDecisionAlreadyRejected: Plural("count",
 		"Already rejected {count} device listed below for {target}. It will not be used for messages to this contact.\n\n{devices}",
 		"Already rejected {count} devices listed below for {target}. They will not be used for messages to this contact.\n\n{devices}"),
 	KeyDecisionSuperseded:             Text("The key for a listed device changed after the prompt was shown, so nothing was approved or rejected. Review the updated prompt."),
 	KeyDecisionMissing:                Text("A listed device is no longer present in OMEMO state, so nothing was changed."),
 	KeyDecisionConflict:               Text("A listed device's decision was changed elsewhere after the prompt was shown. Nothing was changed here. Use {command} to inspect the current state."),
-	KeyDecisionSaveFailed:             Text("Could not save the OMEMO decision. No listed device was changed; please reply yes or no again."),
+	KeyDecisionSaveFailed:             Text("Could not save the OMEMO decision. No listed device was changed; please answer with all, device numbers or no again."),
 	KeyDecisionMalformed:              Text("This OMEMO decision is malformed and cannot be applied."),
 	KeyDecisionMalformedAck:           Text("This OMEMO decision is malformed; nothing was changed."),
 	KeyDecisionRetiredPlaintext:       Text("This OMEMO decision is no longer needed because this chat uses plaintext."),
@@ -118,7 +123,7 @@ var englishCatalog = Catalog{
 	KeyDecisionRetiredDetailsChanged:  Text("This decision was replaced because its device list changed."),
 	KeyDecisionDuplicateBot:           Text("That decision was already answered, so this message was not sent."),
 	KeyDecisionDetailsChangedBot:      Text("The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt."),
-	KeyDecisionStillWaiting:           Text("This decision is still waiting for an answer. Reply yes or no."),
+	KeyDecisionStillWaiting:           Text("This decision is still waiting for an answer. Answer with all, device numbers or no."),
 	KeyDecisionDuplicatePortal:        Text("That decision was already answered, so this message was not sent. Resend it if you meant to send it to the contact."),
 	KeyDecisionDuplicatePortalError:   Text("Not sent: the decision was already answered."),
 	KeyDecisionReconcileFailedError:   Text("Not sent. The pending decision could not be checked; please try again."),
@@ -126,10 +131,10 @@ var englishCatalog = Catalog{
 	KeyDecisionResolvedElsewhereError: Text("Not sent: the pending decision was already resolved."),
 	KeyDecisionDetailsChangedPortal:   Text("The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt."),
 	KeyDecisionDetailsChangedError:    Text("Not sent. The decision details changed; review the updated prompt first."),
-	KeyDecisionNewPromptError:         Text("Not sent. Review the new decision prompt and reply yes or no."),
-	KeyDecisionSaveFailedPortal:       Text("Could not save the decision. Please reply yes or no again."),
+	KeyDecisionNewPromptError:         Text("Not sent. Review the new decision prompt and answer with all, device numbers or no."),
+	KeyDecisionSaveFailedPortal:       Text("Could not save the decision. Please answer with all, device numbers or no again."),
 	KeyDecisionAnswerRecorded:         Text("Answer recorded. It was not sent to the contact."),
-	KeyDecisionReplyFirstError:        Text("Not sent. Reply yes or no to the decision first."),
+	KeyDecisionReplyFirstError:        Text("Not sent. Answer the decision with all, device numbers or no first."),
 	KeyDecisionPointerPortal:          Text("Not sent. A decision must be answered in your private chat with the bridge bot before messages to this contact can continue."),
 	KeyDecisionPointerError:           Text("Not sent. Answer the pending decision in your private bridge chat first."),
 

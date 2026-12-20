@@ -43,70 +43,75 @@ var germanCatalog = Catalog{
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
 			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um das Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
 			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um alle freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
 	KeyDecisionPromptBotRepeat: Plural("count",
 		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
 			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um das Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
 		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
 			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um alle freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
 	KeyDecisionPromptPortal: Plural("count",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
 			"Deine Nachricht wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um das Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
 			"Deine Nachricht wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um alle freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
 	KeyDecisionPromptPortalRepeat: Plural("count",
 		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
 			"Deine Nachricht wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um das Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
 		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
 			"Deine Nachricht wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
 			"{devices}\n\n"+
-			"Nur die hier aufgeführten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
-			"Antworte genau mit {yes}, um alle freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
-	KeyDecisionDevice:                Text("{protocol} · Geräte-ID {device}"),
-	KeyDecisionDeviceLabeled:         Text("{protocol} · Geräte-ID {device} · Bezeichnung {label}"),
-	KeyDecisionDeviceListItem:        Text("- {device}\n  {fingerprint}"),
-	KeyDecisionDeviceListItemLabeled: Text("- {device}\n  {fingerprint}"),
-	KeyDecisionFingerprint:           Text("Fingerabdruck: {fingerprint}"),
-	KeyDecisionYes:                   Text("ja"),
-	KeyDecisionNo:                    Text("nein"),
-	KeyDecisionProtocolLegacy:        Text("altes OMEMO"),
+			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
+			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
+	KeyDecisionDevice:         Text("{protocol} · Geräte-ID {device}"),
+	KeyDecisionDeviceLabeled:  Text("{protocol} · Geräte-ID {device} · Bezeichnung {label}"),
+	KeyDecisionDeviceListItem: Text("- **{index}.** {device}\n  {fingerprint}"),
+	KeyDecisionFingerprint:    Text("Fingerabdruck: {fingerprint}"),
+	KeyDecisionAnswerAll:      Text("alle"),
+	KeyDecisionNo:             Text("nein"),
+	KeyDecisionProtocolLegacy: Text("altes OMEMO"),
 	KeyDecisionApproved: Plural("count",
 		"{count} unten aufgeführtes Gerät wurde für {target} freigegeben. Nachrichten können es jetzt verwenden. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\n{devices}\n\nUm die Freigabe später zu widerrufen, verwende:\n\n{commands}",
 		"{count} unten aufgeführte Geräte wurden für {target} freigegeben. Nachrichten können sie jetzt verwenden. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\n{devices}\n\nUm die Freigaben später zu widerrufen, verwende:\n\n{commands}"),
+	KeyDecisionApprovedPartial: Plural("count",
+		"{count} ausgewähltes Gerät wurde für {target} freigegeben. Nachrichten können es jetzt verwenden. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\n{devices}\n\nUm die Freigabe später zu widerrufen, verwende:\n\n{commands}",
+		"{count} ausgewählte Geräte wurden für {target} freigegeben. Nachrichten können sie jetzt verwenden. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\n{devices}\n\nUm die Freigaben später zu widerrufen, verwende:\n\n{commands}"),
 	KeyDecisionRejected: Plural("count",
 		"{count} unten aufgeführtes Gerät wurde für {target} abgelehnt. Es wurde nicht hinzugefügt: Nur für dieses Gerät verschlüsselte Nachrichten werden nicht entschlüsselt und es wird nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde nicht gesendet.\n\n{devices}\n\nUm es später freizugeben, verwende:\n\n{commands}",
 		"{count} unten aufgeführte Geräte wurden für {target} abgelehnt. Sie wurden nicht hinzugefügt: Nur für diese Geräte verschlüsselte Nachrichten werden nicht entschlüsselt und sie werden nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde nicht gesendet.\n\n{devices}\n\nUm sie später freizugeben, verwende:\n\n{commands}"),
 	KeyDecisionAlreadyApproved: Plural("count",
 		"{count} unten aufgeführtes Gerät ist für {target} bereits freigegeben. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\n{devices}",
 		"{count} unten aufgeführte Geräte sind für {target} bereits freigegeben. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\n{devices}"),
+	KeyDecisionAlreadyApprovedPartial: Plural("count",
+		"{count} ausgewähltes Gerät ist für {target} bereits freigegeben. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\n{devices}",
+		"{count} ausgewählte Geräte sind für {target} bereits freigegeben. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\n{devices}"),
 	KeyDecisionAlreadyRejected: Plural("count",
 		"{count} unten aufgeführtes Gerät ist für {target} bereits abgelehnt. Es wird nicht für Nachrichten an diesen Kontakt verwendet.\n\n{devices}",
 		"{count} unten aufgeführte Geräte sind für {target} bereits abgelehnt. Sie werden nicht für Nachrichten an diesen Kontakt verwendet.\n\n{devices}"),
 	KeyDecisionSuperseded:             Text("Der Schlüssel eines aufgeführten Geräts hat sich geändert, nachdem die Aufforderung angezeigt wurde. Daher wurde weder zugestimmt noch abgelehnt. Prüfe die aktualisierte Aufforderung."),
 	KeyDecisionMissing:                Text("Ein aufgeführtes Gerät ist nicht mehr im OMEMO-Status vorhanden. Es wurde nichts geändert."),
 	KeyDecisionConflict:               Text("Die Entscheidung für ein aufgeführtes Gerät wurde an anderer Stelle geändert, nachdem die Aufforderung angezeigt wurde. Hier wurde nichts geändert. Verwende {command}, um den aktuellen Status zu prüfen."),
-	KeyDecisionSaveFailed:             Text("Die OMEMO-Entscheidung konnte nicht gespeichert werden. Kein aufgeführtes Gerät wurde geändert; bitte antworte erneut mit ja oder nein."),
+	KeyDecisionSaveFailed:             Text("Die OMEMO-Entscheidung konnte nicht gespeichert werden. Kein aufgeführtes Gerät wurde geändert; bitte antworte erneut mit alle, Gerätenummern oder nein."),
 	KeyDecisionMalformed:              Text("Diese OMEMO-Entscheidung ist fehlerhaft und kann nicht angewendet werden."),
 	KeyDecisionMalformedAck:           Text("Diese OMEMO-Entscheidung ist fehlerhaft; es wurde nichts geändert."),
 	KeyDecisionRetiredPlaintext:       Text("Diese OMEMO-Entscheidung ist nicht mehr erforderlich, weil dieser Chat im Klartext verwendet wird."),
@@ -118,7 +123,7 @@ var germanCatalog = Catalog{
 	KeyDecisionRetiredDetailsChanged:  Text("Diese Entscheidung wurde ersetzt, weil sich ihre Geräteliste geändert hat."),
 	KeyDecisionDuplicateBot:           Text("Diese Entscheidung wurde bereits beantwortet, daher wurde diese Nachricht nicht gesendet."),
 	KeyDecisionDetailsChangedBot:      Text("Die Details der Entscheidung haben sich geändert, nachdem die Aufforderung angezeigt wurde. Deine vorherige Antwort wurde daher nicht angewendet. Prüfe die aktualisierte Aufforderung."),
-	KeyDecisionStillWaiting:           Text("Auf diese Entscheidung wird noch eine Antwort erwartet. Antworte mit ja oder nein."),
+	KeyDecisionStillWaiting:           Text("Auf diese Entscheidung wird noch eine Antwort erwartet. Antworte mit alle, Gerätenummern oder nein."),
 	KeyDecisionDuplicatePortal:        Text("Diese Entscheidung wurde bereits beantwortet, daher wurde diese Nachricht nicht gesendet. Sende sie erneut, wenn du sie an den Kontakt senden wolltest."),
 	KeyDecisionDuplicatePortalError:   Text("Nicht gesendet: Die Entscheidung wurde bereits beantwortet."),
 	KeyDecisionReconcileFailedError:   Text("Nicht gesendet. Die ausstehende Entscheidung konnte nicht geprüft werden; bitte versuche es erneut."),
@@ -126,10 +131,10 @@ var germanCatalog = Catalog{
 	KeyDecisionResolvedElsewhereError: Text("Nicht gesendet: Die ausstehende Entscheidung wurde bereits getroffen."),
 	KeyDecisionDetailsChangedPortal:   Text("Die Details der Entscheidung haben sich geändert, nachdem die Aufforderung angezeigt wurde. Deine vorherige Antwort wurde daher nicht angewendet. Prüfe die aktualisierte Aufforderung."),
 	KeyDecisionDetailsChangedError:    Text("Nicht gesendet. Die Details der Entscheidung haben sich geändert; prüfe zuerst die aktualisierte Aufforderung."),
-	KeyDecisionNewPromptError:         Text("Nicht gesendet. Prüfe die neue Aufforderung zur Entscheidung und antworte mit ja oder nein."),
-	KeyDecisionSaveFailedPortal:       Text("Die Entscheidung konnte nicht gespeichert werden. Bitte antworte erneut mit ja oder nein."),
+	KeyDecisionNewPromptError:         Text("Nicht gesendet. Prüfe die neue Aufforderung zur Entscheidung und antworte mit alle, Gerätenummern oder nein."),
+	KeyDecisionSaveFailedPortal:       Text("Die Entscheidung konnte nicht gespeichert werden. Bitte antworte erneut mit alle, Gerätenummern oder nein."),
 	KeyDecisionAnswerRecorded:         Text("Antwort gespeichert. Sie wurde nicht an den Kontakt gesendet."),
-	KeyDecisionReplyFirstError:        Text("Nicht gesendet. Antworte zuerst mit ja oder nein auf die Entscheidung."),
+	KeyDecisionReplyFirstError:        Text("Nicht gesendet. Antworte zuerst mit alle, Gerätenummern oder nein auf die Entscheidung."),
 	KeyDecisionPointerPortal:          Text("Nicht gesendet. Eine Entscheidung muss in deinem privaten Chat mit dem Bridge-Bot beantwortet werden, bevor Nachrichten an diesen Kontakt weitergeleitet werden können."),
 	KeyDecisionPointerError:           Text("Nicht gesendet. Beantworte zuerst die ausstehende Entscheidung in deinem privaten Bridge-Chat."),
 

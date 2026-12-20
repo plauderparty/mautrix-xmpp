@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/xml"
@@ -1383,5 +1384,96 @@ func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
 	}
 	if err := eng.SetOMEMOChatMode(ctx, messaging.GroupChat(peer), omemo.ChatPlaintext); err == nil {
 		t.Fatal("group chat accepted a direct-chat encryption policy")
+	}
+}
+
+func TestApplyOMEMOTrustDecisionsIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), true)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, store, _, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	waitFor(t, 2*time.Second, "OMEMO active", func() bool {
+		st, _ := eng.OMEMOStatus(ctx)
+		return st.Status == omemo.StatusActive
+	})
+
+	eng.omemoMu.Lock()
+	rec, err := store.LoadOMEMOAccount(ctx, account)
+	if err != nil || rec == nil {
+		eng.omemoMu.Unlock()
+		t.Fatalf("load account = %#v, err=%v", rec, err)
+	}
+	acct, err := eng.unsealOMEMOAccount(account, rec.Sealed)
+	if err != nil {
+		eng.omemoMu.Unlock()
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for i, device := range []uint32{201, 202} {
+		key := bytes.Repeat([]byte{byte(0x30 + i)}, 32)
+		if _, _, err := acct.RecordPeer(omemo.Protocol2, peer.String(), device, key, fmt.Sprintf("Device %d", device), now); err != nil {
+			eng.omemoMu.Unlock()
+			t.Fatal(err)
+		}
+	}
+	sealed, err := eng.sealOMEMOAccount(account, acct)
+	if err != nil {
+		eng.omemoMu.Unlock()
+		t.Fatal(err)
+	}
+	rec.Sealed = sealed
+	if _, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision); err != nil {
+		eng.omemoMu.Unlock()
+		t.Fatal(err)
+	}
+	eng.omemoMu.Unlock()
+
+	devices, err := eng.OMEMODevices(ctx)
+	if err != nil || len(devices) != 2 {
+		t.Fatalf("seeded devices = %+v, err=%v", devices, err)
+	}
+	targets := make([]OMEMOTrustTarget, 0, len(devices))
+	for _, device := range devices {
+		targets = append(targets, OMEMOTrustTarget{
+			JID: device.JID, DeviceID: device.DeviceID, Protocol: device.Protocol,
+			ExpectedFingerprint: device.Fingerprint,
+		})
+	}
+	bad := append([]OMEMOTrustTarget(nil), targets...)
+	bad[1].ExpectedFingerprint = "stale"
+	if result, err := eng.ApplyOMEMOTrustDecisions(ctx, bad, omemo.TrustTrusted); err != nil || result != OMEMOTrustDecisionChanged {
+		t.Fatalf("stale batch result = %q, err=%v", result, err)
+	}
+	devices, _ = eng.OMEMODevices(ctx)
+	for _, device := range devices {
+		if device.State != omemo.TrustUnknown {
+			t.Fatalf("stale batch partially changed device %d: %+v", device.DeviceID, device)
+		}
+	}
+	if result, err := eng.ApplyOMEMOTrustDecisions(ctx, targets, omemo.TrustTrusted); err != nil || result != OMEMOTrustDecisionApplied {
+		t.Fatalf("batch approval = %q, err=%v", result, err)
+	}
+	devices, _ = eng.OMEMODevices(ctx)
+	for _, device := range devices {
+		if device.State != omemo.TrustTrusted {
+			t.Fatalf("batch approval left device %d untrusted: %+v", device.DeviceID, device)
+		}
+	}
+	if result, err := eng.ApplyOMEMOTrustDecisions(ctx, targets, omemo.TrustTrusted); err != nil || result != OMEMOTrustDecisionAlreadyDecided {
+		t.Fatalf("repeated batch approval = %q, err=%v", result, err)
+	}
+	if result, err := eng.ApplyOMEMOTrustDecisions(ctx, targets, omemo.TrustRejected); err != nil || result != OMEMOTrustDecisionConflict {
+		t.Fatalf("conflicting batch rejection = %q, err=%v", result, err)
+	}
+	devices, _ = eng.OMEMODevices(ctx)
+	for _, device := range devices {
+		if device.State != omemo.TrustTrusted {
+			t.Fatalf("conflicting batch partially changed device %d: %+v", device.DeviceID, device)
+		}
+	}
+	if _, err := eng.ApplyOMEMOTrustDecisions(ctx, nil, omemo.TrustTrusted); err == nil {
+		t.Fatal("empty batch was accepted")
 	}
 }

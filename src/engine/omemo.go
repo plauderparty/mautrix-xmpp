@@ -1225,16 +1225,7 @@ func validOMEMOTrustProtocol(protocol string, allowEmpty bool) bool {
 	return (allowEmpty && protocol == "") || protocol == omemo.Protocol2 || protocol == omemo.ProtocolLegacy
 }
 
-func (e *Engine) persistOMEMOTrust(ctx context.Context, store OMEMOStore, rec *omemo.StoredAccount, acct *omemo.Account, protocol, jid string, device uint32, state string) error {
-	if err := acct.SetPeerState(protocol, jid, device, state, e.cfg.Now()); err != nil {
-		return err
-	}
-	if state == omemo.TrustRejected {
-		acct.RemoveRejectedSessions()
-		if protocol == omemo.ProtocolLegacy {
-			acct.LegacyDeleteSession(jid, device)
-		}
-	}
+func (e *Engine) saveOMEMOAccount(ctx context.Context, store OMEMOStore, rec *omemo.StoredAccount, acct *omemo.Account) error {
 	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
 	if err != nil {
 		return err
@@ -1247,6 +1238,19 @@ func (e *Engine) persistOMEMOTrust(ctx context.Context, store OMEMOStore, rec *o
 	}
 	rec.Revision = rev
 	return nil
+}
+
+func (e *Engine) persistOMEMOTrust(ctx context.Context, store OMEMOStore, rec *omemo.StoredAccount, acct *omemo.Account, protocol, jid string, device uint32, state string) error {
+	if err := acct.SetPeerState(protocol, jid, device, state, e.cfg.Now()); err != nil {
+		return err
+	}
+	if state == omemo.TrustRejected {
+		acct.RemoveRejectedSessions()
+		if protocol == omemo.ProtocolLegacy {
+			acct.LegacyDeleteSession(jid, device)
+		}
+	}
+	return e.saveOMEMOAccount(ctx, store, rec, acct)
 }
 
 // SetOMEMOTrust updates the trust decision for a pinned device. If only one
@@ -1316,27 +1320,69 @@ const (
 	OMEMOTrustDecisionConflict       OMEMOTrustDecisionResult = "conflict"
 )
 
+// OMEMOTrustTarget identifies one pinned device and the fingerprint shown in
+// a decision prompt. A batch is applied only when every target still matches.
+type OMEMOTrustTarget struct {
+	JID                 string
+	DeviceID            uint32
+	Protocol            string
+	ExpectedFingerprint string
+}
+
 // ApplyOMEMOTrustDecision atomically compares the device's pinned fingerprint
 // with the identity shown in a user prompt before applying approve/reject. A
 // stale answer can therefore never trust a newly announced key, and a stale
 // rejection can never revoke a device the user has since approved elsewhere.
 func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device uint32, protocol, expectedFingerprint, state string) (OMEMOTrustDecisionResult, error) {
+	return e.ApplyOMEMOTrustDecisions(ctx, []OMEMOTrustTarget{{
+		JID: jid, DeviceID: device, Protocol: protocol, ExpectedFingerprint: expectedFingerprint,
+	}}, state)
+}
+
+// ApplyOMEMOTrustDecisions applies one answer to every device listed in a
+// prompt. It validates the complete fingerprint snapshot before changing any
+// pinned state, so a changed, missing or conflicting device leaves the entire
+// batch untouched. Devices that already have the requested state are accepted
+// without downgrading verified identities, making answer retries harmless.
+func (e *Engine) ApplyOMEMOTrustDecisions(ctx context.Context, targets []OMEMOTrustTarget, state string) (OMEMOTrustDecisionResult, error) {
 	if state != omemo.TrustTrusted && state != omemo.TrustRejected {
 		return "", errors.New("unsupported OMEMO trust decision")
+	}
+	if len(targets) == 0 {
+		return "", errors.New("missing OMEMO trust decision targets")
 	}
 	store, ok := e.omemoInfra()
 	if !ok {
 		return "", ErrOMEMOUnavailable
 	}
-	parsed, err := parseOMEMOTrustTarget(jid, device)
-	if err != nil {
-		return "", err
+	type validatedTarget struct {
+		jid         string
+		device      uint32
+		protocol    string
+		fingerprint string
 	}
-	if !validOMEMOTrustProtocol(protocol, false) {
-		return "", errors.New("unknown OMEMO protocol")
-	}
-	if expectedFingerprint == "" {
-		return "", errors.New("missing expected OMEMO fingerprint")
+	validated := make([]validatedTarget, len(targets))
+	seen := make(map[string]struct{}, len(targets))
+	for i, target := range targets {
+		parsed, err := parseOMEMOTrustTarget(target.JID, target.DeviceID)
+		if err != nil {
+			return "", err
+		}
+		if !validOMEMOTrustProtocol(target.Protocol, false) {
+			return "", errors.New("unknown OMEMO protocol")
+		}
+		if target.ExpectedFingerprint == "" {
+			return "", errors.New("missing expected OMEMO fingerprint")
+		}
+		key := target.Protocol + "\x00" + parsed.String() + "\x00" + fmt.Sprint(target.DeviceID)
+		if _, duplicate := seen[key]; duplicate {
+			return "", errors.New("duplicate OMEMO trust decision target")
+		}
+		seen[key] = struct{}{}
+		validated[i] = validatedTarget{
+			jid: parsed.String(), device: target.DeviceID, protocol: target.Protocol,
+			fingerprint: target.ExpectedFingerprint,
+		}
 	}
 	e.omemoMu.Lock()
 	defer e.omemoMu.Unlock()
@@ -1351,24 +1397,46 @@ func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device
 	if err != nil {
 		return "", err
 	}
-	peer := acct.Peer(protocol, parsed.String(), device)
-	if peer == nil {
-		return OMEMOTrustDecisionMissing, nil
+	// Validate the whole batch before mutating the in-memory account.
+	pending := make([]validatedTarget, 0, len(validated))
+	for _, target := range validated {
+		peer := acct.Peer(target.protocol, target.jid, target.device)
+		if peer == nil {
+			return OMEMOTrustDecisionMissing, nil
+		}
+		if omemo.Fingerprint(peer.IdentityKey) != target.fingerprint {
+			return OMEMOTrustDecisionChanged, nil
+		}
+		if peer.State == state || (state == omemo.TrustTrusted && peer.State == omemo.TrustVerified) {
+			continue
+		}
+		if state == omemo.TrustTrusted && peer.State == omemo.TrustRejected ||
+			state == omemo.TrustRejected && (peer.State == omemo.TrustTrusted || peer.State == omemo.TrustVerified) {
+			return OMEMOTrustDecisionConflict, nil
+		}
+		if peer.State != omemo.TrustUnknown && peer.State != "" {
+			return OMEMOTrustDecisionConflict, nil
+		}
+		pending = append(pending, target)
 	}
-	if omemo.Fingerprint(peer.IdentityKey) != expectedFingerprint {
-		return OMEMOTrustDecisionChanged, nil
-	}
-	if peer.State == state || (state == omemo.TrustTrusted && peer.State == omemo.TrustVerified) {
+	if len(pending) == 0 {
 		return OMEMOTrustDecisionAlreadyDecided, nil
 	}
-	if state == omemo.TrustTrusted && peer.State == omemo.TrustRejected ||
-		state == omemo.TrustRejected && (peer.State == omemo.TrustTrusted || peer.State == omemo.TrustVerified) {
-		return OMEMOTrustDecisionConflict, nil
+	now := e.cfg.Now()
+	for _, target := range pending {
+		if err := acct.SetPeerState(target.protocol, target.jid, target.device, state, now); err != nil {
+			return "", err
+		}
 	}
-	if peer.State != omemo.TrustUnknown && peer.State != "" {
-		return OMEMOTrustDecisionConflict, nil
+	if state == omemo.TrustRejected {
+		acct.RemoveRejectedSessions()
+		for _, target := range pending {
+			if target.protocol == omemo.ProtocolLegacy {
+				acct.LegacyDeleteSession(target.jid, target.device)
+			}
+		}
 	}
-	if err := e.persistOMEMOTrust(ctx, store, rec, acct, protocol, parsed.String(), device, state); err != nil {
+	if err := e.saveOMEMOAccount(ctx, store, rec, acct); err != nil {
 		return "", err
 	}
 	return OMEMOTrustDecisionApplied, nil

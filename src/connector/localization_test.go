@@ -214,8 +214,8 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 		t.Fatalf("prompts = %#v", notices)
 	}
 	for _, want := range []string{
-		"OMEMO-Gerätefreigabe erforderlich", "genau mit ja", "oder mit nein",
-		"Geräte-ID 77", fingerprint, "Gerät:",
+		"OMEMO-Gerätefreigabe erforderlich", "genau mit `ja`", "oder mit `nein`",
+		"Geräte-ID `77`", fingerprint, "Fingerabdruck:",
 	} {
 		if !strings.Contains(notices[0], want) {
 			t.Fatalf("German prompt missing %q:\n%s", want, notices[0])
@@ -241,9 +241,12 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 	if state != omemo.TrustTrusted {
 		t.Fatalf("device state after ja = %q, want trusted", state)
 	}
-	notices = decisionNotices(tb, portal.MXID)
-	last := notices[len(notices)-1]
-	if !strings.Contains(last, "OMEMO 2 · Geräte-ID 77") || !strings.Contains(last, "freigegeben") ||
+	edits := decisionEdits(tb, portal.MXID)
+	if len(edits) != 1 {
+		t.Fatalf("German acknowledgement edits = %#v", edits)
+	}
+	last := edits[0].Body
+	if !containsPlain(last, "OMEMO 2 · Geräte-ID 77") || !strings.Contains(last, "freigegeben") ||
 		!strings.Contains(last, "omemo reject peer@example.org 77 omemo2 me@example.com") {
 		t.Fatalf("German acknowledgement = %q", last)
 	}
@@ -256,9 +259,6 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 	}
 	if _, _, valid := decisionAnswerForLanguage("de", "maybe"); valid {
 		t.Fatal("unrelated answer text was accepted")
-	}
-	if approve, _, valid := decisionAnswer("yes"); !valid || !approve {
-		t.Fatal("English compatibility helper broke")
 	}
 }
 

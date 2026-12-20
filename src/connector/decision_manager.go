@@ -182,7 +182,7 @@ func (m *decisionManager) promptIsPubliclySafe(ctx context.Context, user *bridge
 }
 
 func (m *decisionManager) sendMessage(ctx context.Context, roomID id.RoomID, body, txn string) (id.EventID, error) {
-	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
+	content := decisionNoticeContent(body)
 	var extra *bridgev2.MatrixSendExtra
 	if txn != "" {
 		extra = &bridgev2.MatrixSendExtra{TransactionID: txn}
@@ -203,20 +203,26 @@ func (m *decisionManager) sendReply(ctx context.Context, roomID id.RoomID, body,
 	return err
 }
 
-func (m *decisionManager) retirePrompt(ctx context.Context, roomID id.RoomID, promptEventID, reason string) {
+// editPrompt replaces a decision prompt with its final or retirement text.
+// The replacement is rendered with the same rich formatting as a fresh
+// notice, and Edit relations keep the result attached to the message the user
+// answered.
+func (m *decisionManager) editPrompt(ctx context.Context, roomID id.RoomID, promptEventID, body, purpose string) error {
 	if promptEventID == "" || roomID == "" {
-		return
+		return errors.New("decision prompt has no Matrix event")
 	}
-	newContent := &event.MessageEventContent{MsgType: event.MsgNotice, Body: reason}
+	newContent := decisionNoticeContent(body)
 	content := &event.MessageEventContent{
-		MsgType: event.MsgNotice, Body: reason, NewContent: newContent,
+		MsgType: event.MsgNotice, Body: newContent.Body, Format: newContent.Format,
+		FormattedBody: newContent.FormattedBody, NewContent: newContent,
 		RelatesTo: &event.RelatesTo{Type: event.RelReplace, EventID: id.EventID(promptEventID)},
 	}
 	_, err := m.connector.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content},
-		&bridgev2.MatrixSendExtra{TransactionID: identity.StableID("decision-retire", string(roomID), promptEventID)})
+		&bridgev2.MatrixSendExtra{TransactionID: identity.StableID("decision-edit-"+purpose, string(roomID), promptEventID)})
 	if err != nil {
-		m.connector.br.Log.Debug().Err(err).Str("room", string(roomID)).Msg("Failed to edit a retired decision prompt")
+		m.connector.br.Log.Debug().Err(err).Str("room", string(roomID)).Str("purpose", purpose).Msg("Failed to edit a decision prompt")
 	}
+	return err
 }
 
 func (m *decisionManager) presentRoomLocked(ctx context.Context, user *bridgev2.User, roomID id.RoomID) (*decisions.Request, error) {
@@ -242,7 +248,8 @@ func (m *decisionManager) presentRoomLocked(ctx context.Context, user *bridgev2.
 		if err := store.MoveDecisionRequest(ctx, presented.ID, string(dest)); err != nil {
 			return nil, err
 		}
-		m.retirePrompt(ctx, roomID, presented.PromptEventID, m.connector.text(ctx, user, i18n.KeyDecisionRetiredMoved, nil))
+		_ = m.editPrompt(ctx, roomID, presented.PromptEventID,
+			m.connector.text(ctx, user, i18n.KeyDecisionRetiredMoved, nil), "moved")
 		return m.presentRoomLocked(ctx, user, dest)
 	}
 	next, err := store.NextDecisionRequestForRoom(ctx, string(user.MXID), string(roomID))
@@ -331,7 +338,7 @@ func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.Us
 			return nil, false, err
 		}
 		room := id.RoomID(req.DestinationRoom)
-		m.retirePrompt(ctx, room, req.PromptEventID, update.RetiredReason)
+		_ = m.editPrompt(ctx, room, req.PromptEventID, update.RetiredReason, "retire")
 		if len(update.NewPayload) > 0 {
 			replacement := req
 			replacement.Payload = update.NewPayload
@@ -342,13 +349,16 @@ func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.Us
 				replaced = true
 			}
 		}
-		if room != "" {
+		// Present a replacement only if the user was already looking at this
+		// prompt. A queued decision must not appear merely because another
+		// decision was retired.
+		if room != "" && req.Presented && len(update.NewPayload) > 0 {
 			touched[room] = struct{}{}
 		}
 	}
 	for room := range touched {
 		if _, err := m.presentRoomLocked(ctx, user, room); err != nil {
-			m.connector.br.Log.Warn().Err(err).Str("room", string(room)).Msg("Failed to advance queued decision")
+			m.connector.br.Log.Warn().Err(err).Str("room", string(room)).Msg("Failed to present updated decision")
 		}
 	}
 	return keep, replaced, nil
@@ -356,7 +366,6 @@ func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.Us
 
 func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.User, scopes []string, reasonKey i18n.Key) {
 	store := m.store()
-	rooms := make(map[id.RoomID]struct{})
 	for _, scope := range scopes {
 		reqs, err := store.ListDecisionRequestsForScope(ctx, string(user.MXID), scope)
 		if err != nil {
@@ -367,14 +376,9 @@ func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.
 				continue
 			}
 			room := id.RoomID(req.DestinationRoom)
-			if room != "" {
-				rooms[room] = struct{}{}
-			}
-			m.retirePrompt(ctx, room, req.PromptEventID, m.connector.text(ctx, user, reasonKey, nil))
+			_ = m.editPrompt(ctx, room, req.PromptEventID,
+				m.connector.text(ctx, user, reasonKey, nil), "retire")
 		}
-	}
-	for room := range rooms {
-		_, _ = m.presentRoomLocked(ctx, user, room)
 	}
 }
 
@@ -423,23 +427,15 @@ func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User
 		return err
 	}
 	m.noteAnswerLocked(user.MXID, roomID)
-	m.retirePrompt(ctx, roomID, req.PromptEventID, m.connector.text(ctx, user, i18n.KeyDecisionRetiredAnswered, nil))
-	if err := m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, approve, outcome), ""); err != nil {
-		m.connector.br.Log.Warn().Err(err).Msg("Failed to send decision acknowledgement")
+	acknowledgement := handler.Acknowledge(ctx, user, req, approve, outcome)
+	if err := m.editPrompt(ctx, roomID, req.PromptEventID, acknowledgement, "resolved"); err != nil {
+		// Editing can fail when the original event is unavailable. Still
+		// deliver the final result instead of leaving the answer unexplained.
+		if sendErr := m.sendReply(ctx, roomID, acknowledgement, ""); sendErr != nil {
+			m.connector.br.Log.Warn().Err(sendErr).Msg("Failed to send decision acknowledgement")
+		}
 	}
-	_, _ = m.presentRoomLocked(ctx, user, roomID)
 	return nil
-}
-
-func decisionAnswer(body string) (approve, no bool, valid bool) {
-	switch strings.ToLower(strings.TrimSpace(body)) {
-	case "yes":
-		return true, false, true
-	case "no":
-		return false, true, true
-	default:
-		return false, false, false
-	}
 }
 
 // decisionAnswerForLanguage accepts the answer words of the effective language
@@ -481,23 +477,25 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 		return false
 	}
 	store := m.store()
-	prior, _ := store.PresentedDecisionRequestInRoom(ctx, string(user.MXID), string(roomID))
-	req, err := m.presentRoomLocked(ctx, user, roomID)
+	prior, err := store.PresentedDecisionRequestInRoom(ctx, string(user.MXID), string(roomID))
 	if err != nil {
-		m.connector.br.Log.Warn().Err(err).Msg("Failed to present or inspect decision prompt in bot chat")
+		m.connector.br.Log.Warn().Err(err).Msg("Failed to inspect decision prompt in bot chat")
+		return false
 	}
 	lang := m.connector.effectiveLanguageForUser(ctx, user)
-	if req == nil {
+	if prior == nil {
+		// Never turn an unrelated bot-room message into a fresh prompt. Only a
+		// send attempt in the affected conversation may present a queued one;
+		// otherwise a repeated answer could approve a decision the user has
+		// not seen yet.
 		if m.consumeDuplicateAnswerLocked(user.MXID, roomID, message, lang) {
 			_ = m.sendReply(ctx, roomID, m.connector.text(ctx, user, i18n.KeyDecisionDuplicateBot, nil), string(eventID))
 			return true
 		}
 		return false
 	}
-	if prior == nil {
-		return true
-	}
-	remaining, replaced, reconcileErr := m.reconcileLocked(ctx, user, []decisions.Request{*req})
+	req := *prior
+	remaining, replaced, reconcileErr := m.reconcileLocked(ctx, user, []decisions.Request{req})
 	if reconcileErr != nil {
 		m.connector.br.Log.Warn().Err(reconcileErr).Msg("Failed to reconcile decision prompt in bot chat")
 		return true
@@ -507,27 +505,18 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 		return true
 	}
 	if len(remaining) == 0 {
-		req, _ = m.presentRoomLocked(ctx, user, roomID)
-		if req == nil {
-			return false
-		}
-	} else if remaining[0].ID != req.ID {
-		return true
-	} else {
-		*req = remaining[0]
-	}
-	if prior != nil && req.ID != prior.ID {
 		return true
 	}
+	req = remaining[0]
 	if approve, _, valid := decisionAnswerForLanguage(lang, message); valid {
-		if err := m.resolveLocked(ctx, user, req, roomID, approve); err != nil {
+		if err := m.resolveLocked(ctx, user, &req, roomID, approve); err != nil {
 			m.connector.br.Log.Warn().Err(err).Msg("Failed to resolve decision from bot chat")
 		}
 		return true
 	}
 	body := m.connector.text(ctx, user, i18n.KeyDecisionStillWaiting, nil)
 	if handler := m.handler(req.Kind); handler != nil {
-		body = handler.Prompt(ctx, user, req, true, true)
+		body = handler.Prompt(ctx, user, &req, true, true)
 	}
 	if err := m.sendReply(ctx, roomID, body, string(eventID)); err != nil {
 		m.connector.br.Log.Warn().Err(err).Msg("Failed to repeat decision prompt in bot chat")
@@ -627,8 +616,18 @@ func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	store := m.store()
 	var rooms []id.RoomID
 	seenRoom := make(map[id.RoomID]struct{})
+	addRoom := func(room id.RoomID) {
+		if room == "" {
+			return
+		}
+		if _, ok := seenRoom[room]; !ok {
+			seenRoom[room] = struct{}{}
+			rooms = append(rooms, room)
+		}
+	}
 	for i := range requests {
 		if requests[i].CreatedAt.IsZero() {
 			requests[i].CreatedAt = time.Now().UTC().Add(time.Duration(i) * time.Microsecond)
@@ -638,13 +637,51 @@ func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient
 			continue
 		}
 		requests[i].DestinationRoom = string(dest)
-		if _, ok := seenRoom[dest]; !ok {
-			seenRoom[dest] = struct{}{}
-			rooms = append(rooms, dest)
+		existing, err := store.ListDecisionRequestsForScope(ctx, requests[i].Owner, requests[i].Scope)
+		if err != nil {
+			client.UserLogin.Log.Warn().Err(err).Msg("Failed to inspect pending decision before capture")
+			continue
 		}
-		if err := m.store().PutDecisionRequest(ctx, requests[i]); err != nil {
-			client.UserLogin.Log.Warn().Err(err).Msg("Failed to persist decision")
+		var same *decisions.Request
+		for j := range existing {
+			if existing[j].ID == requests[i].ID {
+				same = &existing[j]
+				break
+			}
 		}
+		if same != nil && len(existing) == 1 && string(same.Payload) == string(requests[i].Payload) {
+			addRoom(id.RoomID(same.DestinationRoom))
+			continue
+		}
+		if same != nil {
+			if !same.CreatedAt.IsZero() {
+				requests[i].CreatedAt = same.CreatedAt
+			}
+			if same.DestinationRoom != "" {
+				requests[i].DestinationRoom = same.DestinationRoom
+			}
+		}
+		var persistErr error
+		for _, old := range existing {
+			if err := store.DeleteDecisionRequest(ctx, old.ID); err != nil {
+				persistErr = err
+				break
+			}
+		}
+		if persistErr == nil {
+			persistErr = store.PutDecisionRequest(ctx, requests[i])
+		}
+		if persistErr != nil {
+			client.UserLogin.Log.Warn().Err(persistErr).Msg("Failed to persist decision")
+			continue
+		}
+		for _, old := range existing {
+			if old.Presented && old.PromptEventID != "" {
+				_ = m.editPrompt(ctx, id.RoomID(old.DestinationRoom), old.PromptEventID,
+					m.connector.text(ctx, owner, i18n.KeyDecisionRetiredDetailsChanged, nil), "replace")
+			}
+		}
+		addRoom(id.RoomID(requests[i].DestinationRoom))
 	}
 	for _, room := range rooms {
 		req, err := m.presentRoomLocked(ctx, owner, room)
@@ -659,7 +696,6 @@ func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient
 		return rooms[0], false
 	}
 	return "", false
-
 }
 
 func (m *decisionManager) reconcileScopes(ctx context.Context, user *bridgev2.User, scopes []string) {

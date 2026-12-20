@@ -12,8 +12,8 @@ import (
 
 const KindOMEMODevice = "omemo-device"
 
-// Request is one unresolved choice about a concrete subject. ID identifies the
-// subject, so repeating a prompt updates the same request instead of creating
+// Request is one unresolved choice about a concrete subject set. ID identifies
+// that set, so repeating a prompt updates the same request instead of creating
 // parallel choices. Scope groups requests that gate the same outbound action.
 // Payload is interpreted only by the handler registered for Kind.
 type Request struct {

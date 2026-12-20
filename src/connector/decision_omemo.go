@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,11 +20,21 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 )
 
-type omemoDecisionPayload struct {
+// maxOMEMODecisionDevices bounds one Matrix prompt. Normal contacts have a
+// handful of devices; this keeps pathological PEP device lists within a
+// single editable event. Any remaining devices are prompted after the next
+// send attempt instead of being approved without being shown.
+const maxOMEMODecisionDevices = 64
+
+type omemoDecisionDevice struct {
 	JID         string `json:"jid"`
 	Protocol    string `json:"protocol"`
 	DeviceID    uint32 `json:"device_id"`
 	Fingerprint string `json:"fingerprint"`
+}
+
+type omemoDecisionPayload struct {
+	Devices []omemoDecisionDevice `json:"devices"`
 }
 
 type omemoDecisionHandler struct {
@@ -31,6 +43,10 @@ type omemoDecisionHandler struct {
 
 func contactDecisionScope(account, peer string) string {
 	return identity.StableID("contact-decision-scope", account, peer)
+}
+
+func omemoDecisionRequestID(owner, account, scope string) string {
+	return decisionRequestID(owner, account, decisions.KindOMEMODevice, scope, "contact")
 }
 
 func (h *omemoDecisionHandler) Kind() string { return decisions.KindOMEMODevice }
@@ -53,37 +69,90 @@ func (h *omemoDecisionHandler) CaptureFailure(ctx context.Context, client *XMPPC
 	}
 	owner := client.UserLogin.User
 	account := client.Account.Bare().String()
-	scope := contactDecisionScope(account, chat.Peer.Bare().String())
-	var out []decisions.Request
-	for _, ref := range untrusted.Devices {
-		var status *engine.OMEMODeviceStatus
-		for i := range statuses {
-			d := &statuses[i]
-			if d.JID == ref.JID && d.DeviceID == ref.DeviceID && d.Protocol == ref.Protocol {
-				status = d
-				break
-			}
-		}
-		if status == nil || status.State != omemo.TrustUnknown || status.Fingerprint == "" {
+	peer := chat.Peer.Bare().String()
+	scope := contactDecisionScope(account, peer)
+	var devices []omemoDecisionDevice
+	for _, status := range statuses {
+		if status.JID != peer || status.State != omemo.TrustUnknown || status.Fingerprint == "" {
 			continue
 		}
-		payload, err := json.Marshal(omemoDecisionPayload{
-			JID: ref.JID, Protocol: ref.Protocol, DeviceID: ref.DeviceID, Fingerprint: status.Fingerprint,
-		})
-		if err != nil {
-			continue
-		}
-		out = append(out, decisions.Request{
-			ID:         decisionRequestID(string(owner.MXID), account, decisions.KindOMEMODevice, scope, fmt.Sprintf("%s/%s/%d", ref.JID, ref.Protocol, ref.DeviceID)),
-			Owner:      string(owner.MXID),
-			Account:    account,
-			Kind:       decisions.KindOMEMODevice,
-			Scope:      scope,
-			Payload:    payload,
-			DirectPeer: chat.Peer.Bare().String(),
+		devices = append(devices, omemoDecisionDevice{
+			JID: status.JID, Protocol: status.Protocol, DeviceID: status.DeviceID, Fingerprint: status.Fingerprint,
 		})
 	}
-	return out
+	devices, err = normalizeOMEMODecisionDevices(devices)
+	if err != nil || len(devices) == 0 {
+		return nil
+	}
+	if len(devices) > maxOMEMODecisionDevices {
+		devices = devices[:maxOMEMODecisionDevices]
+	}
+	payload, err := json.Marshal(omemoDecisionPayload{Devices: devices})
+	if err != nil {
+		return nil
+	}
+	return []decisions.Request{{
+		ID:         omemoDecisionRequestID(string(owner.MXID), account, scope),
+		Owner:      string(owner.MXID),
+		Account:    account,
+		Kind:       decisions.KindOMEMODevice,
+		Scope:      scope,
+		Payload:    payload,
+		DirectPeer: peer,
+	}}
+}
+
+// normalizeOMEMODecisionDevices validates a prompt snapshot and returns it in
+// a stable order. A prompt always targets one bare peer and unique
+// protocol/device pairs.
+func normalizeOMEMODecisionDevices(in []omemoDecisionDevice) ([]omemoDecisionDevice, error) {
+	if len(in) == 0 {
+		return nil, errors.New("OMEMO decision payload is empty")
+	}
+	out := make([]omemoDecisionDevice, 0, len(in))
+	seen := make(map[string]string, len(in))
+	var peer string
+	for _, device := range in {
+		parsed, err := identity.ParseJID(device.JID)
+		if err != nil || parsed.Resource != "" || parsed.Local == "" {
+			return nil, errors.New("OMEMO decision payload has an invalid JID")
+		}
+		if device.Protocol != omemo.Protocol2 && device.Protocol != omemo.ProtocolLegacy {
+			return nil, errors.New("OMEMO decision payload has an invalid protocol")
+		}
+		if !omemo.ValidDeviceID(device.DeviceID) || device.Fingerprint == "" {
+			return nil, errors.New("OMEMO decision payload is incomplete")
+		}
+		jid := parsed.Bare().String()
+		if peer == "" {
+			peer = jid
+		} else if peer != jid {
+			return nil, errors.New("OMEMO decision payload spans multiple contacts")
+		}
+		key := device.Protocol + "\x00" + jid + "\x00" + strconv.FormatUint(uint64(device.DeviceID), 10)
+		if previous, exists := seen[key]; exists {
+			if previous != device.Fingerprint {
+				return nil, errors.New("OMEMO decision payload has conflicting fingerprints")
+			}
+			continue
+		}
+		seen[key] = device.Fingerprint
+		device.JID = jid
+		out = append(out, device)
+	}
+	if len(out) > maxOMEMODecisionDevices {
+		return nil, errors.New("OMEMO decision payload has too many devices")
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].JID != out[j].JID {
+			return out[i].JID < out[j].JID
+		}
+		if out[i].DeviceID != out[j].DeviceID {
+			return out[i].DeviceID < out[j].DeviceID
+		}
+		return out[i].Protocol < out[j].Protocol
+	})
+	return out, nil
 }
 
 func decodeOMEMODecision(req *decisions.Request) (*omemoDecisionPayload, error) {
@@ -91,13 +160,11 @@ func decodeOMEMODecision(req *decisions.Request) (*omemoDecisionPayload, error) 
 	if err := json.Unmarshal(req.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode OMEMO decision payload: %w", err)
 	}
-	if payload.Protocol != omemo.Protocol2 && payload.Protocol != omemo.ProtocolLegacy {
-		return nil, errors.New("OMEMO decision payload has an invalid protocol")
+	normalized, err := normalizeOMEMODecisionDevices(payload.Devices)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := identity.ParseJID(payload.JID); err != nil || payload.DeviceID == 0 || payload.Fingerprint == "" {
-		return nil, errors.New("OMEMO decision payload is incomplete")
-	}
-	return &payload, nil
+	return &omemoDecisionPayload{Devices: normalized}, nil
 }
 
 func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.User, req *decisions.Request) (decisionUpdate, error) {
@@ -109,7 +176,7 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 	if client == nil {
 		return decisionUpdate{Keep: true}, nil
 	}
-	peer, _ := identity.ParseJID(payload.JID)
+	peer, _ := identity.ParseJID(payload.Devices[0].JID)
 	if mode, modeErr := client.Engine.OMEMOChatMode(ctx, messaging.DirectChat(peer.Bare())); modeErr == nil && mode == omemo.ChatPlaintext {
 		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredPlaintext, nil)}, nil
 	}
@@ -124,27 +191,63 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 	if err != nil {
 		return decisionUpdate{}, err
 	}
+	byTarget := make(map[string]engine.OMEMODeviceStatus, len(devices))
 	for _, device := range devices {
-		if device.JID != payload.JID || device.DeviceID != payload.DeviceID || device.Protocol != payload.Protocol {
+		key := omemoDecisionDeviceKey(device.Protocol, device.JID, device.DeviceID)
+		byTarget[key] = device
+	}
+	kept := make([]omemoDecisionDevice, 0, len(payload.Devices))
+	changed := false
+	missing := false
+	resolved := false
+	for _, expected := range payload.Devices {
+		current, exists := byTarget[omemoDecisionDeviceKey(expected.Protocol, expected.JID, expected.DeviceID)]
+		if !exists {
+			missing = true
 			continue
 		}
-		if device.Fingerprint != payload.Fingerprint {
-			if device.State != omemo.TrustUnknown {
-				break
+		if current.Fingerprint != expected.Fingerprint {
+			if current.State != omemo.TrustUnknown {
+				resolved = true
+				continue
 			}
-			payload.Fingerprint = device.Fingerprint
-			raw, err := json.Marshal(payload)
-			if err != nil {
-				return decisionUpdate{}, err
-			}
-			return decisionUpdate{NewPayload: raw, RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredKeyChanged, nil)}, nil
+			expected.Fingerprint = current.Fingerprint
+			changed = true
+			kept = append(kept, expected)
+			continue
 		}
-		if device.State != omemo.TrustUnknown {
-			return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredResolved, nil)}, nil
+		if current.State != omemo.TrustUnknown {
+			resolved = true
+			continue
 		}
+		kept = append(kept, expected)
+	}
+	if !changed && len(kept) == len(payload.Devices) {
 		return decisionUpdate{Keep: true}, nil
 	}
-	return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredMissing, nil)}, nil
+	if len(kept) == 0 {
+		key := i18n.KeyDecisionRetiredResolved
+		if missing && !resolved {
+			key = i18n.KeyDecisionRetiredMissing
+		}
+		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, key, nil)}, nil
+	}
+	raw, err := json.Marshal(omemoDecisionPayload{Devices: kept})
+	if err != nil {
+		return decisionUpdate{}, err
+	}
+	reason := i18n.KeyDecisionRetiredDetailsChanged
+	if changed {
+		reason = i18n.KeyDecisionRetiredKeyChanged
+	}
+	return decisionUpdate{
+		NewPayload:    raw,
+		RetiredReason: h.connector.text(ctx, user, reason, nil),
+	}, nil
+}
+
+func omemoDecisionDeviceKey(protocol, jid string, device uint32) string {
+	return protocol + "\x00" + jid + "\x00" + strconv.FormatUint(uint64(device), 10)
 }
 
 func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error) {
@@ -160,7 +263,14 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 	if approve {
 		state = omemo.TrustTrusted
 	}
-	result, err := client.Engine.ApplyOMEMOTrustDecision(ctx, payload.JID, payload.DeviceID, payload.Protocol, payload.Fingerprint, state)
+	targets := make([]engine.OMEMOTrustTarget, 0, len(payload.Devices))
+	for _, device := range payload.Devices {
+		targets = append(targets, engine.OMEMOTrustTarget{
+			JID: device.JID, DeviceID: device.DeviceID, Protocol: device.Protocol,
+			ExpectedFingerprint: device.Fingerprint,
+		})
+	}
+	result, err := client.Engine.ApplyOMEMOTrustDecisions(ctx, targets, state)
 	if err != nil {
 		return decisionFailed, err
 	}
@@ -180,43 +290,67 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 	}
 }
 
-func (h *omemoDecisionHandler) deviceLabel(ctx context.Context, user *bridgev2.User, req *decisions.Request, payload *omemoDecisionPayload) string {
+func (h *omemoDecisionHandler) decisionLabels(ctx context.Context, user *bridgev2.User, req *decisions.Request, payload *omemoDecisionPayload) []string {
+	labels := make([]string, len(payload.Devices))
 	client := h.connector.decisions.clientForAccount(user, req.Account)
 	if client == nil {
-		return ""
+		return labels
 	}
 	devices, err := client.Engine.OMEMODevices(ctx)
 	if err != nil {
-		return ""
+		return labels
 	}
+	byTarget := make(map[string]string, len(devices))
 	for _, device := range devices {
-		if device.JID == payload.JID && device.DeviceID == payload.DeviceID &&
-			device.Protocol == payload.Protocol && device.Fingerprint == payload.Fingerprint {
-			return cleanDeviceLabel(device.Label)
+		if device.Fingerprint == "" {
+			continue
 		}
+		byTarget[omemoDecisionDeviceKey(device.Protocol, device.JID, device.DeviceID)+"\x00"+device.Fingerprint] = cleanDeviceLabel(device.Label)
 	}
-	return ""
+	for i, device := range payload.Devices {
+		labels[i] = byTarget[omemoDecisionDeviceKey(device.Protocol, device.JID, device.DeviceID)+"\x00"+device.Fingerprint]
+	}
+	return labels
 }
 
-func formatOMEMODecisionDeviceForLanguage(lang string, payload *omemoDecisionPayload, label string) string {
+func formatOMEMODecisionDeviceForLanguage(lang string, device omemoDecisionDevice, label string) string {
 	l := i18n.Default()
 	protocol := "OMEMO 2"
-	if payload.Protocol == omemo.ProtocolLegacy {
+	if device.Protocol == omemo.ProtocolLegacy {
 		protocol = l.Render(lang, i18n.KeyDecisionProtocolLegacy, nil)
 	}
 	params := i18n.Params{
-		"device":   payload.DeviceID,
+		"device":   markdownCode(strconv.FormatUint(uint64(device.DeviceID), 10)),
 		"protocol": protocol,
 	}
 	if label != "" {
-		params["label"] = fmt.Sprintf("%q", label)
+		params["label"] = markdownCode(label)
 		return l.Render(lang, i18n.KeyDecisionDeviceLabeled, params)
 	}
 	return l.Render(lang, i18n.KeyDecisionDevice, params)
 }
 
-func formatOMEMODecisionDevice(payload *omemoDecisionPayload, label string) string {
-	return formatOMEMODecisionDeviceForLanguage(string(i18n.English), payload, label)
+func formatOMEMODecisionDeviceListForLanguage(lang string, devices []omemoDecisionDevice, labels []string) string {
+	l := i18n.Default()
+	lines := make([]string, 0, len(devices))
+	for i, device := range devices {
+		label := ""
+		if i < len(labels) {
+			label = labels[i]
+		}
+		description := formatOMEMODecisionDeviceForLanguage(lang, device, label)
+		fingerprint := l.Render(lang, i18n.KeyDecisionFingerprint, i18n.Params{
+			"fingerprint": markdownCode(device.Fingerprint),
+		})
+		key := i18n.KeyDecisionDeviceListItem
+		if label != "" {
+			key = i18n.KeyDecisionDeviceListItemLabeled
+		}
+		lines = append(lines, l.Render(lang, key, i18n.Params{
+			"device": description, "fingerprint": fingerprint,
+		}))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, req *decisions.Request, inBotRoom, repeated bool) string {
@@ -225,7 +359,8 @@ func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, 
 		return h.connector.text(ctx, user, i18n.KeyDecisionMalformed, nil)
 	}
 	lang := h.connector.effectiveLanguageForUser(ctx, user)
-	label := h.deviceLabel(ctx, user, req, payload)
+	labels := h.decisionLabels(ctx, user, req, payload)
+	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, payload.Devices, labels)
 	l := i18n.Default()
 	key := i18n.KeyDecisionPromptPortal
 	if inBotRoom {
@@ -238,12 +373,12 @@ func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, 
 		key = i18n.KeyDecisionPromptPortalRepeat
 	}
 	return h.connector.textForLanguage(lang, key, i18n.Params{
-		"account":     req.Account,
-		"target":      payload.JID,
-		"device":      formatOMEMODecisionDeviceForLanguage(lang, payload, label),
-		"fingerprint": payload.Fingerprint,
-		"yes":         l.Render(lang, i18n.KeyDecisionYes, nil),
-		"no":          l.Render(lang, i18n.KeyDecisionNo, nil),
+		"count":   len(payload.Devices),
+		"account": markdownCode(req.Account),
+		"target":  markdownCode(payload.Devices[0].JID),
+		"devices": deviceList,
+		"yes":     markdownCode(l.Render(lang, i18n.KeyDecisionYes, nil)),
+		"no":      markdownCode(l.Render(lang, i18n.KeyDecisionNo, nil)),
 	})
 }
 
@@ -253,25 +388,22 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 		return h.connector.text(ctx, user, i18n.KeyDecisionMalformedAck, nil)
 	}
 	lang := h.connector.effectiveLanguageForUser(ctx, user)
-	label := h.deviceLabel(ctx, user, req, payload)
-	device := formatOMEMODecisionDeviceForLanguage(lang, payload, label)
+	labels := h.decisionLabels(ctx, user, req, payload)
+	deviceList := formatOMEMODecisionDeviceListForLanguage(lang, payload.Devices, labels)
 	prefix := h.connector.decisionPrefix()
-	trustCmd := omemoDecisionCommand(prefix, "trust", payload, req.Account)
-	rejectCmd := omemoDecisionCommand(prefix, "reject", payload, req.Account)
-	params := i18n.Params{
-		"device":          device,
-		"target":          payload.JID,
-		"revoke_command":  rejectCmd,
-		"approve_command": trustCmd,
-		"prefix":          prefix,
+	if prefix == "" {
+		prefix = "!xmpp"
 	}
 	key := i18n.KeyDecisionSaveFailed
+	commandVerb := ""
 	switch outcome {
 	case decisionApplied:
 		if approve {
 			key = i18n.KeyDecisionApproved
+			commandVerb = "reject"
 		} else {
 			key = i18n.KeyDecisionRejected
+			commandVerb = "trust"
 		}
 	case decisionAlready:
 		if approve {
@@ -286,14 +418,26 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 	case decisionConflict:
 		key = i18n.KeyDecisionConflict
 	}
-	return h.connector.textForLanguage(lang, key, params)
+	commands := make([]string, 0, len(payload.Devices))
+	if commandVerb != "" {
+		for _, device := range payload.Devices {
+			commands = append(commands, markdownCode(omemoDecisionCommand(prefix, commandVerb, device, req.Account)))
+		}
+	}
+	return h.connector.textForLanguage(lang, key, i18n.Params{
+		"count":    len(payload.Devices),
+		"target":   markdownCode(payload.Devices[0].JID),
+		"devices":  deviceList,
+		"commands": strings.Join(commands, "\n"),
+		"command":  markdownCode(prefix + " omemo devices"),
+	})
 }
 
-func omemoDecisionCommand(prefix, verb string, payload *omemoDecisionPayload, account string) string {
+func omemoDecisionCommand(prefix, verb string, device omemoDecisionDevice, account string) string {
 	if prefix == "" {
 		prefix = "!xmpp"
 	}
-	return fmt.Sprintf("%s omemo %s %s %d %s %s", prefix, verb, payload.JID, payload.DeviceID, payload.Protocol, account)
+	return fmt.Sprintf("%s omemo %s %s %d %s %s", prefix, verb, device.JID, device.DeviceID, device.Protocol, account)
 }
 
 func cleanDeviceLabel(label string) string {

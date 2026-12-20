@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -113,7 +114,7 @@ func TestOMEMOChatEnabledNoticeDeliveredLocallyInDM(t *testing.T) {
 				MsgType string `json:"msgtype"`
 				Body    string `json:"body"`
 			}
-			if json.Unmarshal(evt.Content, &content) == nil && content.Body == omemoChatEnabledNoticeBody {
+			if json.Unmarshal(evt.Content, &content) == nil && content.Body == i18n.Default().Render("en", i18n.KeyOMEMONoticeChatEnabled, nil) {
 				copy := evt
 				notice = &copy
 				break

@@ -17,9 +17,6 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
-const managementRoomWelcome = "Hello, I'm your XMPP bridge bot. This room is your management room for connecting your XMPP account(s).\n\n" +
-	"Below is the list of commands you can use. You can print it again at any time with `help`."
-
 // managementRoomBot wraps the bridge bot intent so the framework's hardcoded
 // management-room welcome can be replaced without patching bridgev2. The
 // wrapper forwards every other MatrixAPI call and preserves the optional room

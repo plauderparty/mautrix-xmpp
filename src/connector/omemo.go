@@ -69,8 +69,6 @@ func omemoNoticeTransactionID(account string, generation uint64) string {
 	return identity.StableID("omemo-disabled-notice", account, strconv.FormatUint(generation, 10))
 }
 
-const omemoChatEnabledNoticeBody = "OMEMO encryption is now enabled for this chat. Messages you send here will be encrypted on XMPP."
-
 func omemoChatEnabledNoticeTransactionID(account identity.JID, chat messaging.Chat) string {
 	return identity.StableID("omemo-chat-enabled-notice", account.Bare().String(), chat.PortalID())
 }

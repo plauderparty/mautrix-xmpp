@@ -23,13 +23,13 @@ func sendFailureNoticeBody(state reliability.JobState, cause error) string {
 	case engine.SendFailureBlocked:
 		return "Could not send the message because you have blocked this contact."
 	case engine.SendFailureOMEMOTrust:
-		return "Could not send the message because OMEMO encryption for this contact has not been approved yet. Please check the bridge bot chat for instructions."
+		return "Could not send the message because OMEMO approval is needed for this contact. Please check the bridge bot chat for instructions."
 	case engine.SendFailureOMEMOIdentity:
 		return "Could not send the message because this contact's OMEMO encryption key changed. The message was not sent."
 	case engine.SendFailureOMEMOUnavailable:
 		return "Could not send the message because OMEMO encryption is not ready yet. Please try again later."
 	case engine.SendFailureOMEMONoDevices:
-		return "Could not send the message because no OMEMO-capable app was found for this contact."
+		return "Could not send the message because no approved OMEMO device is available for this contact. Review OMEMO decisions in the bridge bot chat."
 	case engine.SendFailureOMEMOUnsupported:
 		return "Could not send the message because this type of message cannot be sent with OMEMO encryption."
 	case engine.SendFailureRoomUnavailable:
@@ -73,11 +73,24 @@ func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliabi
 	if c.UserLogin == nil || c.Main == nil || c.Main.br == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if engine.ClassifySendFailure(cause) == engine.SendFailureOMEMOTrust {
+		if room, ok := c.Main.decisions.captureFailure(ctx, c, ev, cause); ok {
+			portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
+			if err == nil && portal != nil && portal.MXID != "" && portal.MXID != room {
+				body := "Your message was not sent. An OMEMO decision needs your answer in your private chat with the bridge bot."
+				txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
+				_, _ = c.Main.br.Bot.SendMessage(ctx, portal.MXID, event.EventMessage,
+					&event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}},
+					&bridgev2.MatrixSendExtra{TransactionID: txnID})
+			}
+			return
+		}
+	}
 	body := sendFailureNoticeBody(state, cause)
 	txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
-	cancel()
 	if err != nil || portal == nil || portal.MXID == "" {
 		if err != nil {
 			c.UserLogin.Log.Debug().Err(err).Str("portal", ev.Chat.PortalID()).Msg("Cannot deliver XMPP send failure notice: portal unavailable")

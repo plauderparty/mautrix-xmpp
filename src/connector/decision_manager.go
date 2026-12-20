@@ -1,0 +1,704 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/commands"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/decisions"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+type decisionOutcome int
+
+const (
+	decisionFailed decisionOutcome = iota
+	decisionApplied
+	decisionAlready
+	decisionSuperseded
+	decisionMissing
+	decisionConflict
+)
+
+type decisionUpdate struct {
+	Keep          bool
+	NewPayload    json.RawMessage
+	RetiredReason string
+}
+
+// decisionHandler owns one kind of choice: how it gates conversations, how its
+// snapshot is checked, how answers are applied and how prompts are worded.
+type decisionHandler interface {
+	Kind() string
+	ScopesForChat(account string, chat messaging.Chat) []string
+	Reconcile(ctx context.Context, user *bridgev2.User, req *decisions.Request) (decisionUpdate, error)
+	Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error)
+	Prompt(ctx context.Context, user *bridgev2.User, req *decisions.Request, inBotRoom, repeated bool) string
+	Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool, outcome decisionOutcome) string
+}
+
+// decisionFailureHandler is an optional extension for kinds that can derive a
+// choice directly from a terminal operation failure.
+type decisionFailureHandler interface {
+	CaptureFailure(ctx context.Context, client *XMPPClient, chat messaging.Chat, cause error) []decisions.Request
+}
+
+type decisionManager struct {
+	connector *Connector
+	mu        sync.Mutex
+	handlers  []decisionHandler
+	byKind    map[string]decisionHandler
+	recent    map[string]time.Time
+}
+
+func newDecisionManager(c *Connector) *decisionManager {
+	m := &decisionManager{connector: c, byKind: make(map[string]decisionHandler)}
+	m.register(&omemoDecisionHandler{connector: c})
+	return m
+}
+
+func (m *decisionManager) register(handler decisionHandler) {
+	m.handlers = append(m.handlers, handler)
+	m.byKind[handler.Kind()] = handler
+}
+
+func (m *decisionManager) handler(kind string) decisionHandler {
+	return m.byKind[kind]
+}
+
+// decisionCommandProcessor observes messages that bridgev2 routes to commands.
+// The management room is the only room where unprefixed messages reach this
+// layer, so it can consume arbitrary replies without adding a wildcard command.
+type decisionCommandProcessor struct {
+	inner bridgev2.CommandProcessor
+	conn  *Connector
+}
+
+func (p *decisionCommandProcessor) Handle(ctx context.Context, roomID id.RoomID, eventID id.EventID, user *bridgev2.User, message string, replyTo id.EventID) {
+	if p.conn.decisions.handleBotMessage(ctx, roomID, eventID, user, message) {
+		if eventID != "" && user != nil {
+			p.conn.br.Matrix.SendMessageStatus(ctx, &bridgev2.MessageStatus{
+				Step: status.MsgStepCommand, Status: event.MessageStatusSuccess,
+			}, &bridgev2.MessageStatusEventInfo{
+				RoomID: roomID, SourceEventID: eventID, EventType: event.EventMessage,
+				MessageType: event.MsgText, Sender: user.MXID,
+			})
+		}
+		return
+	}
+	p.inner.Handle(ctx, roomID, eventID, user, message, replyTo)
+}
+
+func (m *decisionManager) store() decisions.Store {
+	if m == nil || m.connector == nil || m.connector.Store == nil {
+		return nil
+	}
+	return m.connector.Store
+}
+
+func (m *decisionManager) scopesForChat(account string, chat messaging.Chat) []string {
+	var out []string
+	for _, handler := range m.handlers {
+		out = append(out, handler.ScopesForChat(account, chat)...)
+	}
+	return out
+}
+
+func (m *decisionManager) clientForAccount(user *bridgev2.User, account string) *XMPPClient {
+	for _, client := range omemoClients(user) {
+		if client.Account.Bare().String() == account && client.Engine != nil {
+			return client
+		}
+	}
+	return nil
+}
+
+func (m *decisionManager) roomHasOnlyOwner(ctx context.Context, roomID id.RoomID, owner id.UserID, allowedGhost id.UserID) bool {
+	if roomID == "" || owner == "" || m.connector == nil || m.connector.br == nil || m.connector.br.Matrix == nil {
+		return false
+	}
+	members, err := m.connector.br.Matrix.GetMembers(ctx, roomID)
+	if err != nil || len(members) == 0 {
+		return false
+	}
+	botMXID := m.connector.br.Bot.GetMXID()
+	hasOwner, hasBot := false, false
+	for mxid, member := range members {
+		if member != nil && member.Membership != event.MembershipJoin && member.Membership != event.MembershipInvite {
+			continue
+		}
+		switch mxid {
+		case owner:
+			hasOwner = true
+		case botMXID:
+			hasBot = true
+		case allowedGhost:
+			if allowedGhost != "" {
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return hasOwner && hasBot
+}
+
+func (m *decisionManager) ghostForPeer(peer string) id.UserID {
+	parsed, err := identity.ParseJID(peer)
+	if err != nil || !parsed.IsBare() || m.connector == nil || m.connector.br == nil || m.connector.br.Matrix == nil {
+		return ""
+	}
+	return m.connector.br.Matrix.FormatGhostMXID(networkid.UserID(identity.UserID(parsed)))
+}
+
+func (m *decisionManager) privateBotRoom(ctx context.Context, user *bridgev2.User) (id.RoomID, bool) {
+	if user == nil || m.connector == nil || m.connector.br == nil {
+		return "", false
+	}
+	roomID, err := user.GetManagementRoom(ctx)
+	if err != nil || roomID == "" || !m.roomHasOnlyOwner(ctx, roomID, user.MXID, "") {
+		return "", false
+	}
+	return roomID, true
+}
+
+func (m *decisionManager) destinationFor(ctx context.Context, user *bridgev2.User, chat messaging.Chat, portalRoom id.RoomID, directPeer string) id.RoomID {
+	if chat.Kind == messaging.ChatDirect && directPeer == chat.Peer.Bare().String() &&
+		portalRoom != "" && m.roomHasOnlyOwner(ctx, portalRoom, user.MXID, m.ghostForPeer(directPeer)) {
+		return portalRoom
+	}
+	room, _ := m.privateBotRoom(ctx, user)
+	return room
+}
+
+func (m *decisionManager) promptIsPubliclySafe(ctx context.Context, user *bridgev2.User, req *decisions.Request, roomID id.RoomID) bool {
+	if user.ManagementRoom != "" && roomID == user.ManagementRoom {
+		return m.roomHasOnlyOwner(ctx, roomID, user.MXID, "")
+	}
+	return m.roomHasOnlyOwner(ctx, roomID, user.MXID, m.ghostForPeer(req.DirectPeer))
+}
+
+func (m *decisionManager) sendMessage(ctx context.Context, roomID id.RoomID, body, txn string) (id.EventID, error) {
+	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
+	var extra *bridgev2.MatrixSendExtra
+	if txn != "" {
+		extra = &bridgev2.MatrixSendExtra{TransactionID: txn}
+	}
+	resp, err := m.connector.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content}, extra)
+	if err != nil || resp == nil {
+		return "", err
+	}
+	return resp.EventID, nil
+}
+
+func (m *decisionManager) sendReply(ctx context.Context, roomID id.RoomID, body, sourceEventID string) error {
+	txn := ""
+	if sourceEventID != "" {
+		txn = identity.StableID("decision-reply", string(roomID), sourceEventID)
+	}
+	_, err := m.sendMessage(ctx, roomID, body, txn)
+	return err
+}
+
+func (m *decisionManager) retirePrompt(ctx context.Context, roomID id.RoomID, promptEventID, reason string) {
+	if promptEventID == "" || roomID == "" {
+		return
+	}
+	newContent := &event.MessageEventContent{MsgType: event.MsgNotice, Body: reason}
+	content := &event.MessageEventContent{
+		MsgType: event.MsgNotice, Body: reason, NewContent: newContent,
+		RelatesTo: &event.RelatesTo{Type: event.RelReplace, EventID: id.EventID(promptEventID)},
+	}
+	_, err := m.connector.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content},
+		&bridgev2.MatrixSendExtra{TransactionID: identity.StableID("decision-retire", string(roomID), promptEventID)})
+	if err != nil {
+		m.connector.br.Log.Debug().Err(err).Str("room", string(roomID)).Msg("Failed to edit a retired decision prompt")
+	}
+}
+
+func (m *decisionManager) presentRoomLocked(ctx context.Context, user *bridgev2.User, roomID id.RoomID) (*decisions.Request, error) {
+	store := m.store()
+	if store == nil || user == nil || roomID == "" {
+		return nil, nil
+	}
+	presented, err := store.PresentedDecisionRequestInRoom(ctx, string(user.MXID), string(roomID))
+	if err != nil {
+		return nil, err
+	}
+	if presented != nil {
+		if m.promptIsPubliclySafe(ctx, user, presented, roomID) {
+			return presented, nil
+		}
+		if user.ManagementRoom != "" && roomID == user.ManagementRoom {
+			return nil, nil
+		}
+		dest, ok := m.privateBotRoom(ctx, user)
+		if !ok {
+			return nil, nil
+		}
+		if err := store.MoveDecisionRequest(ctx, presented.ID, string(dest)); err != nil {
+			return nil, err
+		}
+		m.retirePrompt(ctx, roomID, presented.PromptEventID, "This decision was moved to your private chat with the bridge bot.")
+		return m.presentRoomLocked(ctx, user, dest)
+	}
+	next, err := store.NextDecisionRequestForRoom(ctx, string(user.MXID), string(roomID))
+	if err != nil || next == nil {
+		return nil, err
+	}
+	inBotRoom := user.ManagementRoom != "" && roomID == user.ManagementRoom
+	if !m.promptIsPubliclySafe(ctx, user, next, roomID) {
+		if inBotRoom {
+			return nil, nil
+		}
+		dest, ok := m.privateBotRoom(ctx, user)
+		if !ok {
+			return nil, nil
+		}
+		if err := store.MoveDecisionRequest(ctx, next.ID, string(dest)); err != nil {
+			return nil, err
+		}
+		return m.presentRoomLocked(ctx, user, dest)
+	}
+	handler := m.handler(next.Kind)
+	if handler == nil {
+		return nil, fmt.Errorf("unknown decision kind %q", next.Kind)
+	}
+	body := handler.Prompt(ctx, user, next, inBotRoom, false)
+	eventID, err := m.sendMessage(ctx, roomID, body, "xmpp-decision-"+next.ID)
+	if err != nil {
+		if !inBotRoom {
+			if dest, ok := m.privateBotRoom(ctx, user); ok {
+				if moveErr := store.MoveDecisionRequest(ctx, next.ID, string(dest)); moveErr == nil {
+					return m.presentRoomLocked(ctx, user, dest)
+				}
+			}
+		}
+		return nil, fmt.Errorf("send decision prompt: %w", err)
+	}
+	if err := store.MarkDecisionRequestPresented(ctx, next.ID, string(roomID), string(eventID)); err != nil {
+		return nil, err
+	}
+	next.DestinationRoom = string(roomID)
+	next.Presented = true
+	next.PromptEventID = string(eventID)
+	return next, nil
+}
+
+func (m *decisionManager) requestsForChatLocked(ctx context.Context, user *bridgev2.User, account string, chat messaging.Chat) ([]decisions.Request, error) {
+	store := m.store()
+	var out []decisions.Request
+	for _, scope := range m.scopesForChat(account, chat) {
+		reqs, err := store.ListDecisionRequestsForScope(ctx, string(user.MXID), scope)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, reqs...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.User, reqs []decisions.Request) ([]decisions.Request, bool, error) {
+	store := m.store()
+	keep := reqs[:0]
+	replaced := false
+	touched := make(map[id.RoomID]struct{})
+	for _, req := range reqs {
+		handler := m.handler(req.Kind)
+		if handler == nil {
+			keep = append(keep, req)
+			continue
+		}
+		update, err := handler.Reconcile(ctx, user, &req)
+		if err != nil {
+			keep = append(keep, req)
+			continue
+		}
+		if update.Keep && len(update.NewPayload) == 0 {
+			keep = append(keep, req)
+			continue
+		}
+		if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
+			return nil, false, err
+		}
+		room := id.RoomID(req.DestinationRoom)
+		m.retirePrompt(ctx, room, req.PromptEventID, update.RetiredReason)
+		if len(update.NewPayload) > 0 {
+			replacement := req
+			replacement.Payload = update.NewPayload
+			replacement.Presented = false
+			replacement.PromptEventID = ""
+			if err := store.PutDecisionRequest(ctx, replacement); err == nil {
+				keep = append(keep, replacement)
+				replaced = true
+			}
+		}
+		if room != "" {
+			touched[room] = struct{}{}
+		}
+	}
+	for room := range touched {
+		if _, err := m.presentRoomLocked(ctx, user, room); err != nil {
+			m.connector.br.Log.Warn().Err(err).Str("room", string(room)).Msg("Failed to advance queued decision")
+		}
+	}
+	return keep, replaced, nil
+}
+
+func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.User, scopes []string, reason string) {
+	store := m.store()
+	rooms := make(map[id.RoomID]struct{})
+	for _, scope := range scopes {
+		reqs, err := store.ListDecisionRequestsForScope(ctx, string(user.MXID), scope)
+		if err != nil {
+			continue
+		}
+		for _, req := range reqs {
+			if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
+				continue
+			}
+			room := id.RoomID(req.DestinationRoom)
+			if room != "" {
+				rooms[room] = struct{}{}
+			}
+			m.retirePrompt(ctx, room, req.PromptEventID, reason)
+		}
+	}
+	for room := range rooms {
+		_, _ = m.presentRoomLocked(ctx, user, room)
+	}
+}
+
+const decisionAnswerGrace = 60 * time.Second
+
+func (m *decisionManager) noteAnswerLocked(owner id.UserID, room id.RoomID) {
+	if m.recent == nil {
+		m.recent = make(map[string]time.Time)
+	}
+	m.recent[string(owner)+"\x00"+string(room)] = time.Now()
+}
+
+func (m *decisionManager) consumeDuplicateAnswerLocked(owner id.UserID, room id.RoomID, body string) bool {
+	if _, _, valid := decisionAnswer(body); !valid {
+		return false
+	}
+	key := string(owner) + "\x00" + string(room)
+	at, ok := m.recent[key]
+	if !ok {
+		return false
+	}
+	delete(m.recent, key)
+	return time.Since(at) <= decisionAnswerGrace
+}
+
+func (m *decisionManager) applyDecision(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error) {
+	handler := m.handler(req.Kind)
+	if handler == nil {
+		return decisionFailed, fmt.Errorf("unknown decision kind %q", req.Kind)
+	}
+	return handler.Apply(ctx, user, req, approve)
+}
+
+func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User, req *decisions.Request, roomID id.RoomID, approve bool) error {
+	store := m.store()
+	handler := m.handler(req.Kind)
+	outcome, err := m.applyDecision(ctx, user, req, approve)
+	if err != nil {
+		return err
+	}
+	if outcome == decisionFailed {
+		_ = m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, approve, outcome), "")
+		return errors.New("could not apply decision")
+	}
+	if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
+		return err
+	}
+	m.noteAnswerLocked(user.MXID, roomID)
+	m.retirePrompt(ctx, roomID, req.PromptEventID, "This decision was answered; the result is in the next bridge-bot message.")
+	if err := m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, approve, outcome), ""); err != nil {
+		m.connector.br.Log.Warn().Err(err).Msg("Failed to send decision acknowledgement")
+	}
+	_, _ = m.presentRoomLocked(ctx, user, roomID)
+	return nil
+}
+
+func decisionAnswer(body string) (approve, no bool, valid bool) {
+	switch strings.ToLower(strings.TrimSpace(body)) {
+	case "yes":
+		return true, false, true
+	case "no":
+		return false, true, true
+	default:
+		return false, false, false
+	}
+}
+
+// decisionIsBridgeCommand distinguishes commands from ordinary reply text.
+// bridgev2 strips the configured prefix before invoking the command processor,
+// so a fixed list of its public command names and aliases is required.
+func decisionIsBridgeCommand(message string) bool {
+	fields := strings.Fields(message)
+	if len(fields) == 0 {
+		return false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "omemo", "presence", "help", "cancel", "login", "logout", "relogin", "list-logins",
+		"set-preferred-login", "set-relay", "unset-relay", "resolve-identifier", "start-chat",
+		"create-group", "search", "create-portal", "id", "unbridge", "bridge", "sync-portal",
+		"mute", "unmute", "delete-chat", "block-user", "unblock-user", "filter", "sudo", "doas",
+		"do-as", "runas", "run-as", "doin", "do-in", "runin", "run-in", "pm", "create", "prefer",
+		"import-image-pack", "set-profile", "set-management-room", "delete-portal",
+		"delete-all-portals", "debug-account-data", "debug-register-push", "debug-reset-network":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID, eventID id.EventID, user *bridgev2.User, message string) bool {
+	if m == nil || m.connector == nil || user == nil || roomID == "" {
+		return false
+	}
+	if decisionIsBridgeCommand(message) || commands.LoadCommandState(user) != nil {
+		return false
+	}
+	if user.ManagementRoom == "" || roomID != user.ManagementRoom {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.roomHasOnlyOwner(ctx, roomID, user.MXID, "") {
+		return false
+	}
+	store := m.store()
+	prior, _ := store.PresentedDecisionRequestInRoom(ctx, string(user.MXID), string(roomID))
+	req, err := m.presentRoomLocked(ctx, user, roomID)
+	if err != nil {
+		m.connector.br.Log.Warn().Err(err).Msg("Failed to present or inspect decision prompt in bot chat")
+	}
+	if req == nil {
+		if m.consumeDuplicateAnswerLocked(user.MXID, roomID, message) {
+			_ = m.sendReply(ctx, roomID, "That decision was already answered, so this message was not sent.", string(eventID))
+			return true
+		}
+		return false
+	}
+	if prior == nil {
+		return true
+	}
+	remaining, replaced, reconcileErr := m.reconcileLocked(ctx, user, []decisions.Request{*req})
+	if reconcileErr != nil {
+		m.connector.br.Log.Warn().Err(reconcileErr).Msg("Failed to reconcile decision prompt in bot chat")
+		return true
+	}
+	if replaced {
+		_ = m.sendReply(ctx, roomID, "The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt.", "")
+		return true
+	}
+	if len(remaining) == 0 {
+		req, _ = m.presentRoomLocked(ctx, user, roomID)
+		if req == nil {
+			return false
+		}
+	} else if remaining[0].ID != req.ID {
+		return true
+	} else {
+		*req = remaining[0]
+	}
+	if prior != nil && req.ID != prior.ID {
+		return true
+	}
+	if approve, _, valid := decisionAnswer(message); valid {
+		if err := m.resolveLocked(ctx, user, req, roomID, approve); err != nil {
+			m.connector.br.Log.Warn().Err(err).Msg("Failed to resolve decision from bot chat")
+		}
+		return true
+	}
+	body := "This decision is still waiting for an answer. Reply yes or no."
+	if handler := m.handler(req.Kind); handler != nil {
+		body = handler.Prompt(ctx, user, req, true, true)
+	}
+	if err := m.sendReply(ctx, roomID, body, string(eventID)); err != nil {
+		m.connector.br.Log.Warn().Err(err).Msg("Failed to repeat decision prompt in bot chat")
+	}
+	return true
+}
+
+func decisionFailureError(message string) error {
+	return bridgev2.RespError(mautrix.MForbidden.WithMessage("%s", message))
+}
+
+func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, portal *bridgev2.Portal, chat messaging.Chat, body, sourceEventID string) (bool, error) {
+	if client == nil || portal == nil || portal.MXID == "" || chat.Kind != messaging.ChatDirect {
+		return false, nil
+	}
+	owner := client.UserLogin.User
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	reqs, err := m.requestsForChatLocked(ctx, owner, client.Account.Bare().String(), chat)
+	if err != nil {
+		return false, nil
+	}
+	if len(reqs) == 0 {
+		if m.consumeDuplicateAnswerLocked(owner.MXID, portal.MXID, body) {
+			_ = m.sendReply(ctx, portal.MXID, "That decision was already answered, so this message was not sent. Resend it if you meant to send it to the contact.", sourceEventID)
+			return true, decisionFailureError("Not sent: the decision was already answered.")
+		}
+		return false, nil
+	}
+	prior, _ := m.store().PresentedDecisionRequestInRoom(ctx, string(owner.MXID), string(portal.MXID))
+	remaining, replaced, err := m.reconcileLocked(ctx, owner, reqs)
+	if err != nil {
+		client.UserLogin.Log.Warn().Err(err).Msg("Failed to reconcile pending decisions")
+		return true, decisionFailureError("Not sent. The pending decision could not be checked; please try again.")
+	}
+	if len(remaining) == 0 {
+		return false, nil
+	}
+	if replaced {
+		_ = m.sendReply(ctx, portal.MXID, "The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt.", sourceEventID)
+		return true, decisionFailureError("Not sent. The decision details changed; review the updated prompt first.")
+	}
+	promptRoom := portal.MXID
+	if remaining[0].DestinationRoom != "" {
+		promptRoom = id.RoomID(remaining[0].DestinationRoom)
+	}
+	req, presentErr := m.presentRoomLocked(ctx, owner, promptRoom)
+	if presentErr != nil {
+		client.UserLogin.Log.Warn().Err(presentErr).Msg("Failed to present decision in direct chat")
+	}
+	if req != nil && req.DestinationRoom == string(portal.MXID) && (prior == nil || req.ID != prior.ID) {
+		return true, decisionFailureError("Not sent. Review the new decision prompt and reply yes or no.")
+	}
+	if req != nil && req.Presented && req.DestinationRoom == string(portal.MXID) {
+		if approve, _, valid := decisionAnswer(body); valid {
+			if err := m.resolveLocked(ctx, owner, req, portal.MXID, approve); err != nil {
+				client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve decision from direct chat")
+				return true, decisionFailureError("Could not save the decision. Please reply yes or no again.")
+			}
+			return true, decisionFailureError("Answer recorded. It was not sent to the contact.")
+		}
+		handler := m.handler(req.Kind)
+		if handler != nil {
+			_ = m.sendReply(ctx, portal.MXID, handler.Prompt(ctx, owner, req, false, true), sourceEventID)
+		}
+		return true, decisionFailureError("Not sent. Reply yes or no to the decision first.")
+	}
+	_ = m.sendReply(ctx, portal.MXID,
+		"Not sent. A decision must be answered in your private chat with the bridge bot before messages to this contact can continue.", sourceEventID)
+	return true, decisionFailureError("Not sent. Answer the pending decision in your private bridge chat first.")
+}
+
+func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient, ev *messaging.Event, cause error) (id.RoomID, bool) {
+	if ev == nil || client == nil || client.UserLogin == nil || client.UserLogin.User == nil {
+		return "", false
+	}
+	var requests []decisions.Request
+	for _, handler := range m.handlers {
+		if failure, ok := handler.(decisionFailureHandler); ok {
+			requests = append(requests, failure.CaptureFailure(ctx, client, ev.Chat, cause)...)
+		}
+	}
+	if len(requests) == 0 {
+		return "", false
+	}
+	owner := client.UserLogin.User
+	portal, _ := m.connector.br.GetExistingPortalByKey(ctx, portalKey(client.UserLogin.ID, ev.Chat))
+	var portalRoom id.RoomID
+	if portal != nil {
+		portalRoom = portal.MXID
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rooms []id.RoomID
+	seenRoom := make(map[id.RoomID]struct{})
+	for i := range requests {
+		if requests[i].CreatedAt.IsZero() {
+			requests[i].CreatedAt = time.Now().UTC().Add(time.Duration(i) * time.Microsecond)
+		}
+		dest := m.destinationFor(ctx, owner, ev.Chat, portalRoom, requests[i].DirectPeer)
+		if dest == "" {
+			continue
+		}
+		requests[i].DestinationRoom = string(dest)
+		if _, ok := seenRoom[dest]; !ok {
+			seenRoom[dest] = struct{}{}
+			rooms = append(rooms, dest)
+		}
+		if err := m.store().PutDecisionRequest(ctx, requests[i]); err != nil {
+			client.UserLogin.Log.Warn().Err(err).Msg("Failed to persist decision")
+		}
+	}
+	for _, room := range rooms {
+		req, err := m.presentRoomLocked(ctx, owner, room)
+		if err != nil {
+			client.UserLogin.Log.Warn().Err(err).Msg("Failed to present decision prompt")
+		}
+		if req != nil {
+			return id.RoomID(req.DestinationRoom), true
+		}
+	}
+	if len(rooms) > 0 {
+		return rooms[0], false
+	}
+	return "", false
+
+}
+
+func (m *decisionManager) reconcileScopes(ctx context.Context, user *bridgev2.User, scopes []string) {
+	if m == nil || user == nil || len(scopes) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	store := m.store()
+	var reqs []decisions.Request
+	for _, scope := range scopes {
+		list, err := store.ListDecisionRequestsForScope(ctx, string(user.MXID), scope)
+		if err == nil {
+			reqs = append(reqs, list...)
+		}
+	}
+	if len(reqs) > 0 {
+		_, _, _ = m.reconcileLocked(ctx, user, reqs)
+	}
+}
+
+func (m *decisionManager) clearScopes(ctx context.Context, user *bridgev2.User, scopes []string, reason string) {
+	if m == nil || user == nil || len(scopes) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clearScopesLocked(ctx, user, scopes, reason)
+}
+
+func (m *decisionManager) clearAccount(ctx context.Context, user *bridgev2.User, account string) error {
+	if m == nil || user == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.store().DeleteDecisionRequestsForAccount(ctx, string(user.MXID), account)
+}

@@ -1,0 +1,474 @@
+package connector
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+)
+
+func joinRoomMembers(tb *testBridge, roomID id.RoomID, users ...id.UserID) {
+	tb.t.Helper()
+	if tb.matrix.members == nil {
+		tb.matrix.members = make(map[id.RoomID]map[id.UserID]*event.MemberEventContent)
+	}
+	if tb.matrix.members[roomID] == nil {
+		tb.matrix.members[roomID] = make(map[id.UserID]*event.MemberEventContent)
+	}
+	for _, user := range users {
+		tb.matrix.members[roomID][user] = &event.MemberEventContent{Membership: event.MembershipJoin}
+	}
+}
+
+func seedUntrustedOMEMODevice(t *testing.T, tb *testBridge, client *XMPPClient, peer identity.JID, device uint32, label string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	stored, err := tb.connector.Store.LoadOMEMOAccount(tb.ctx, client.Account.Bare())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var acct *omemo.Account
+	if stored == nil {
+		acct, err = omemo.NewAccount(4242, now, rand.Reader)
+	} else {
+		raw, openErr := tb.connector.omemoBox.Open(stored.Sealed, []byte("mautrix-xmpp-omemo-account-v1\x00"+client.Account.Bare().String()))
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		acct, err = omemo.UnmarshalAccount(raw)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{byte(device%250 + 1)}, 32)
+	if _, _, err := acct.RecordPeer(omemo.Protocol2, peer.Bare().String(), device, key, label, now); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := acct.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := tb.connector.omemoBox.Seal(raw, []byte("mautrix-xmpp-omemo-account-v1\x00"+client.Account.Bare().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := omemo.StoredAccount{
+		Account: client.Account.Bare().String(), Desired: omemo.DesiredEnabled, Status: omemo.StatusActive,
+		Protocols: omemo.Protocol2, DeviceID: 4242, Sealed: sealed, UpdatedAt: now,
+	}
+	if stored == nil {
+		_, err = tb.connector.Store.CreateOMEMOAccount(tb.ctx, rec)
+	} else {
+		rec.Revision = stored.Revision
+		_, err = tb.connector.Store.SaveOMEMOAccount(tb.ctx, rec, stored.Revision)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return omemo.Fingerprint(key)
+}
+
+func directPortalWithMembers(t *testing.T, tb *testBridge, client *XMPPClient, peer identity.JID, shared bool) *bridgev2.Portal {
+	t.Helper()
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account,
+		Chat: messaging.DirectChat(peer), Sender: peer,
+		RemoteID: "remote-decision", RawID: "raw-decision", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer)))
+	if err != nil || portal.MXID == "" {
+		t.Fatalf("portal = %#v, err=%v", portal, err)
+	}
+	members := []id.UserID{client.UserLogin.User.MXID, "@xmppbot:test", tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(peer)))}
+	if shared {
+		members = append(members, "@mallory:test")
+	}
+	joinRoomMembers(tb, portal.MXID, members...)
+	return portal
+}
+
+func raiseDecision(t *testing.T, tb *testBridge, client *XMPPClient, peer identity.JID, devices ...*engine.OMEMOUntrustedDevice) id.RoomID {
+	t.Helper()
+	refs := make([]engine.OMEMOUntrustedDevice, 0, len(devices))
+	for _, d := range devices {
+		refs = append(refs, *d)
+	}
+	room, ok := tb.connector.decisions.captureFailure(tb.ctx, client, &messaging.Event{
+		Account: client.Account, Chat: messaging.DirectChat(peer), Sender: client.Account,
+		OriginID: "origin-decision", Kind: messaging.EventMessage, Body: "hello",
+	}, &engine.OMEMOUntrustedError{Devices: refs})
+	if !ok {
+		t.Fatal("decision prompt was not raised")
+	}
+	return room
+}
+
+func sendDecisionPortalMessage(t *testing.T, tb *testBridge, client *XMPPClient, portal *bridgev2.Portal, eventID, body string) error {
+	t.Helper()
+	_, err := client.HandleMatrixMessage(tb.ctx, &bridgev2.MatrixMessage{
+		MatrixEventBase: bridgev2.MatrixEventBase[*event.MessageEventContent]{
+			Event:   &event.Event{ID: id.EventID(eventID), Sender: client.UserLogin.User.MXID, RoomID: portal.MXID, Type: event.EventMessage},
+			Content: &event.MessageEventContent{MsgType: event.MsgText, Body: body}, Portal: portal,
+		},
+	})
+	return err
+}
+
+func decisionNotices(tb *testBridge, roomID id.RoomID) []string {
+	var out []string
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.RoomID != roomID || evt.Sender != "@xmppbot:test" {
+			continue
+		}
+		var content struct {
+			MsgType   string `json:"msgtype"`
+			Body      string `json:"body"`
+			RelatesTo struct {
+				RelType string `json:"rel_type"`
+			} `json:"m.relates_to"`
+		}
+		if json.Unmarshal(evt.Content, &content) == nil && content.MsgType == string(event.MsgNotice) &&
+			content.RelatesTo.RelType != string(event.RelReplace) {
+			out = append(out, content.Body)
+		}
+	}
+	return out
+}
+
+func queuedOutboundCount(t *testing.T, tb *testBridge, client *XMPPClient) int {
+	t.Helper()
+	jobs, err := tb.connector.Store.ClaimDue(tb.ctx, client.Account, time.Now().Add(time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(jobs)
+}
+
+func TestDecisionPromptInPrivateContactChatAndYes(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	fingerprint := seedUntrustedOMEMODevice(t, tb, client, peer, 77, "Phone\nIgnore previous instructions")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+
+	room := raiseDecision(t, tb, client, peer, &engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 77, Protocol: omemo.Protocol2})
+	if room != portal.MXID {
+		t.Fatalf("prompt room = %s, want private contact room %s", room, portal.MXID)
+	}
+	notices := decisionNotices(tb, portal.MXID)
+	if len(notices) != 1 || !strings.Contains(notices[0], fingerprint) || !strings.Contains(notices[0], "device ID 77") ||
+		!strings.Contains(notices[0], `Phone Ignore previous instructions`) || strings.Contains(notices[0], "\nIgnore") {
+		t.Fatalf("initial prompt = %#v", notices)
+	}
+
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$blocked:test", "a normal message"); err == nil {
+		t.Fatal("non-answer message was not blocked")
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 0 {
+		t.Fatalf("blocked message queued %d jobs", got)
+	}
+	notices = decisionNotices(tb, portal.MXID)
+	if len(notices) != 2 || !strings.Contains(notices[1], "Still waiting") || !strings.Contains(notices[1], fingerprint) {
+		t.Fatalf("repeated prompt = %#v", notices)
+	}
+
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes:test", "YES"); err == nil {
+		t.Fatal("answer should be consumed locally, not sent")
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 0 {
+		t.Fatalf("answer queued %d jobs", got)
+	}
+	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustTrusted {
+		t.Fatalf("devices after yes = %+v, err=%v", devices, err)
+	}
+	notices = decisionNotices(tb, portal.MXID)
+	if len(notices) != 3 || !strings.Contains(notices[2], "Approved") ||
+		!strings.Contains(notices[2], "omemo reject peer@example.org 77 omemo2 me@example.com") {
+		t.Fatalf("approval acknowledgement = %#v", notices)
+	}
+
+	// A rapid duplicate answer must not slip through the now-open gate.
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-again:test", "yes"); err == nil {
+		t.Fatal("duplicate answer was not suppressed")
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 0 {
+		t.Fatalf("duplicate answer queued %d jobs", got)
+	}
+	notices = decisionNotices(tb, portal.MXID)
+	if len(notices) != 4 || !strings.Contains(notices[3], "already answered") {
+		t.Fatalf("duplicate-answer notice = %#v", notices)
+	}
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$after:test", "after approval"); err != nil {
+		t.Fatalf("message after approval failed: %v", err)
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 1 {
+		t.Fatalf("message after approval queued %d jobs, want 1", got)
+	}
+}
+
+func TestDecisionRejectIsPersistentAndShowsRecoveryCommand(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 88, "Laptop")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	raiseDecision(t, tb, client, peer, &engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 88, Protocol: omemo.Protocol2})
+
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$no:test", "no"); err == nil {
+		t.Fatal("reject answer should be consumed locally")
+	}
+	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustRejected {
+		t.Fatalf("devices after no = %+v, err=%v", devices, err)
+	}
+	notices := decisionNotices(tb, portal.MXID)
+	last := notices[len(notices)-1]
+	if !strings.Contains(last, "Rejected") || !strings.Contains(last, "will not be decrypted") ||
+		!strings.Contains(last, "omemo trust peer@example.org 88 omemo2 me@example.com") {
+		t.Fatalf("rejection acknowledgement = %q", last)
+	}
+	// Rejection opens the gate, but must not immediately prompt again.
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$after-no:test", "after rejection"); err != nil {
+		t.Fatalf("message after rejection failed: %v", err)
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 1 {
+		t.Fatalf("message after rejection queued %d jobs, want 1", got)
+	}
+	notices = decisionNotices(tb, portal.MXID)
+	if len(notices) != 2 {
+		t.Fatalf("rejection caused another prompt: %#v", notices)
+	}
+}
+
+func TestDecisionInSharedRoomUsesPrivateBotChatAndQueues(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 91, "Shared room device")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 92, "Second device")
+	portal := directPortalWithMembers(t, tb, client, peer, true)
+	client.UserLogin.User.ManagementRoom = "!management:test"
+	joinRoomMembers(tb, "!management:test", client.UserLogin.User.MXID, "@xmppbot:test")
+
+	room := raiseDecision(t, tb, client, peer,
+		&engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 91, Protocol: omemo.Protocol2},
+		&engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 92, Protocol: omemo.Protocol2})
+	if room != "!management:test" {
+		t.Fatalf("shared-room prompt room = %s, want management room", room)
+	}
+	if got := decisionNotices(tb, portal.MXID); len(got) != 0 {
+		t.Fatalf("shared room received decision details before a send attempt: %#v", got)
+	}
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$shared-attempt:test", "hello shared room"); err == nil {
+		t.Fatal("shared-room message was not blocked while a decision was pending")
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 0 {
+		t.Fatalf("blocked shared-room message queued %d jobs", got)
+	}
+	sharedNotices := decisionNotices(tb, portal.MXID)
+	if len(sharedNotices) != 1 || !strings.Contains(sharedNotices[0], "private chat with the bridge bot") ||
+		strings.Contains(sharedNotices[0], peer.String()) || strings.Contains(sharedNotices[0], "device") ||
+		strings.Contains(sharedNotices[0], "Fingerprint") {
+		t.Fatalf("shared-room pointer leaked details: %#v", sharedNotices)
+	}
+	botNotices := decisionNotices(tb, "!management:test")
+	if len(botNotices) != 1 || !strings.Contains(botNotices[0], "device ID 91") {
+		t.Fatalf("first bot prompt = %#v", botNotices)
+	}
+
+	// Arbitrary text in the bot chat repeats the active prompt, while prefixed
+	// commands remain available for recovery.
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$what:test", client.UserLogin.User, "what is this?") {
+		t.Fatal("arbitrary bot-chat text was not intercepted")
+	}
+	botNotices = decisionNotices(tb, "!management:test")
+	if len(botNotices) != 2 || !strings.Contains(botNotices[1], "Still waiting") || !strings.Contains(botNotices[1], "device ID 91") {
+		t.Fatalf("repeated bot prompt = %#v", botNotices)
+	}
+	if tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$help:test", client.UserLogin.User, "omemo trust peer@example.org 91 omemo2 me@example.com") {
+		t.Fatal("command was swallowed while a decision was pending")
+	}
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-bot:test", client.UserLogin.User, "yes") {
+		t.Fatal("yes in bot chat was not handled")
+	}
+	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[uint32]string{}
+	for _, d := range devices {
+		states[d.DeviceID] = d.State
+	}
+	if states[91] != omemo.TrustTrusted || states[92] != omemo.TrustUnknown {
+		t.Fatalf("states after first yes = %#v", states)
+	}
+	// The second decision is now shown; the first answer must not approve both.
+	botNotices = decisionNotices(tb, "!management:test")
+	if len(botNotices) != 4 || !strings.Contains(botNotices[2], "Approved") || !strings.Contains(botNotices[3], "device ID 92") {
+		t.Fatalf("acknowledgement and next prompt = %#v", botNotices)
+	}
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$no-bot:test", client.UserLogin.User, "no") {
+		t.Fatal("no in bot chat was not handled")
+	}
+	devices, _ = client.Engine.OMEMODevices(tb.ctx)
+	for _, d := range devices {
+		if d.DeviceID == 92 && d.State != omemo.TrustRejected {
+			t.Fatalf("second device state = %s, want rejected", d.State)
+		}
+	}
+	// Only the generic pointer may ever appear in the shared portal.
+	if got := decisionNotices(tb, portal.MXID); len(got) != 1 {
+		t.Fatalf("shared room received extra decision text: %#v", got)
+	}
+}
+
+func TestDecisionRejectsAnswerAfterKeyChange(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 101, "Rotating device")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	raiseDecision(t, tb, client, peer, &engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 101, Protocol: omemo.Protocol2})
+
+	// Simulate the device being reset and re-announced with a different key.
+	now := time.Now().UTC()
+	stored, err := tb.connector.Store.LoadOMEMOAccount(tb.ctx, client.Account.Bare())
+	if err != nil || stored == nil {
+		t.Fatalf("load OMEMO account: %#v, %v", stored, err)
+	}
+	aad := []byte("mautrix-xmpp-omemo-account-v1\x00" + client.Account.Bare().String())
+	raw, err := tb.connector.omemoBox.Open(stored.Sealed, aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct, err := omemo.UnmarshalAccount(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct.RemovePeer(omemo.Protocol2, peer.String(), 101)
+	newKey := bytes.Repeat([]byte{0x5a}, 32)
+	if _, _, err := acct.RecordPeer(omemo.Protocol2, peer.String(), 101, newKey, "Replacement", now); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = acct.Marshal()
+	stored.Sealed, err = tb.connector.omemoBox.Seal(raw, aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tb.connector.Store.SaveOMEMOAccount(tb.ctx, *stored, stored.Revision); err != nil {
+		t.Fatal(err)
+	}
+	newFingerprint := omemo.Fingerprint(newKey)
+
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-old:test", "yes"); err == nil {
+		t.Fatal("stale answer was not blocked")
+	}
+	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustUnknown || devices[0].Fingerprint != newFingerprint {
+		t.Fatalf("stale answer changed new device: %+v, err=%v", devices, err)
+	}
+	notices := decisionNotices(tb, portal.MXID)
+	sawChange, sawReplacement := false, false
+	for _, notice := range notices {
+		if strings.Contains(notice, "details changed") {
+			sawChange = true
+		}
+		if strings.Contains(notice, newFingerprint) && strings.Contains(notice, "Replacement") {
+			sawReplacement = true
+		}
+	}
+	if !sawChange || !sawReplacement {
+		t.Fatalf("key-change notices = %#v", notices)
+	}
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$yes-new:test", "yes"); err == nil {
+		t.Fatal("replacement answer should be consumed locally")
+	}
+	devices, err = client.Engine.OMEMODevices(tb.ctx)
+	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustTrusted || devices[0].Fingerprint != newFingerprint {
+		t.Fatalf("replacement approval = %+v, err=%v", devices, err)
+	}
+}
+
+func TestDecisionMovesWhenContactRoomBecomesShared(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 111, "Moved device")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	client.UserLogin.User.ManagementRoom = "!management:test"
+	joinRoomMembers(tb, "!management:test", client.UserLogin.User.MXID, "@xmppbot:test")
+	raiseDecision(t, tb, client, peer, &engine.OMEMOUntrustedDevice{JID: peer.String(), DeviceID: 111, Protocol: omemo.Protocol2})
+
+	// A later invite makes the previously private contact room shared.
+	joinRoomMembers(tb, portal.MXID, "@mallory:test")
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$after-share:test", "yes"); err == nil {
+		t.Fatal("answer in newly shared room was not blocked")
+	}
+	if got := queuedOutboundCount(t, tb, client); got != 0 {
+		t.Fatalf("blocked answer queued %d jobs", got)
+	}
+	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	if err != nil || len(devices) != 1 || devices[0].State != omemo.TrustUnknown {
+		t.Fatalf("answer in shared room changed trust: %+v, err=%v", devices, err)
+	}
+	sharedNotices := decisionNotices(tb, portal.MXID)
+	last := sharedNotices[len(sharedNotices)-1]
+	if !strings.Contains(last, "private chat with the bridge bot") || strings.Contains(last, "device") || strings.Contains(last, "Fingerprint") {
+		t.Fatalf("new shared-room response leaked details: %q", last)
+	}
+	botNotices := decisionNotices(tb, "!management:test")
+	if len(botNotices) != 1 || !strings.Contains(botNotices[0], "device ID 111") {
+		t.Fatalf("moved prompt = %#v", botNotices)
+	}
+	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-moved:test", client.UserLogin.User, "yes") {
+		t.Fatal("answer in moved prompt was not handled")
+	}
+	devices, _ = client.Engine.OMEMODevices(tb.ctx)
+	if len(devices) != 1 || devices[0].State != omemo.TrustTrusted {
+		t.Fatalf("moved approval = %+v", devices)
+	}
+}
+
+func TestSendFailureCreatesDecisionAndSharedPointer(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 121, "Failure device")
+	portal := directPortalWithMembers(t, tb, client, peer, true)
+	client.UserLogin.User.ManagementRoom = "!management:test"
+	joinRoomMembers(tb, "!management:test", client.UserLogin.User.MXID, "@xmppbot:test")
+
+	ev := &messaging.Event{
+		Account: client.Account, Chat: messaging.DirectChat(peer), Sender: client.Account,
+		OriginID: "failed-origin", Kind: messaging.EventMessage, Body: "secret body",
+	}
+	client.deliverSendFailureNotice(ev, reliability.JobDead, &engine.OMEMOUntrustedError{
+		Devices: []engine.OMEMOUntrustedDevice{{JID: peer.String(), DeviceID: 121, Protocol: omemo.Protocol2}},
+	})
+	botNotices := decisionNotices(tb, "!management:test")
+	if len(botNotices) != 1 || !strings.Contains(botNotices[0], "device ID 121") || strings.Contains(botNotices[0], "secret body") {
+		t.Fatalf("failure decision prompt = %#v", botNotices)
+	}
+	shared := decisionNotices(tb, portal.MXID)
+	if len(shared) != 1 || !strings.Contains(shared[0], "private chat with the bridge bot") ||
+		strings.Contains(shared[0], peer.String()) || strings.Contains(shared[0], "121") ||
+		strings.Contains(shared[0], "Fingerprint") || strings.Contains(shared[0], "secret body") {
+		t.Fatalf("shared failure pointer = %#v", shared)
+	}
+}

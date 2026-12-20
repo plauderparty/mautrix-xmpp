@@ -30,6 +30,17 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	if err := c.checkChatNotBlocked(ctx, chat); err != nil {
 		return nil, err
 	}
+	answerBody := ""
+	if msg.Content != nil && msg.Content.MsgType == event.MsgText {
+		answerBody = msg.Content.Body
+	}
+	sourceEventID := ""
+	if msg.Event != nil {
+		sourceEventID = string(msg.Event.ID)
+	}
+	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, answerBody, sourceEventID); handled {
+		return nil, err
+	}
 	if msg.Content == nil {
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Missing message content"))
 	}
@@ -74,10 +85,6 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		if target := remoteIDOf(msg.ReplyTo); target != "" {
 			ev.ReplyTo = target
 		}
-	}
-	sourceEventID := ""
-	if msg.Event != nil {
-		sourceEventID = string(msg.Event.ID)
 	}
 	ev.OriginID = c.matrixOriginID(chat, sourceEventID)
 	ev.MatrixEventID = sourceEventID

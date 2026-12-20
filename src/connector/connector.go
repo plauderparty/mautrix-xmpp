@@ -29,6 +29,8 @@ type Connector struct {
 	manageBotAvatar bool
 	lifecycleWake   chan struct{}
 
+	decisions *decisionManager
+
 	// Unused in production; tests replace these narrow seams to avoid network
 	// access while exercising login state transitions.
 	probeXMPPFunc func(context.Context, string, string) error
@@ -72,6 +74,10 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 				Args:        "<contact bare JID> [account bare JID]",
 			},
 		})
+	}
+	c.decisions = newDecisionManager(c)
+	if bridge.Commands != nil {
+		bridge.Commands = &decisionCommandProcessor{inner: bridge.Commands, conn: c}
 	}
 }
 

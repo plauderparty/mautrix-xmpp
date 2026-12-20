@@ -61,6 +61,13 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 	if err != nil {
 		return err
 	}
+	sourceEventID := ""
+	if msg.Event != nil {
+		sourceEventID = string(msg.Event.ID)
+	}
+	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
+		return err
+	}
 	if msg.Content == nil || (msg.Content.MsgType != event.MsgText && msg.Content.MsgType != event.MsgNotice) {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Only text messages can be edited over XMPP"))
 	}
@@ -87,6 +94,13 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 func (c *XMPPClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
 	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
+		return err
+	}
+	sourceEventID := ""
+	if msg.Event != nil {
+		sourceEventID = string(msg.Event.ID)
+	}
+	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
 		return err
 	}
 	target := remoteIDOf(msg.TargetMessage)
@@ -117,6 +131,13 @@ func (c *XMPPClient) PreHandleMatrixReaction(_ context.Context, msg *bridgev2.Ma
 func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
 	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
+		return nil, err
+	}
+	sourceEventID := ""
+	if msg.Event != nil {
+		sourceEventID = string(msg.Event.ID)
+	}
+	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
 		return nil, err
 	}
 	target := remoteIDOf(msg.TargetMessage)
@@ -153,6 +174,13 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
 	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
+		return err
+	}
+	sourceEventID := ""
+	if msg.Event != nil {
+		sourceEventID = string(msg.Event.ID)
+	}
+	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
 		return err
 	}
 	reaction := msg.TargetReaction

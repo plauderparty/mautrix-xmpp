@@ -145,8 +145,17 @@ func (m *fakeMatrix) GetPowerLevels(context.Context, id.RoomID) (*event.PowerLev
 	return &event.PowerLevelsEventContent{UsersDefault: 0, EventsDefault: 0}, nil
 }
 
-func (m *fakeMatrix) GetMembers(context.Context, id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
-	return map[id.UserID]*event.MemberEventContent{}, nil
+func (m *fakeMatrix) GetMembers(_ context.Context, roomID id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[id.UserID]*event.MemberEventContent)
+	for userID, member := range m.members[roomID] {
+		if member != nil {
+			copied := *member
+			out[userID] = &copied
+		}
+	}
+	return out, nil
 }
 
 func (m *fakeMatrix) GetMemberInfo(_ context.Context, roomID id.RoomID, userID id.UserID) (*event.MemberEventContent, error) {

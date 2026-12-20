@@ -131,9 +131,9 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 	if c.UserLogin == nil || c.UserLogin.User == nil {
 		return errors.New("cannot deliver OMEMO notice without a Matrix user")
 	}
-	roomID, err := c.UserLogin.User.GetManagementRoom(ctx)
-	if err != nil {
-		return fmt.Errorf("get management room: %w", err)
+	roomID, ok := c.Main.decisions.privateBotRoom(ctx, c.UserLogin.User)
+	if !ok {
+		return errors.New("no private bridge bot chat is available for the OMEMO notice")
 	}
 	prefix := ""
 	if c.Main != nil && c.Main.br != nil && c.Main.br.Config != nil {
@@ -142,7 +142,7 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 	body := omemoNoticeBody(account.Bare().String(), rec, prefix)
 	txn := omemoNoticeTransactionID(account.Bare().String(), rec.Generation)
 	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
-	_, err = c.Main.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content},
+	_, err := c.Main.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content},
 		&bridgev2.MatrixSendExtra{TransactionID: txn})
 	if err != nil {
 		return fmt.Errorf("send OMEMO notice: %w", err)
@@ -151,21 +151,21 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 }
 
 func (c *Connector) omemoReply(ce *commands.Event, text string) {
-	if ce.Portal != nil {
-		// Account identifiers, fingerprints and trust state belong in the bot
-		// DM, never in a bridged conversation room. If the DM is unavailable,
-		// reply only with a generic pointer instead of leaking details.
-		roomID, err := ce.User.GetManagementRoom(ce.Ctx)
-		if err == nil {
-			content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: text}
-			if _, err = ce.Bot.SendMessage(ce.Ctx, roomID, event.EventMessage, &event.Content{Parsed: content}, nil); err == nil {
-				return
-			}
+	// Account identifiers, fingerprints and trust state belong only in a
+	// private chat containing the owner and bridge bot. Commands invoked from
+	// portals, groups or a shared management room are redirected to that chat;
+	// if none is available, only a generic pointer is sent back.
+	if roomID, ok := c.decisions.privateBotRoom(ce.Ctx, ce.User); ok {
+		if ce.Portal == nil && ce.RoomID == roomID {
+			ce.ReplyAdvanced(text, true, false)
+			return
 		}
-		ce.Reply("Could not deliver the OMEMO response privately. Run `omemo` in the bridge bot DM.")
-		return
+		content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: text}
+		if _, err := ce.Bot.SendMessage(ce.Ctx, roomID, event.EventMessage, &event.Content{Parsed: content}, nil); err == nil {
+			return
+		}
 	}
-	ce.ReplyAdvanced(text, true, false)
+	ce.Reply("OMEMO details can only be shown in a private chat with the bridge bot. Open a private bridge bot chat and try again.")
 }
 
 func omemoClients(user *bridgev2.User) []*XMPPClient {
@@ -396,8 +396,8 @@ func omemoDeviceArgs(args []string) (string, uint32, bool) {
 }
 
 func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []string) {
-	if len(args) < 2 {
-		c.omemoReply(ce, "Usage: omemo <trust|verify|reject> <peer bare JID> <device id> [omemo2|omemo0]")
+	if len(args) < 2 || len(args) > 4 {
+		c.omemoReply(ce, "Usage: omemo <trust|verify|reject> <peer bare JID> <device id> [omemo2|omemo0] [account bare JID]")
 		return
 	}
 	jid, device, ok := omemoDeviceArgs(args[:2])
@@ -406,16 +406,43 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 		return
 	}
 	protocol := ""
-	if len(args) > 2 {
-		switch strings.ToLower(args[2]) {
+	accountArg := ""
+	for _, arg := range args[2:] {
+		switch strings.ToLower(arg) {
 		case "omemo2", "2":
+			if protocol != "" {
+				c.omemoReply(ce, "Protocol must be specified only once.")
+				return
+			}
 			protocol = omemo.Protocol2
+			continue
 		case "omemo0", "legacy", "0":
+			if protocol != "" {
+				c.omemoReply(ce, "Protocol must be specified only once.")
+				return
+			}
 			protocol = omemo.ProtocolLegacy
-		default:
-			c.omemoReply(ce, "Protocol must be omemo2 or omemo0.")
+			continue
+		}
+		if accountArg != "" {
+			c.omemoReply(ce, "Account must be specified only once.")
 			return
 		}
+		if parsed, err := identity.ParseJID(arg); err != nil || parsed.Resource != "" || parsed.Local == "" {
+			c.omemoReply(ce, "Protocol must be omemo2 or omemo0, followed by an optional account bare JID.")
+			return
+		} else {
+			accountArg = parsed.Bare().String()
+		}
+	}
+	clients := omemoClients(ce.User)
+	if accountArg != "" {
+		client, findErr := findOMEMOClient(ce.User, accountArg)
+		if findErr != nil {
+			c.omemoReply(ce, findErr.Error())
+			return
+		}
+		clients = []*XMPPClient{client}
 	}
 	state := omemo.TrustTrusted
 	switch action {
@@ -428,9 +455,11 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 	defer cancel()
 	var applied int
 	var lastErr error
-	for _, client := range omemoClients(ce.User) {
+	var changed []*XMPPClient
+	for _, client := range clients {
 		if err := client.Engine.SetOMEMOTrustProtocol(ctx, jid, device, protocol, state); err == nil {
 			applied++
+			changed = append(changed, client)
 		} else {
 			lastErr = err
 		}
@@ -440,6 +469,10 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 		return
 	}
 	c.omemoReply(ce, fmt.Sprintf("OMEMO device %s/%d is now %s for %d account(s).", jid, device, state, applied))
+	for _, client := range changed {
+		chat := messaging.DirectChat(identity.MustParseJID(jid))
+		c.decisions.reconcileScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat))
+	}
 }
 
 func formatOMEMOChatMode(mode string) string {
@@ -517,6 +550,11 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 			if err := client.Engine.SetOMEMOChatMode(ctx, chat, mode); err != nil {
 				lines = append(lines, fmt.Sprintf("**%s**: could not update policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
 				continue
+			}
+			if mode == omemo.ChatPlaintext {
+				chat := messaging.DirectChat(peer.Bare())
+				c.decisions.clearScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat),
+					"This OMEMO decision is no longer needed because this chat uses plaintext.")
 			}
 		}
 		current, err := client.Engine.OMEMOChatMode(ctx, chat)

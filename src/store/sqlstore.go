@@ -22,7 +22,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
-//go:embed schema.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql
+//go:embed schema.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql schema_v7.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().

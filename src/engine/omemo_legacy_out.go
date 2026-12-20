@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -28,11 +27,11 @@ func (r legacyRecipient) key() string {
 }
 
 func omemoLegacyUntrustedError(devices []legacyRecipient) error {
-	parts := make([]string, 0, len(devices))
+	out := make([]OMEMOUntrustedDevice, 0, len(devices))
 	for _, d := range devices {
-		parts = append(parts, fmt.Sprintf("%s/%d", d.JID.Bare().String(), d.Device))
+		out = append(out, OMEMOUntrustedDevice{JID: d.JID.Bare().String(), DeviceID: d.Device, Protocol: omemo.ProtocolLegacy})
 	}
-	return fmt.Errorf("%w: approve legacy OMEMO device(s) first: %s", omemo.ErrUntrusted, strings.Join(parts, ", "))
+	return &OMEMOUntrustedError{Devices: out, legacy: true}
 }
 
 // prepareLegacyOMEMOSend handles OMEMO 0.3 conversations. The legacy protocol

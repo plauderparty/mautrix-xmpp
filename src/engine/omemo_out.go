@@ -66,12 +66,43 @@ func (r omemoRecipient) key() string {
 	return r.JID.Bare().String() + "\x00" + xmppwire.DeviceIDString(r.Device)
 }
 
-func omemoUntrustedError(devices []omemoRecipient) error {
-	parts := make([]string, 0, len(devices))
-	for _, d := range devices {
-		parts = append(parts, fmt.Sprintf("%s/%d", d.JID.Bare().String(), d.Device))
+// OMEMOUntrustedDevice identifies one peer device that needs an explicit trust
+// decision. It is intentionally limited to public routing metadata: callers
+// must read the pinned fingerprint from OMEMODevices rather than trusting text
+// embedded in an error.
+type OMEMOUntrustedDevice struct {
+	JID      string
+	DeviceID uint32
+	Protocol string
+}
+
+// OMEMOUntrustedError preserves the existing ErrUntrusted classification while
+// giving user-facing adapters the exact devices that blocked a send.
+type OMEMOUntrustedError struct {
+	Devices []OMEMOUntrustedDevice
+	legacy  bool
+}
+
+func (e *OMEMOUntrustedError) Error() string {
+	parts := make([]string, 0, len(e.Devices))
+	for _, d := range e.Devices {
+		parts = append(parts, fmt.Sprintf("%s/%d", d.JID, d.DeviceID))
 	}
-	return fmt.Errorf("%w: approve OMEMO device(s) first: %s", omemo.ErrUntrusted, strings.Join(parts, ", "))
+	kind := "OMEMO"
+	if e.legacy {
+		kind = "legacy OMEMO"
+	}
+	return fmt.Sprintf("%s: approve %s device(s) first: %s", omemo.ErrUntrusted, kind, strings.Join(parts, ", "))
+}
+
+func (e *OMEMOUntrustedError) Unwrap() error { return omemo.ErrUntrusted }
+
+func omemoUntrustedError(devices []omemoRecipient) error {
+	out := make([]OMEMOUntrustedDevice, 0, len(devices))
+	for _, d := range devices {
+		out = append(out, OMEMOUntrustedDevice{JID: d.JID.Bare().String(), DeviceID: d.Device, Protocol: omemo.Protocol2})
+	}
+	return &OMEMOUntrustedError{Devices: out}
 }
 
 // omemoOutboundPlan is the result of resolving the pre-ratchet OMEMO routing

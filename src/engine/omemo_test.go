@@ -902,6 +902,21 @@ func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 	if err != nil || len(devicesA) != 1 || devicesA[0].JID != peer.String() || devicesA[0].DeviceID != bobStatus.DeviceID || devicesA[0].State != omemo.TrustUnknown {
 		t.Fatalf("alice pinned devices = %+v err=%v (bob status %+v)", devicesA, err, bobStatus)
 	}
+	// A stale answer must not pin a different fingerprint, and retrying a
+	// decision that has already been applied must be harmless.
+	fingerprint := devicesA[0].Fingerprint
+	if got, err := engA.ApplyOMEMOTrustDecision(context.Background(), peer.String(), bobStatus.DeviceID, omemo.Protocol2, "not-"+fingerprint, omemo.TrustTrusted); err != nil || got != OMEMOTrustDecisionChanged {
+		t.Fatalf("wrong-fingerprint decision = %q, err=%v", got, err)
+	}
+	if got, err := engA.ApplyOMEMOTrustDecision(context.Background(), peer.String(), bobStatus.DeviceID, omemo.Protocol2, fingerprint, omemo.TrustTrusted); err != nil || got != OMEMOTrustDecisionApplied {
+		t.Fatalf("approval decision = %q, err=%v", got, err)
+	}
+	if got, err := engA.ApplyOMEMOTrustDecision(context.Background(), peer.String(), bobStatus.DeviceID, omemo.Protocol2, fingerprint, omemo.TrustTrusted); err != nil || got != OMEMOTrustDecisionAlreadyDecided {
+		t.Fatalf("repeated approval decision = %q, err=%v", got, err)
+	}
+	if got, err := engA.ApplyOMEMOTrustDecision(context.Background(), peer.String(), bobStatus.DeviceID, omemo.Protocol2, fingerprint, omemo.TrustRejected); err != nil || got != OMEMOTrustDecisionConflict {
+		t.Fatalf("stale rejection of approved device = %q, err=%v", got, err)
+	}
 	// Approve Bob and send again.
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), bobStatus.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)

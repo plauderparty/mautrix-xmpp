@@ -1288,6 +1288,96 @@ func (e *Engine) SetOMEMOTrustProtocol(ctx context.Context, jid string, device u
 	return nil
 }
 
+// OMEMOTrustDecisionResult describes whether a decision from an older prompt
+// could be applied to the device's current pinned identity.
+type OMEMOTrustDecisionResult string
+
+const (
+	OMEMOTrustDecisionApplied        OMEMOTrustDecisionResult = "applied"
+	OMEMOTrustDecisionAlreadyDecided OMEMOTrustDecisionResult = "already_decided"
+	OMEMOTrustDecisionChanged        OMEMOTrustDecisionResult = "changed"
+	OMEMOTrustDecisionMissing        OMEMOTrustDecisionResult = "missing"
+	OMEMOTrustDecisionConflict       OMEMOTrustDecisionResult = "conflict"
+)
+
+// ApplyOMEMOTrustDecision atomically compares the device's pinned fingerprint
+// with the identity shown in a user prompt before applying approve/reject. A
+// stale answer can therefore never trust a newly announced key, and a stale
+// rejection can never revoke a device the user has since approved elsewhere.
+func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device uint32, protocol, expectedFingerprint, state string) (OMEMOTrustDecisionResult, error) {
+	if state != omemo.TrustTrusted && state != omemo.TrustRejected {
+		return "", errors.New("unsupported OMEMO trust decision")
+	}
+	store, ok := e.omemoInfra()
+	if !ok {
+		return "", ErrOMEMOUnavailable
+	}
+	parsed, err := identity.ParseJID(jid)
+	if err != nil || parsed.Resource != "" || parsed.Local == "" {
+		return "", errors.New("invalid bare JID")
+	}
+	if !omemo.ValidDeviceID(device) {
+		return "", errors.New("invalid OMEMO device id")
+	}
+	if protocol != omemo.Protocol2 && protocol != omemo.ProtocolLegacy {
+		return "", errors.New("unknown OMEMO protocol")
+	}
+	if expectedFingerprint == "" {
+		return "", errors.New("missing expected OMEMO fingerprint")
+	}
+	e.omemoMu.Lock()
+	defer e.omemoMu.Unlock()
+	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	if err != nil {
+		return "", err
+	}
+	if rec == nil || rec.Sealed == "" {
+		return "", errors.New("OMEMO account state is not initialized")
+	}
+	acct, err := e.unsealOMEMOAccount(e.cfg.Account, rec.Sealed)
+	if err != nil {
+		return "", err
+	}
+	peer := acct.Peer(protocol, parsed.Bare().String(), device)
+	if peer == nil {
+		return OMEMOTrustDecisionMissing, nil
+	}
+	if omemo.Fingerprint(peer.IdentityKey) != expectedFingerprint {
+		return OMEMOTrustDecisionChanged, nil
+	}
+	if peer.State == state || (state == omemo.TrustTrusted && peer.State == omemo.TrustVerified) {
+		return OMEMOTrustDecisionAlreadyDecided, nil
+	}
+	if state == omemo.TrustTrusted && peer.State == omemo.TrustRejected ||
+		state == omemo.TrustRejected && (peer.State == omemo.TrustTrusted || peer.State == omemo.TrustVerified) {
+		return OMEMOTrustDecisionConflict, nil
+	}
+	if peer.State != omemo.TrustUnknown && peer.State != "" {
+		return OMEMOTrustDecisionConflict, nil
+	}
+	if err := acct.SetPeerState(protocol, parsed.Bare().String(), device, state, e.cfg.Now()); err != nil {
+		return "", err
+	}
+	if state == omemo.TrustRejected {
+		acct.RemoveRejectedSessions()
+		if protocol == omemo.ProtocolLegacy {
+			acct.LegacyDeleteSession(parsed.Bare().String(), device)
+		}
+	}
+	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
+	if err != nil {
+		return "", err
+	}
+	rec.Sealed = sealed
+	rec.UpdatedAt = time.Now().UTC()
+	rev, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+	if err != nil {
+		return "", err
+	}
+	rec.Revision = rev
+	return OMEMOTrustDecisionApplied, nil
+}
+
 // ResetOMEMODevice forgets the pinned identity and session for a device so a
 // legitimately reinstalled device can be accepted again.
 func (e *Engine) ResetOMEMODevice(ctx context.Context, jid string, device uint32) error {

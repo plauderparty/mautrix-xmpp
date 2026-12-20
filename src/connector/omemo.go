@@ -14,25 +14,30 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 )
 
-func omemoReasonText(reason string) string {
+func localizedOMEMOReason(lang, reason string) string {
+	key := i18n.KeyOMEMOReasonUnavailable
 	switch reason {
 	case omemo.ReasonUnsupported:
-		return "the XMPP server does not support the required OMEMO PEP features"
+		key = i18n.KeyOMEMOReasonUnsupported
 	case omemo.ReasonSetupFailed:
-		return "setting up OMEMO keys or PEP nodes failed"
+		key = i18n.KeyOMEMOReasonSetupFailed
 	case omemo.ReasonIntegrity:
-		return "the stored OMEMO keys could not be decrypted"
+		key = i18n.KeyOMEMOReasonIntegrity
 	case omemo.ReasonUserDisabled:
-		return "it was disabled by the account owner"
-	default:
-		return "OMEMO is unavailable"
+		key = i18n.KeyOMEMOReasonUserDisabled
 	}
+	return i18n.Default().Render(lang, key, nil)
+}
+
+func omemoReasonText(reason string) string {
+	return localizedOMEMOReason(string(i18n.English), reason)
 }
 
 func omemoNoticeCommand(command string) string {
@@ -43,16 +48,21 @@ func omemoNoticeCommand(command string) string {
 	return fmt.Sprintf("%s omemo", prefix)
 }
 
-func omemoNoticeBody(account string, rec *omemo.StoredAccount, commandPrefix string) string {
+func omemoNoticeBodyForLanguage(lang, account string, rec *omemo.StoredAccount, commandPrefix string) string {
 	command := omemoNoticeCommand(commandPrefix)
-	reason := "OMEMO is unavailable"
+	reason := localizedOMEMOReason(lang, "")
 	if rec != nil {
-		reason = omemoReasonText(rec.Reason)
+		reason = localizedOMEMOReason(lang, rec.Reason)
 	}
-	return fmt.Sprintf("OMEMO was disabled for XMPP account %s because %s. "+
-		"Encrypted XMPP messages for this account will not be decrypted and replies will not be sent in plaintext. "+
-		"Use `%s status` to inspect it and `%s enable %s` to try again.",
-		account, reason, command, command, account)
+	return i18n.Default().Render(lang, i18n.KeyOMEMONoticeDisabled, i18n.Params{
+		"account":        account,
+		"reason":         reason,
+		"status_command": command,
+	})
+}
+
+func omemoNoticeBody(account string, rec *omemo.StoredAccount, commandPrefix string) string {
+	return omemoNoticeBodyForLanguage(string(i18n.English), account, rec, commandPrefix)
 }
 
 func omemoNoticeTransactionID(account string, generation uint64) string {
@@ -109,7 +119,7 @@ func (c *XMPPClient) sendOMEMOChatEnabledNotice(ctx context.Context, chat messag
 	if portalMXID == "" {
 		return errors.New("direct portal was not created in time")
 	}
-	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: omemoChatEnabledNoticeBody}
+	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: c.text(ctx, i18n.KeyOMEMONoticeChatEnabled, nil)}
 	extra := &bridgev2.MatrixSendExtra{TransactionID: omemoChatEnabledNoticeTransactionID(c.Account, chat)}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -139,8 +149,17 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 	if c.Main != nil && c.Main.br != nil && c.Main.br.Config != nil {
 		prefix = c.Main.br.Config.CommandPrefix
 	}
-	body := omemoNoticeBody(account.Bare().String(), rec, prefix)
-	txn := omemoNoticeTransactionID(account.Bare().String(), rec.Generation)
+	lang := c.effectiveLanguage(ctx)
+	reason := localizedOMEMOReason(lang, "")
+	if rec != nil {
+		reason = localizedOMEMOReason(lang, rec.Reason)
+	}
+	body := c.text(ctx, i18n.KeyOMEMONoticeDisabled, i18n.Params{"account": account.Bare().String(), "reason": reason, "status_command": omemoNoticeCommand(prefix)})
+	var generation uint64
+	if rec != nil {
+		generation = rec.Generation
+	}
+	txn := omemoNoticeTransactionID(account.Bare().String(), generation)
 	content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
 	_, err := c.Main.br.Bot.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: content},
 		&bridgev2.MatrixSendExtra{TransactionID: txn})
@@ -165,7 +184,7 @@ func (c *Connector) omemoReply(ce *commands.Event, text string) {
 			return
 		}
 	}
-	ce.Reply("OMEMO details can only be shown in a private chat with the bridge bot. Open a private bridge bot chat and try again.")
+	ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyOMEMOPrivateOnly, nil))
 }
 
 func omemoClients(user *bridgev2.User) []*XMPPClient {
@@ -182,52 +201,77 @@ func omemoClients(user *bridgev2.User) []*XMPPClient {
 func findOMEMOClient(user *bridgev2.User, raw string) (*XMPPClient, error) {
 	parsed, err := identity.ParseJID(raw)
 	if err != nil || parsed.Resource != "" {
-		return nil, errors.New("enter a bare XMPP JID")
+		return nil, newLocalizableError(i18n.KeyEnterBareXMPP, "enter a bare XMPP JID")
 	}
 	for _, client := range omemoClients(user) {
 		if client.Account.Bare().String() == parsed.Bare().String() {
 			return client, nil
 		}
 	}
-	return nil, errors.New("no such XMPP account is logged in for this user")
+	return nil, newLocalizableError(i18n.KeyNoSuchAccount, "no such XMPP account is logged in for this user")
 }
 
-func formatOMEMOStatusLine(st engine.OMEMOStatus) string {
+func localizedOMEMOTrustState(lang, state string) string {
+	key := i18n.KeyOMEMOTrustStateUnknown
+	switch state {
+	case omemo.TrustTrusted:
+		key = i18n.KeyOMEMOTrustStateTrusted
+	case omemo.TrustVerified:
+		key = i18n.KeyOMEMOTrustStateVerified
+	case omemo.TrustRejected:
+		key = i18n.KeyOMEMOTrustStateRejected
+	}
+	return i18n.Default().Render(lang, key, nil)
+}
+
+func formatOMEMOStatusLineForLanguage(lang string, st engine.OMEMOStatus) string {
+	l := i18n.Default()
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**: ", st.Account)
 	switch st.Status {
 	case omemo.StatusActive:
-		b.WriteString("OMEMO active")
-		if st.DeviceID != 0 {
-			fmt.Fprintf(&b, " (device %d", st.DeviceID)
-			if st.Protocols != "" {
-				fmt.Fprintf(&b, ", %s", st.Protocols)
-			}
-			b.WriteString(")")
+		switch {
+		case st.DeviceID != 0 && st.Protocols != "":
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusActiveProtocols, i18n.Params{
+				"device": st.DeviceID, "protocols": st.Protocols,
+			}))
+		case st.DeviceID != 0:
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusActiveDevice, i18n.Params{"device": st.DeviceID}))
+		default:
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusActive, nil))
 		}
 		if st.Fingerprint != "" {
-			fmt.Fprintf(&b, "\n  fingerprint: `%s`", st.Fingerprint)
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusFingerprint, i18n.Params{"fingerprint": st.Fingerprint}))
 		}
 	case omemo.StatusPending:
-		b.WriteString("OMEMO setup pending")
+		b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusPending, nil))
 	case omemo.StatusDisabled:
-		b.WriteString("OMEMO disabled")
 		if st.Reason != "" {
-			fmt.Fprintf(&b, " (%s)", omemoReasonText(st.Reason))
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusDisabledReason, i18n.Params{
+				"reason": localizedOMEMOReason(lang, st.Reason),
+			}))
+		} else {
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusDisabled, nil))
 		}
 		if !st.UpdatedAt.IsZero() {
-			fmt.Fprintf(&b, " since %s", st.UpdatedAt.UTC().Format(time.RFC3339))
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusSince, i18n.Params{
+				"time": st.UpdatedAt.UTC().Format(time.RFC3339),
+			}))
 		}
 		if st.Detail != "" {
-			fmt.Fprintf(&b, "\n  detail: %s", st.Detail)
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusDetail, i18n.Params{"detail": st.Detail}))
 		}
 		if st.Reason != omemo.ReasonUserDisabled {
-			b.WriteString("\n  Use the `omemo enable` command with this account JID to try again.")
+			b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusRetry, nil))
 		}
 	default:
-		b.WriteString("unknown OMEMO state")
+		b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusUnknown, nil))
 	}
 	return b.String()
+}
+
+func formatOMEMOStatusLine(st engine.OMEMOStatus) string {
+	return formatOMEMOStatusLineForLanguage(string(i18n.English), st)
 }
 
 func (c *Connector) commandOMEMO(ce *commands.Event) {
@@ -253,7 +297,7 @@ func (c *Connector) commandOMEMO(ce *commands.Event) {
 	case "chat", "mode":
 		c.commandOMEMOChat(ce, args)
 	default:
-		c.omemoReply(ce, "Usage: omemo <status|enable|disable|devices|trust|verify|reject|reset|chat> [args]")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOUsage, nil))
 	}
 }
 
@@ -262,7 +306,7 @@ func (c *Connector) commandOMEMOStatus(ce *commands.Event, args []string) {
 	if len(args) > 0 {
 		client, err := findOMEMOClient(ce.User, args[0])
 		if err != nil {
-			c.omemoReply(ce, err.Error())
+			c.omemoReply(ce, c.errorText(ce.Ctx, ce.User, err))
 			return
 		}
 		clients = []*XMPPClient{client}
@@ -270,7 +314,7 @@ func (c *Connector) commandOMEMOStatus(ce *commands.Event, args []string) {
 		clients = omemoClients(ce.User)
 	}
 	if len(clients) == 0 {
-		c.omemoReply(ce, "No XMPP accounts are logged in for this user.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 15*time.Second)
@@ -279,10 +323,10 @@ func (c *Connector) commandOMEMOStatus(ce *commands.Event, args []string) {
 	for _, client := range clients {
 		st, err := client.Engine.OMEMOStatus(ctx)
 		if err != nil {
-			lines = append(lines, fmt.Sprintf("**%s**: OMEMO unavailable (%v)", client.Account.Bare().String(), err))
+			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOStatusUnavailable, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 			continue
 		}
-		lines = append(lines, formatOMEMOStatusLine(st))
+		lines = append(lines, formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st))
 	}
 	c.omemoReply(ce, strings.Join(lines, "\n\n"))
 }
@@ -294,16 +338,16 @@ func (c *Connector) commandOMEMOEnable(ce *commands.Event, args []string, enable
 	if len(args) > 0 {
 		client, err = findOMEMOClient(ce.User, args[0])
 		if err != nil {
-			c.omemoReply(ce, err.Error())
+			c.omemoReply(ce, c.errorText(ce.Ctx, ce.User, err))
 			return
 		}
 	} else if len(clients) == 1 {
 		client = clients[0]
 	} else if len(clients) == 0 {
-		c.omemoReply(ce, "No XMPP accounts are logged in for this user.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	} else {
-		c.omemoReply(ce, "Multiple XMPP accounts are logged in; specify the bare JID of the account.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyMultipleAccounts, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 40*time.Second)
@@ -312,23 +356,23 @@ func (c *Connector) commandOMEMOEnable(ce *commands.Event, args []string, enable
 		if err := client.Engine.EnableOMEMO(ctx); err != nil {
 			st, _ := client.Engine.OMEMOStatus(ctx)
 			if st.Status != "" {
-				c.omemoReply(ce, fmt.Sprintf("Could not enable OMEMO for %s: %v\n\n%s", client.Account.Bare().String(), err, formatOMEMOStatusLine(st)))
+				c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotEnableWithStatus, i18n.Params{"account": client.Account.Bare().String(), "error": err, "status": formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st)}))
 			} else {
-				c.omemoReply(ce, fmt.Sprintf("Could not enable OMEMO for %s: %v", client.Account.Bare().String(), err))
+				c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotEnable, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 			}
 			return
 		}
 		// If the account is offline, setup starts on the next connection.
 		st, _ := client.Engine.OMEMOStatus(ctx)
-		c.omemoReply(ce, formatOMEMOStatusLine(st))
+		c.omemoReply(ce, formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st))
 		return
 	}
 	if err := client.Engine.DisableOMEMO(ctx); err != nil {
-		c.omemoReply(ce, fmt.Sprintf("Could not disable OMEMO for %s: %v", client.Account.Bare().String(), err))
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotDisable, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 		return
 	}
 	st, _ := client.Engine.OMEMOStatus(ctx)
-	c.omemoReply(ce, formatOMEMOStatusLine(st))
+	c.omemoReply(ce, formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st))
 }
 
 func (c *Connector) commandOMEMODevices(ce *commands.Event, args []string) {
@@ -336,7 +380,7 @@ func (c *Connector) commandOMEMODevices(ce *commands.Event, args []string) {
 	if len(args) > 0 {
 		client, err := findOMEMOClient(ce.User, args[0])
 		if err != nil {
-			c.omemoReply(ce, err.Error())
+			c.omemoReply(ce, c.errorText(ce.Ctx, ce.User, err))
 			return
 		}
 		clients = []*XMPPClient{client}
@@ -344,7 +388,7 @@ func (c *Connector) commandOMEMODevices(ce *commands.Event, args []string) {
 		clients = omemoClients(ce.User)
 	}
 	if len(clients) == 0 {
-		c.omemoReply(ce, "No XMPP accounts are logged in for this user.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 15*time.Second)
@@ -353,26 +397,26 @@ func (c *Connector) commandOMEMODevices(ce *commands.Event, args []string) {
 	for _, client := range clients {
 		devices, err := client.Engine.OMEMODevices(ctx)
 		if err != nil {
-			lines = append(lines, fmt.Sprintf("**%s**: %v", client.Account.Bare().String(), err))
+			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOJustifications, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 			continue
 		}
 		if len(devices) == 0 {
-			lines = append(lines, fmt.Sprintf("**%s**: no OMEMO devices recorded yet", client.Account.Bare().String()))
+			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesNone, i18n.Params{"account": client.Account.Bare().String()}))
 			continue
 		}
 		var section strings.Builder
-		fmt.Fprintf(&section, "**%s** OMEMO devices:", client.Account.Bare().String())
+		section.WriteString(c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesHeader, i18n.Params{"account": client.Account.Bare().String()}))
 		if len(devices) > 100 {
 			devices = devices[:100]
-			section.WriteString(" (showing first 100)")
+			section.WriteString(c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesTruncated, nil))
 		}
 		for _, d := range devices {
-			fmt.Fprintf(&section, "\n- `%s` device %d [%s] %s", d.JID, d.DeviceID, d.State, d.Protocol)
+			section.WriteString(c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesItem, i18n.Params{"jid": d.JID, "device": d.DeviceID, "state": localizedOMEMOTrustState(c.effectiveLanguageForUser(ce.Ctx, ce.User), d.State), "protocol": d.Protocol}))
 			if d.Label != "" {
-				fmt.Fprintf(&section, " label: %s", d.Label)
+				section.WriteString(c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesLabel, i18n.Params{"label": d.Label}))
 			}
 			if d.Fingerprint != "" {
-				fmt.Fprintf(&section, "\n  fingerprint: `%s`", d.Fingerprint)
+				section.WriteString(c.text(ce.Ctx, ce.User, i18n.KeyOMEMODevicesFingerprint, i18n.Params{"fingerprint": d.Fingerprint}))
 			}
 		}
 		lines = append(lines, section.String())
@@ -397,12 +441,12 @@ func omemoDeviceArgs(args []string) (string, uint32, bool) {
 
 func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []string) {
 	if len(args) < 2 || len(args) > 4 {
-		c.omemoReply(ce, "Usage: omemo <trust|verify|reject> <peer bare JID> <device id> [omemo2|omemo0] [account bare JID]")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOTrustUsage, nil))
 		return
 	}
 	jid, device, ok := omemoDeviceArgs(args[:2])
 	if !ok {
-		c.omemoReply(ce, "Enter a peer bare JID and a positive device id.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyPeerDeviceArgs, nil))
 		return
 	}
 	protocol := ""
@@ -411,25 +455,25 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 		switch strings.ToLower(arg) {
 		case "omemo2", "2":
 			if protocol != "" {
-				c.omemoReply(ce, "Protocol must be specified only once.")
+				c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOTrustDuplicateProtocol, nil))
 				return
 			}
 			protocol = omemo.Protocol2
 			continue
 		case "omemo0", "legacy", "0":
 			if protocol != "" {
-				c.omemoReply(ce, "Protocol must be specified only once.")
+				c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOTrustDuplicateProtocol, nil))
 				return
 			}
 			protocol = omemo.ProtocolLegacy
 			continue
 		}
 		if accountArg != "" {
-			c.omemoReply(ce, "Account must be specified only once.")
+			c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOTrustDuplicateAccount, nil))
 			return
 		}
 		if parsed, err := identity.ParseJID(arg); err != nil || parsed.Resource != "" || parsed.Local == "" {
-			c.omemoReply(ce, "Protocol must be omemo2 or omemo0, followed by an optional account bare JID.")
+			c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOTrustBadProtocol, nil))
 			return
 		} else {
 			accountArg = parsed.Bare().String()
@@ -439,10 +483,14 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 	if accountArg != "" {
 		client, findErr := findOMEMOClient(ce.User, accountArg)
 		if findErr != nil {
-			c.omemoReply(ce, findErr.Error())
+			c.omemoReply(ce, c.errorText(ce.Ctx, ce.User, findErr))
 			return
 		}
 		clients = []*XMPPClient{client}
+	}
+	if len(clients) == 0 {
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
+		return
 	}
 	state := omemo.TrustTrusted
 	switch action {
@@ -465,25 +513,30 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 		}
 	}
 	if applied == 0 {
-		c.omemoReply(ce, fmt.Sprintf("Could not update OMEMO device %s/%d: %v", jid, device, lastErr))
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotUpdate, i18n.Params{"jid": jid, "device": device, "error": lastErr}))
 		return
 	}
-	c.omemoReply(ce, fmt.Sprintf("OMEMO device %s/%d is now %s for %d account(s).", jid, device, state, applied))
+	c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOUpdated, i18n.Params{"jid": jid, "device": device, "state": localizedOMEMOTrustState(c.effectiveLanguageForUser(ce.Ctx, ce.User), state), "count": applied}))
 	for _, client := range changed {
 		chat := messaging.DirectChat(identity.MustParseJID(jid))
 		c.decisions.reconcileScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat))
 	}
 }
 
-func formatOMEMOChatMode(mode string) string {
+func formatOMEMOChatModeForLanguage(lang, mode string) string {
+	l := i18n.Default()
 	switch mode {
 	case omemo.ChatEncrypted:
-		return "encrypted (required; fails rather than sending plaintext)"
+		return l.Render(lang, i18n.KeyOMEMOChatModeEncrypted, nil)
 	case omemo.ChatPlaintext:
-		return "plaintext (explicit cleartext on XMPP)"
+		return l.Render(lang, i18n.KeyOMEMOChatModePlaintext, nil)
 	default:
-		return "automatic (encrypt when the peer supports OMEMO, then stay encrypted)"
+		return l.Render(lang, i18n.KeyOMEMOChatModeAuto, nil)
 	}
+}
+
+func formatOMEMOChatMode(mode string) string {
+	return formatOMEMOChatModeForLanguage(string(i18n.English), mode)
 }
 
 func parseOMEMOChatMode(raw string) (string, bool) {
@@ -500,14 +553,13 @@ func parseOMEMOChatMode(raw string) (string, bool) {
 }
 
 func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
-	const usage = "Usage: omemo chat <peer bare JID> [auto|encrypted|plaintext] [account bare JID]"
 	if len(args) == 0 || len(args) > 3 {
-		c.omemoReply(ce, usage)
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatUsage, nil))
 		return
 	}
 	peer, err := identity.ParseJID(args[0])
 	if err != nil || !peer.IsBare() || peer.Local == "" {
-		c.omemoReply(ce, "Enter a peer bare JID.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyEnterPeerJID, nil))
 		return
 	}
 	chat := messaging.DirectChat(peer)
@@ -522,7 +574,7 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 		} else if len(args) == 2 {
 			accountArg = args[1]
 		} else {
-			c.omemoReply(ce, "Mode must be auto, encrypted or plaintext.\n\n"+usage)
+			c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatModeError, i18n.Params{"usage": c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatUsage, nil)}))
 			return
 		}
 	}
@@ -530,16 +582,16 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 	if accountArg != "" {
 		client, findErr := findOMEMOClient(ce.User, accountArg)
 		if findErr != nil {
-			c.omemoReply(ce, findErr.Error())
+			c.omemoReply(ce, c.errorText(ce.Ctx, ce.User, findErr))
 			return
 		}
 		clients = []*XMPPClient{client}
 	} else if setMode && len(clients) > 1 {
-		c.omemoReply(ce, "Multiple XMPP accounts are logged in; specify the bare JID of the account.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyMultipleAccounts, nil))
 		return
 	}
 	if len(clients) == 0 {
-		c.omemoReply(ce, "No XMPP accounts are logged in for this user.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 15*time.Second)
@@ -548,43 +600,48 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 	for _, client := range clients {
 		if setMode {
 			if err := client.Engine.SetOMEMOChatMode(ctx, chat, mode); err != nil {
-				lines = append(lines, fmt.Sprintf("**%s**: could not update policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
+				lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPolicyUpdateFailed, i18n.Params{"account": client.Account.Bare().String(), "peer": peer.String(), "error": err}))
 				continue
 			}
 			if mode == omemo.ChatPlaintext {
 				chat := messaging.DirectChat(peer.Bare())
 				c.decisions.clearScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat),
-					"This OMEMO decision is no longer needed because this chat uses plaintext.")
+					i18n.KeyDecisionRetiredPlaintext)
 			}
 		}
 		current, err := client.Engine.OMEMOChatMode(ctx, chat)
 		if err != nil {
-			lines = append(lines, fmt.Sprintf("**%s**: could not read policy for %s: %v", client.Account.Bare().String(), peer.String(), err))
+			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPolicyReadFailed, i18n.Params{"account": client.Account.Bare().String(), "peer": peer.String(), "error": err}))
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("**%s** → `%s`: %s", client.Account.Bare().String(), peer.String(), formatOMEMOChatMode(current)))
+		lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPolicyLine, i18n.Params{"account": client.Account.Bare().String(), "peer": peer.String(), "mode": formatOMEMOChatModeForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), current)}))
 	}
 	if setMode && mode == omemo.ChatPlaintext {
-		lines = append(lines, "Warning: messages sent in a plaintext chat are not encrypted on XMPP and are visible to the XMPP server.")
+		lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPlaintextWarning, nil))
 	}
 	c.omemoReply(ce, strings.Join(lines, "\n\n"))
 }
 
 func (c *Connector) commandOMEMOReset(ce *commands.Event, args []string) {
 	if len(args) < 2 {
-		c.omemoReply(ce, "Usage: omemo reset <peer bare JID> <device id>")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOResetUsage, nil))
 		return
 	}
 	jid, device, ok := omemoDeviceArgs(args[:2])
 	if !ok {
-		c.omemoReply(ce, "Enter a peer bare JID and a positive device id.")
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyPeerDeviceArgs, nil))
+		return
+	}
+	clients := omemoClients(ce.User)
+	if len(clients) == 0 {
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 15*time.Second)
 	defer cancel()
 	var applied int
 	var lastErr error
-	for _, client := range omemoClients(ce.User) {
+	for _, client := range clients {
 		if err := client.Engine.ResetOMEMODevice(ctx, jid, device); err == nil {
 			applied++
 		} else {
@@ -592,8 +649,8 @@ func (c *Connector) commandOMEMOReset(ce *commands.Event, args []string) {
 		}
 	}
 	if applied == 0 {
-		c.omemoReply(ce, fmt.Sprintf("Could not reset OMEMO device %s/%d: %v", jid, device, lastErr))
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotReset, i18n.Params{"jid": jid, "device": device, "error": lastErr}))
 		return
 	}
-	c.omemoReply(ce, fmt.Sprintf("Forgot pinned OMEMO session and identity for %s/%d on %d account(s). The next message will pin it as an untrusted device again.", jid, device, applied))
+	c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOResetDone, i18n.Params{"jid": jid, "device": device, "count": applied}))
 }

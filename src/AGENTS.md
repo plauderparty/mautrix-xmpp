@@ -8,6 +8,7 @@ under `docs/` and must not duplicate the local invariants.
 src/
   cmd/mautrix-xmpp/   process entry point and composition
   connector/          Matrix/bridgev2 adapter; no protocol or storage logic
+    i18n/             pure catalogs, locale matching and template rendering
   engine/             per-account orchestration, ordering and lifecycle
   store/              SQL implementations of consumer-owned contracts
   xmpp/

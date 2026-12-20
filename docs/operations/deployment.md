@@ -67,6 +67,7 @@ With the examples in this guide the configuration is at `/var/lib/mautrix-xmpp/c
 - homeserver address and domain, appservice listener/id/token, and bot username;
 - the PostgreSQL connection string;
 - `network.xmpp.encryption_key_file` set to the key path created above;
+- optionally `network.xmpp.language` set to `en` (default) or `de` for the bridge bot language;
 - optionally `network.xmpp.upload_service` if automatic XEP-0363 discovery does not find the component;
 - `network.xmpp.allow_real_jid` if non-anonymous MUC rooms should use disclosed real JIDs.
 

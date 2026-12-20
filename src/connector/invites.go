@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -86,13 +87,13 @@ func (c *XMPPClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		}
 		password, err := engine.InvitePassword(c.Main.box, c.Account.Bare().String(), chat.Peer.Bare().String(), pending.Password)
 		if err != nil {
-			return nil, bridgev2.WrapErrorInStatus(err).WithMessage("The stored room password cannot be decrypted")
+			return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyInvitePasswordFailed, nil))
 		}
 		joinCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err = c.Engine.JoinMUCWithPassword(joinCtx, chat.Peer, c.MUCNick, password)
 		cancel()
 		if err != nil {
-			return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Could not join the XMPP room")
+			return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyInviteJoinFailed, nil))
 		}
 		if err := c.Main.Store.DeleteInvite(ctx, string(c.UserLogin.ID), chat.Peer); err != nil {
 			return nil, err

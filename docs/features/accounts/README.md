@@ -26,3 +26,19 @@ A Matrix send becomes pending while the server is accepting it and is completed 
 ## Security
 
 See [the security model](../../security.md). Passwords are encrypted with a key kept outside the database.
+
+## Interface language
+
+The connector defaults to English and ships English and German catalogs. Set
+`network.xmpp.language` to `en` or `de` to change the bridge default. Matrix
+users can override it for their own account with `!xmpp language <en|de>` and
+return to the default with `!xmpp language reset`; the override is stored in
+the connector preference table and survives restarts and XMPP logout.
+
+Unsupported or stale saved preferences fall back to English, or to the first
+available catalog if English is unavailable. Command names and arguments are
+never translated. Login instructions, help, notices, OMEMO and presence
+replies, and decision prompts use the selected language at delivery time.
+Device approval prompts show the localized answer words; both those words and
+English `yes`/`no` remain accepted. Message history, JIDs, fingerprints,
+protocol identifiers and other network data are untouched.

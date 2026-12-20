@@ -15,7 +15,7 @@ The bridge has not yet been certified against a live Matrix homeserver and real 
 
 The bridge is a **trusted plaintext endpoint**. It must receive or decrypt message content to translate it. TLS protects XMPP connections and Matrix encryption protects Matrix rooms, but there is no end-to-end encryption between an XMPP user and a Matrix user through this bridge.
 
-OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Receiving OMEMO in a direct chat triggers one background setup retry per failure generation for an auto-disabled account; user-disabled and integrity-failed accounts never recover automatically. When inbound OMEMO enables encryption or recovery succeeds for a direct chat, the bridge sends one local notice in that Matrix DM. When a new device needs approval, the bridge bot explains the device and asks for a local yes/no answer; until then, other outbound content in that conversation is blocked and repeats the prompt. Details stay in a private one-to-one chat or the private bot chat; shared rooms receive only a pointer. Encrypted messages never fall back to their cleartext fallback body.
+OMEMO 2 and legacy OMEMO 0.3 are enabled by default for each XMPP account. OMEMO protects the XMPP leg from the XMPP server and federation up to this bridge, where content is decrypted; it does not extend end-to-end across the bridge. If the server lacks required PEP support or setup fails definitively, OMEMO is disabled for that account and the owner receives one Matrix notice. Use `!xmpp omemo status` and `!xmpp omemo enable` to inspect or retry it. Receiving OMEMO in a direct chat triggers one background setup retry per failure generation for an auto-disabled account; user-disabled and integrity-failed accounts never recover automatically. When inbound OMEMO enables encryption or recovery succeeds for a direct chat, the bridge sends one local notice in that Matrix DM. When a new device needs approval, the bridge bot explains the device and asks for a local yes/no answer (`yes`/`no`, or the localized words in the selected language); until then, other outbound content in that conversation is blocked and repeats the prompt. Details stay in a private one-to-one chat or the private bot chat; shared rooms receive only a pointer. Encrypted messages never fall back to their cleartext fallback body.
 
 XMPP passwords and OMEMO private state are encrypted at rest using a separate key file and the encryption formats defined in `src/features/security` (OMEMO uses a purpose-derived subkey and account-bound AAD). Back up that key securely and separately from the database—without it, saved logins cannot be restored and OMEMO is disabled rather than regenerated. See [docs/security.md](docs/security.md) for the full security model.
 
@@ -80,7 +80,7 @@ Generate the example configuration:
 docker compose run --rm mautrix-xmpp -c /data/config.yaml -e
 ```
 
-Edit `data/config.yaml` with your homeserver and appservice details, PostgreSQL connection string, and set `network.xmpp.encryption_key_file` to the mounted encryption key file. The available connector settings are documented in `src/connector/example-config.yaml`.
+Edit `data/config.yaml` with your homeserver and appservice details, PostgreSQL connection string, and set `network.xmpp.encryption_key_file` to the mounted encryption key file. `network.xmpp.language` selects the default interface language (`en` or `de`, default English). The available connector settings are documented in `src/connector/example-config.yaml`.
 
 Optionally set `network.xmpp.upload_service` if XEP-0363 discovery does not find the upload component, and `network.xmpp.allow_real_jid` if non-anonymous MUC rooms should use disclosed real JIDs.
 
@@ -127,7 +127,7 @@ Full deployment instructions, including homeserver registration details, are in 
 3. Start a direct chat from the bridge bot with `!xmpp start-chat <jid>`.
 4. Join a MUC room with `!xmpp start-chat muc:<room>@<service>`, or create one with `!xmpp start-chat muc-new:<room>@<service>`.
 
-Use `help` in the management room for the normal command list, `help dev` for every command available to your account, and `help <command>` for detailed argument descriptions. Commands are limited to one per second per Matrix user.
+Use `help` in the management room for the normal command list, `help dev` for every command available to your account, and `help <command>` for detailed argument descriptions. Commands are limited to one per second per Matrix user. Bridge messages, help and login instructions are available in English and German; choose the configured default with `network.xmpp.language`, or set a personal override with `!xmpp language <en|de>` and clear it with `!xmpp language reset`. Existing command names and arguments are identical in every language.
 
 When you have more than one XMPP login, pass the login's bare JID as the first argument so the bridge uses the right account.
 

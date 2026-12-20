@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
@@ -142,7 +143,7 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 	if !c.loggedIn.Load() || c.Engine == nil {
 		c.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
-			Message:    "XMPP credentials are unavailable. Log in again.",
+			Message:    c.text(ctx, i18n.KeyStateCredentialsMissing, nil),
 		})
 		return
 	}
@@ -274,7 +275,7 @@ func (c *XMPPClient) GetUserID() networkid.UserID {
 	return networkid.UserID(identity.UserID(c.Account))
 }
 
-func (c *XMPPClient) HandleConnectionState(_ context.Context, state engine.State, err error) {
+func (c *XMPPClient) HandleConnectionState(ctx context.Context, state engine.State, err error) {
 	bs := status.BridgeState{}
 	switch state {
 	case engine.StateConnected:
@@ -291,7 +292,7 @@ func (c *XMPPClient) HandleConnectionState(_ context.Context, state engine.State
 	case engine.StateBadCredentials:
 		c.connected.Store(false)
 		bs.StateEvent = status.StateBadCredentials
-		bs.Message = "The XMPP server rejected the account credentials."
+		bs.Message = c.text(ctx, i18n.KeyStateBadCredentials, nil)
 	default:
 		return
 	}
@@ -438,7 +439,7 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 	}
 	peer, err := parseChatJID(identifier)
 	if err != nil {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Enter a bare XMPP address such as alice@example.org"))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", c.text(ctx, i18n.KeyEnterBareXMPP, nil)))
 	}
 	userID := networkid.UserID(identity.UserID(peer))
 	ghost, err := c.Main.br.GetGhostByID(ctx, userID)

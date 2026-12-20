@@ -10,6 +10,7 @@ SQLite transactions without making protocol or Matrix policy decisions.
 
 - `sqlstore.go`: outbox jobs, inbound claims, deferred inbound work, echo markers, references, cursors,
   capabilities, invitations, sessions and account cleanup queries.
+- `preferences.go`: generic per-Matrix-user connector preferences such as the language override.
 - `lifecycle.go`, `omemo.go`: deletion/cleanup and OMEMO row persistence.
 - `schema*.sql`: immutable numbered migrations managed through `dbutil`.
 - SQLite and concurrency tests, including real-file race tests.
@@ -48,6 +49,7 @@ Retention calls remove only rows permitted by the reliability contracts.
 - `Claim` must reject if any identifier is already delivered. Rejected claims
   must not commit new keys. Release deletes only pending rows.
 - Store timestamps as UTC nanoseconds. Preserve zero as zero.
+- User preferences are keyed by `(mxid, preference)` and never by a single login so they survive logout or account changes. Empty values are rejected; clearing an override deletes the row.
 - Schema changes go through the embedded `dbutil` upgrade table and `Upgrade`.
   Never edit a released migration; add the next version with a `-- vN -> vM`
   header. The child database uses `mautrix_xmpp_version`, separate from

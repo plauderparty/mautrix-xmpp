@@ -11,6 +11,7 @@ import (
 	up "go.mau.fi/util/configupgrade"
 	"maunium.net/go/mautrix/bridgev2"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/security"
@@ -29,7 +30,8 @@ type Connector struct {
 	manageBotAvatar bool
 	lifecycleWake   chan struct{}
 
-	decisions *decisionManager
+	decisions    *decisionManager
+	userLanguage languagePreferenceCache
 
 	// Unused in production; tests replace these narrow seams to avoid network
 	// access while exercising login state transitions.
@@ -131,6 +133,7 @@ func (c *Connector) GetConfig() (example string, data any, upgrader up.Upgrader)
 
 func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "encryption_key_file")
+	helper.Copy(up.Str, "language")
 	helper.Copy(up.Bool, "allow_http_attachments")
 	helper.Copy(up.Bool, "allow_real_jid")
 	helper.Copy(up.Bool, "auto_receipts")
@@ -154,9 +157,9 @@ func (c *Connector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 		OutgoingMessageTimeouts: &bridgev2.OutgoingTimeoutConfig{
 			CheckInterval: 5 * time.Second,
 			NoAckTimeout:  c.Config.pendingTimeout() + 30*time.Second,
-			NoAckMessage:  "The XMPP server did not confirm the message in time.",
+			NoAckMessage:  c.defaultText(i18n.KeyCapabilityAckTimeout, nil),
 			NoEchoTimeout: 30 * time.Second,
-			NoEchoMessage: "The XMPP server accepted the message, but no confirmation was received.",
+			NoEchoMessage: c.defaultText(i18n.KeyCapabilityEchoTimeout, nil),
 		},
 		Provisioning: bridgev2.ProvisioningCapabilities{
 			ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{

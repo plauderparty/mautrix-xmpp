@@ -13,6 +13,8 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
 const managementRoomWelcome = "Hello, I'm your XMPP bridge bot. This room is your management room for connecting your XMPP account(s).\n\n" +
@@ -29,12 +31,14 @@ type managementRoomBot struct {
 
 func (b *managementRoomBot) SendMessage(ctx context.Context, roomID id.RoomID, eventType event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
 	if eventType == event.EventMessage && b.conn != nil && b.conn.isManagementRoomWelcome(content) {
-		welcome := format.RenderMarkdown(managementRoomWelcome, true, false)
+		lang := b.conn.languageForManagementRoom(ctx, roomID)
+		welcomeText := b.conn.textForLanguage(lang, i18n.KeyWelcome, nil)
+		welcome := format.RenderMarkdown(welcomeText, true, false)
 		resp, err := b.MatrixAPI.SendMessage(ctx, roomID, eventType, &event.Content{Parsed: &welcome}, extra)
 		if err != nil {
 			return resp, err
 		}
-		helpBody := b.conn.renderUserHelp(roomID, roomID, false)
+		helpBody := b.conn.renderUserHelpForLanguage(lang, roomID, roomID, false)
 		helpContent := format.RenderMarkdown(helpBody, true, false)
 		helpContent.MsgType = event.MsgNotice
 		if _, helpErr := b.MatrixAPI.SendMessage(ctx, roomID, event.EventMessage, &event.Content{Parsed: &helpContent}, nil); helpErr != nil {
@@ -120,7 +124,7 @@ func (c *Connector) commandSetPowerLevel(ce *commands.Event) {
 	if len(ce.Args) == 1 {
 		level, err = strconv.Atoi(ce.Args[0])
 		if err != nil {
-			ce.Reply("Invalid power level \"%s\"", ce.Args[0])
+			ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyInvalidPowerLevel, i18n.Params{"value": singleLineParameter(ce.Args[0])}))
 			return
 		}
 		userID = ce.User.MXID
@@ -128,19 +132,19 @@ func (c *Connector) commandSetPowerLevel(ce *commands.Event) {
 		userID = id.UserID(ce.Args[0])
 		_, _, err := userID.Parse()
 		if err != nil {
-			ce.Reply("Invalid user ID \"%s\"", ce.Args[0])
+			ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyInvalidUserID, i18n.Params{"value": singleLineParameter(ce.Args[0])}))
 			return
 		}
 		level, err = strconv.Atoi(ce.Args[1])
 		if err != nil {
-			ce.Reply("Invalid power level \"%s\"", ce.Args[1])
+			ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyInvalidPowerLevel, i18n.Params{"value": singleLineParameter(ce.Args[1])}))
 			return
 		}
 	} else {
-		ce.Reply("**Usage:** `set-pl [user] <level>`")
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeySetPowerLevelUsage, nil))
 		return
 	}
 	if err = c.setBotPowerLevel(ce.Ctx, ce.RoomID, userID, level); err != nil {
-		ce.Reply("Failed to set power levels: %v", err)
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeySetPowerLevelFailed, i18n.Params{"error": err.Error()}))
 	}
 }

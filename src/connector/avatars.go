@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -75,20 +76,20 @@ func (c *XMPPClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 	defer cancel()
 	if msg.Content.URL == "" {
 		if err := c.Engine.ClearMUCAvatar(runCtx, chat.Peer); err != nil {
-			return false, bridgev2.WrapErrorInStatus(err).WithMessage("Could not remove the XMPP room avatar")
+			return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyAvatarRemoveFailed, nil))
 		}
 		return true, nil
 	}
 	data, err := c.Main.br.Bot.DownloadMedia(ctx, msg.Content.URL, nil)
 	if err != nil {
-		return false, bridgev2.WrapErrorInStatus(err).WithMessage("Failed to download the Matrix room avatar")
+		return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyAvatarDownloadFailed, nil))
 	}
 	mimeType := http.DetectContentType(data)
 	if err := xmppwire.ValidateAvatarImage(data, mimeType); err != nil {
-		return false, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Room avatar must be a PNG, JPEG, GIF or WebP image up to 1 MiB"))
+		return false, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyAvatarInvalid, nil)))
 	}
 	if err := c.Engine.SetMUCAvatar(runCtx, chat.Peer, data, mimeType); err != nil {
-		return false, bridgev2.WrapErrorInStatus(err).WithMessage("Could not publish the XMPP room avatar")
+		return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyAvatarPublishFailed, nil))
 	}
 	return true, nil
 }

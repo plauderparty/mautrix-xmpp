@@ -15,6 +15,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -38,14 +39,14 @@ var (
 // local enforcement or its confirmation.
 func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {
 	if msg == nil || msg.Portal == nil || msg.Content == nil {
-		return bridgev2.RespError(mautrix.MBadJSON.WithMessage("Missing block request"))
+		return bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyBlockMissingRequest, nil)))
 	}
 	chat, err := parsePortalID(msg.Portal.ID)
 	if err != nil {
-		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", c.text(ctx, i18n.KeyBlockInvalidPortal, nil)))
 	}
 	if chat.Kind != messaging.ChatDirect {
-		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Blocking XMPP users is only supported in direct chats"))
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyBlockDirectOnly, nil)))
 	}
 	if c.Engine == nil || !c.loggedIn.Load() {
 		return bridgev2.ErrNotLoggedIn
@@ -54,7 +55,7 @@ func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Ma
 		c.UserLogin.Log.Debug().Str("jid", chat.Peer.String()).Msg("Ignoring unsupported XMPP spam reporting flag; blocking user locally")
 	}
 	if err := c.Engine.SetBlocked(ctx, chat.Peer.Bare(), msg.Content.Block); err != nil {
-		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not update the XMPP block list")
+		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockUpdateFailed, nil))
 	}
 	// bridgev2 records the raw requested value after this handler returns. If
 	// another entry (for example a server domain block) still makes the peer
@@ -75,14 +76,14 @@ func (c *XMPPClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 	}
 	chat, err := parsePortalID(msg.Portal.ID)
 	if err != nil {
-		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
+		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", c.text(ctx, i18n.KeyBlockInvalidPortal, nil)))
 	}
 	if chat.Kind != messaging.ChatDirect {
-		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("Message requests are only supported in direct chats"))
+		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyBlockRequestDirectOnly, nil)))
 	}
 	if c.Engine != nil {
 		if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
-			return bridgev2.WrapErrorInStatus(err).WithMessage("Could not accept this XMPP contact")
+			return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockAcceptFailed, nil))
 		}
 	}
 	return nil
@@ -108,10 +109,12 @@ func (c *XMPPClient) HandleContactSubscriptionRequest(_ context.Context, account
 	if c.Main == nil || c.Main.br == nil || c.UserLogin == nil || c.UserLogin.User == nil {
 		return nil
 	}
-	body := fmt.Sprintf(
-		"XMPP account %s received a contact request from %s. Start a chat with %s or open the message request to approve it; incoming messages from this contact remain pending until you do.",
-		account.Bare(), jid.Bare(), jid.Bare())
-	c.queueBlocklistNotice(body)
+	c.queueBlocklistNoticeFunc(func() string {
+		return c.text(context.Background(), i18n.KeyBlockContactRequest, i18n.Params{
+			"account": account.Bare().String(),
+			"person":  jid.Bare().String(),
+		})
+	})
 	return nil
 }
 
@@ -153,9 +156,12 @@ func (c *XMPPClient) refreshBlockedPortal(peer identity.JID, requested bool) {
 		c.UserLogin.Log.Debug().Str("jid", peer.String()).Bool("blocked", effective).Msg("Queued XMPP portal block-state update")
 	}
 	if !requested && effective {
-		c.queueBlocklistNotice(fmt.Sprintf(
-			"XMPP account %s still blocks %s because another block entry applies, such as a server-side domain or full-address block.",
-			c.Account.Bare(), peer.Bare()))
+		c.queueBlocklistNoticeFunc(func() string {
+			return c.text(context.Background(), i18n.KeyBlockStillBlocked, i18n.Params{
+				"account": c.Account.Bare().String(),
+				"person":  peer.Bare().String(),
+			})
+		})
 	}
 }
 
@@ -231,13 +237,15 @@ func (c *XMPPClient) applyBlocklistChanges(changes []engine.BlockChange) {
 		c.queueChatInfoChange(key, &bridgev2.ChatInfo{UserBlocked: &state}, "block_state_update")
 		c.UserLogin.Log.Debug().Str("jid", peer.String()).Bool("blocked", effective).Msg("Queued XMPP portal block-state update")
 	}
-	body := blocklistChangesNoticeBody(c.Account, changes)
-	c.queueBlocklistNotice(body)
+	c.queueBlocklistNoticeFunc(func() string {
+		lang := c.effectiveLanguage(context.Background())
+		return blocklistChangesNoticeBodyForLanguage(lang, c.Account, changes)
+	})
 }
 
-func blocklistChangesNoticeBody(account identity.JID, changes []engine.BlockChange) string {
+func blocklistChangesNoticeBodyForLanguage(lang string, account identity.JID, changes []engine.BlockChange) string {
 	if len(changes) == 1 {
-		return blocklistNoticeBody(account, changes[0].JID, changes[0].Blocked, changes[0].Source)
+		return blocklistNoticeBodyForLanguage(lang, account, changes[0].JID, changes[0].Blocked, changes[0].Source)
 	}
 	added := make([]string, 0, len(changes))
 	removed := make([]string, 0, len(changes))
@@ -253,58 +261,71 @@ func blocklistChangesNoticeBody(account identity.JID, changes []engine.BlockChan
 	}
 	sort.Strings(added)
 	sort.Strings(removed)
-	var b strings.Builder
-	fmt.Fprintf(&b, "XMPP block list updated for account %s: %d ", account.Bare(), len(added))
-	if len(added) == 1 {
-		b.WriteString("entry added")
-	} else {
-		b.WriteString("entries added")
-	}
-	fmt.Fprintf(&b, ", %d ", len(removed))
-	if len(removed) == 1 {
-		b.WriteString("entry removed")
-	} else {
-		b.WriteString("entries removed")
-	}
-	b.WriteByte('.')
-	appendBlocklistNoticeList := func(label string, jids []string) {
+	l := i18n.Default()
+	addedText := l.Render(lang, i18n.KeyBlockEntriesAddedOne, i18n.Params{"count": len(added)})
+	removedText := l.Render(lang, i18n.KeyBlockEntriesRemovedOne, i18n.Params{"count": len(removed)})
+	body := l.Render(lang, i18n.KeyBlockChangesHeader, i18n.Params{
+		"account": account.Bare().String(),
+		"added":   addedText,
+		"removed": removedText,
+	})
+	appendBlocklistNoticeList := func(key i18n.Key, jids []string) {
 		if len(jids) == 0 {
 			return
 		}
-		fmt.Fprintf(&b, "\n%s: ", label)
 		limit := len(jids)
 		if limit > blocklistNoticeMaxJIDs {
 			limit = blocklistNoticeMaxJIDs
 		}
-		b.WriteString(strings.Join(jids[:limit], ", "))
+		list := strings.Join(jids[:limit], ", ")
 		if extra := len(jids) - limit; extra > 0 {
-			fmt.Fprintf(&b, ", ... and %d more", extra)
+			list += l.Render(lang, i18n.KeyBlockMoreOne, i18n.Params{"count": extra})
+		}
+		body += l.Render(lang, key, i18n.Params{"list": list})
+	}
+	appendBlocklistNoticeList(i18n.KeyBlockAddedList, added)
+	appendBlocklistNoticeList(i18n.KeyBlockRemovedList, removed)
+	return body
+}
+
+func blocklistChangesNoticeBody(account identity.JID, changes []engine.BlockChange) string {
+	return blocklistChangesNoticeBodyForLanguage(string(i18n.English), account, changes)
+}
+
+func blocklistNoticeBodyForLanguage(lang string, account, jid identity.JID, blocked bool, source string) string {
+	l := i18n.Default()
+	var key i18n.Key
+	if blocked {
+		if source == engine.BlockSourceMatrix {
+			key = i18n.KeyBlockEntryAddedLocal
+		} else {
+			key = i18n.KeyBlockEntryAddedServer
+		}
+	} else {
+		if source == engine.BlockSourceMatrix {
+			key = i18n.KeyBlockEntryRemovedLocal
+		} else {
+			key = i18n.KeyBlockEntryRemovedServer
 		}
 	}
-	appendBlocklistNoticeList("Added", added)
-	appendBlocklistNoticeList("Removed", removed)
-	return b.String()
+	return l.Render(lang, key, i18n.Params{
+		"account": account.Bare().String(),
+		"person":  jid.String(),
+	})
 }
 
 func blocklistNoticeBody(account, jid identity.JID, blocked bool, source string) string {
-	if blocked {
-		suffix := "Messages matching this address are now blocked."
-		if source == engine.BlockSourceMatrix {
-			suffix = "Messages matching this address are now blocked by the bridge. Synchronization with the XMPP server runs in the background when supported."
-		}
-		return fmt.Sprintf("XMPP block entry added for account %s: %s. %s", account.Bare(), jid, suffix)
-	}
-	suffix := "Messages are no longer blocked by this entry."
-	if source == engine.BlockSourceMatrix {
-		suffix = "Messages are no longer blocked by this entry. The bridge will synchronize the change with the XMPP server when supported."
-	}
-	return fmt.Sprintf("XMPP block entry removed for account %s: %s. %s", account.Bare(), jid, suffix)
+	return blocklistNoticeBodyForLanguage(string(i18n.English), account, jid, blocked, source)
 }
 
 // queueBlocklistNotice chains notice delivery behind the previous notice so
 // callbacks return immediately and messages remain in state-change order. Each
 // delivery is idempotent through its Matrix transaction ID.
 func (c *XMPPClient) queueBlocklistNotice(body string) {
+	c.queueBlocklistNoticeFunc(func() string { return body })
+}
+
+func (c *XMPPClient) queueBlocklistNoticeFunc(render func() string) {
 	done := make(chan struct{})
 	c.blockNoticeMu.Lock()
 	previous := c.blockNoticeTail
@@ -315,13 +336,20 @@ func (c *XMPPClient) queueBlocklistNotice(body string) {
 		if previous != nil {
 			<-previous
 		}
+		body := ""
+		if render != nil {
+			body = render()
+		}
 		c.deliverBlocklistNotice(body)
 	}()
 }
 
 func (c *XMPPClient) deliverBlocklistNotice(body string) {
-	txnID := fmt.Sprintf("xmpp-block-%s", identity.StableID("block-list-notice", c.Account.String(), body,
-		fmt.Sprint(time.Now().UnixNano()), fmt.Sprint(c.blockNoticeSeq.Add(1))))
+	// Keep the transaction ID independent of localized copy so changing
+	// language cannot create a second notice for the same delivery attempt.
+	seq := c.blockNoticeSeq.Add(1)
+	txnID := fmt.Sprintf("xmpp-block-%s", identity.StableID("block-list-notice", c.Account.String(),
+		fmt.Sprint(time.Now().UnixNano()), fmt.Sprint(seq)))
 	var lastErr error
 	for attempt := 1; attempt <= blocklistNoticeRetries; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -375,7 +403,7 @@ func (c *XMPPClient) acceptDirectContact(ctx context.Context, chat messaging.Cha
 		return nil
 	}
 	if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
-		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not accept this XMPP contact")
+		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockAcceptFailed, nil))
 	}
 	return nil
 }
@@ -392,10 +420,10 @@ func (c *XMPPClient) checkChatNotBlocked(ctx context.Context, chat messaging.Cha
 		blocked, err = c.Engine.PrivateChatBlocked(ctx, chat)
 	}
 	if err != nil {
-		return bridgev2.WrapErrorInStatus(err).WithMessage("Could not check the XMPP block list")
+		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockCheckFailed, nil))
 	}
 	if blocked {
-		return bridgev2.WrapErrorInStatus(engine.ErrRecipientBlocked).WithMessage("You have blocked this XMPP user. Unblock them before sending messages.")
+		return bridgev2.WrapErrorInStatus(engine.ErrRecipientBlocked).WithMessage(c.text(ctx, i18n.KeyBlockRecipientBlocked, nil))
 	}
 	return nil
 }

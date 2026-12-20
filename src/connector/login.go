@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
@@ -25,8 +26,8 @@ const (
 func (c *Connector) GetLoginFlows() []bridgev2.LoginFlow {
 	return []bridgev2.LoginFlow{{
 		ID:          loginFlowPassword,
-		Name:        l10n.Unlocalized("XMPP account"),
-		Description: l10n.Unlocalized("Log in with the JID, nickname and password of an XMPP account"),
+		Name:        l10n.Unlocalized(c.defaultText(i18n.KeyLoginFlowName, nil)),
+		Description: l10n.Unlocalized(c.defaultText(i18n.KeyLoginFlowDescription, nil)),
 	}}
 }
 
@@ -44,39 +45,45 @@ type passwordLogin struct {
 
 var _ bridgev2.LoginProcessUserInput = (*passwordLogin)(nil)
 
-func (p *passwordLogin) Start(_ context.Context) (*bridgev2.LoginStep, error) {
-	return passwordStep(), nil
+func (p *passwordLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
+	lang := p.conn.effectiveLanguageForUser(ctx, p.user)
+	return passwordStepFor(lang), nil
 }
 
 func (p *passwordLogin) Cancel() {}
 
 func passwordStep() *bridgev2.LoginStep {
+	return passwordStepFor(string(i18n.English))
+}
+
+func passwordStepFor(lang string) *bridgev2.LoginStep {
+	l := i18n.Default()
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
 		StepID:       loginStepIDPassword,
-		Instructions: l10n.Unlocalized("Enter the JID, group chat nickname and password of the XMPP account to connect. The bridge will use this account to send and receive messages as you."),
+		Instructions: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginInstructions, nil)),
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
 				{
 					Type:        bridgev2.LoginInputFieldTypeUsername,
 					ID:          "jid",
-					Name:        l10n.Unlocalized("XMPP address"),
-					Description: l10n.Unlocalized("A bare JID such as alice@example.org. Do not include a resource."),
-					Placeholder: l10n.Unlocalized("alice@example.org"),
+					Name:        l10n.Unlocalized(l.Render(lang, i18n.KeyLoginJIDName, nil)),
+					Description: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginJIDDescription, nil)),
+					Placeholder: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginJIDPlaceholder, nil)),
 				},
 				{
 					Type:        bridgev2.LoginInputFieldTypeUsername,
 					ID:          "muc_nick",
-					Name:        l10n.Unlocalized("Group chat nickname"),
-					Description: l10n.Unlocalized("Nickname used in XMPP MUC rooms. Enter `-` to use the JID localpart."),
-					Placeholder: l10n.Unlocalized("alice"),
-					Validate:    validateLoginMUCNickField,
+					Name:        l10n.Unlocalized(l.Render(lang, i18n.KeyLoginNickName, nil)),
+					Description: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginNickDescription, nil)),
+					Placeholder: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginNickPlaceholder, nil)),
+					Validate:    validateLoginMUCNickFieldForLanguage(lang),
 				},
 				{
 					Type:        bridgev2.LoginInputFieldTypePassword,
 					ID:          "password",
-					Name:        l10n.Unlocalized("Password"),
-					Description: l10n.Unlocalized("Used to log in as this XMPP account. It is encrypted before storage."),
+					Name:        l10n.Unlocalized(l.Render(lang, i18n.KeyLoginPasswordName, nil)),
+					Description: l10n.Unlocalized(l.Render(lang, i18n.KeyLoginPasswordDesc, nil)),
 				},
 			},
 		},
@@ -86,14 +93,14 @@ func passwordStep() *bridgev2.LoginStep {
 func validateLoginInput(input map[string]string) (identity.JID, string, error) {
 	account, err := parseChatJID(input["jid"])
 	if err != nil {
-		return identity.JID{}, "", errors.New("enter a bare XMPP address such as alice@example.org")
+		return identity.JID{}, "", newLocalizableError(i18n.KeyLoginErrorJID, "enter a bare XMPP address such as alice@example.org")
 	}
 	password := input["password"]
 	if password == "" {
-		return identity.JID{}, "", errors.New("enter the XMPP password")
+		return identity.JID{}, "", newLocalizableError(i18n.KeyLoginErrorPassword, "enter the XMPP password")
 	}
 	if len(password) > 4096 {
-		return identity.JID{}, "", errors.New("password is too long")
+		return identity.JID{}, "", newLocalizableError(i18n.KeyLoginErrorPassLength, "password is too long")
 	}
 	return account, password, nil
 }
@@ -105,11 +112,11 @@ func loginAAD(account identity.JID) []byte {
 func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
 	account, password, err := validateLoginInput(input)
 	if err != nil {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", err.Error()))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", p.conn.errorText(ctx, p.user, err)))
 	}
 	mucNick, err := resolveLoginMUCNick(input["muc_nick"], account)
 	if err != nil {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", err.Error()))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", p.conn.errorText(ctx, p.user, err)))
 	}
 	// Clear the password from the request map as soon as it has been copied.
 	input["password"] = ""
@@ -126,7 +133,7 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 		}
 		// Do not return the underlying error verbatim: servers sometimes echo
 		// the attempted username and clients may display the text to others.
-		return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage("XMPP authentication failed"))
+		return nil, bridgev2.RespError(mautrix.MForbidden.WithMessage("%s", p.conn.text(ctx, p.user, i18n.KeyLoginErrorAuth, nil)))
 	}
 	sealed, err := p.conn.box.Seal([]byte(password), loginAAD(account))
 	if err != nil {
@@ -157,7 +164,7 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
 		StepID:       loginStepIDComplete,
-		Instructions: l10n.Unlocalized("XMPP account connected: " + account.String()),
+		Instructions: l10n.Unlocalized(p.conn.text(ctx, p.user, i18n.KeyLoginComplete, i18n.Params{"account": account.String()})),
 		CompleteParams: &bridgev2.LoginCompleteParams{
 			UserLoginID: ul.ID,
 			UserLogin:   ul,
@@ -168,7 +175,7 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 func validateLoginMUCNickField(input string) (string, error) {
 	nick := strings.TrimSpace(input)
 	if nick == "" {
-		return "", errors.New("enter a nickname or - to use the JID localpart")
+		return "", newLocalizableError(i18n.KeyLoginErrorNick, "enter a nickname or - to use the JID localpart")
 	}
 	if nick == "-" {
 		return nick, nil
@@ -177,6 +184,20 @@ func validateLoginMUCNickField(input string) (string, error) {
 		return "", err
 	}
 	return nick, nil
+}
+
+func validateLoginMUCNickFieldForLanguage(lang string) func(string) (string, error) {
+	return func(input string) (string, error) {
+		nick, err := validateLoginMUCNickField(input)
+		if err == nil {
+			return nick, nil
+		}
+		var localizable interface{ LocalizationKey() i18n.Key }
+		if errors.As(err, &localizable) {
+			return "", errors.New(i18n.Default().Render(lang, localizable.LocalizationKey(), nil))
+		}
+		return "", err
+	}
 }
 
 func resolveLoginMUCNick(input string, account identity.JID) (string, error) {
@@ -200,11 +221,11 @@ func normalizeMUCNick(input string, account identity.JID) (string, error) {
 
 func checkMUCNick(nick string) error {
 	if nick == "" || len(nick) > 64 {
-		return errors.New("nickname must be between 1 and 64 characters")
+		return newLocalizableError(i18n.KeyLoginErrorNickLength, "nickname must be between 1 and 64 characters")
 	}
 	for _, r := range nick {
 		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' {
-			return errors.New("nickname cannot contain spaces, slashes or control characters")
+			return newLocalizableError(i18n.KeyLoginErrorNickChars, "nickname cannot contain spaces, slashes or control characters")
 		}
 	}
 	return nil

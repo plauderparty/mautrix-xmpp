@@ -17,6 +17,7 @@ import (
 
 	"net/url"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -226,13 +227,14 @@ func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, raw
 	return networkid.MessageID(bridgeID), nil
 }
 
-func messageContent(ev *messaging.Event) *event.MessageEventContent {
+func messageContentForLanguage(lang string, ev *messaging.Event) *event.MessageEventContent {
+	l := i18n.Default()
 	body := ev.Body
 	if strings.TrimSpace(body) == "" && len(ev.Unsupported) > 0 {
-		body = "[Unsupported XMPP content: " + strings.Join(ev.Unsupported, ", ") + "]"
+		body = l.Render(lang, i18n.KeySinkUnsupportedContent, i18n.Params{"types": strings.Join(ev.Unsupported, ", ")})
 	}
 	if ev.CleartextInEncrypted {
-		body = "[Unencrypted XMPP message in an OMEMO-required chat]\n\n" + body
+		body = l.Render(lang, i18n.KeySendCleartextPlaceholder, nil) + "\n\n" + body
 	}
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
 	if ev.Formatting != nil && !ev.CleartextInEncrypted {
@@ -244,13 +246,17 @@ func messageContent(ev *messaging.Event) *event.MessageEventContent {
 	return content
 }
 
+func messageContent(ev *messaging.Event) *event.MessageEventContent {
+	return messageContentForLanguage(string(i18n.English), ev)
+}
+
 func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event) (*bridgev2.ConvertedMessage, error) {
 	converted := &bridgev2.ConvertedMessage{}
 	if len(ev.Attachments) == 0 {
 		converted.Parts = []*bridgev2.ConvertedMessagePart{{
 			ID:         "0",
 			Type:       event.EventMessage,
-			Content:    messageContent(ev),
+			Content:    messageContentForLanguage(c.effectiveLanguage(ctx), ev),
 			DBMetadata: &MessageMetadata{RemoteID: ev.RawID, OriginID: ev.OriginID},
 		}}
 	} else {
@@ -332,13 +338,13 @@ func messageTypeForMIME(mimeType string) event.MessageType {
 	}
 }
 
-func (c *XMPPClient) convertEdit(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, existing []*database.Message, ev *messaging.Event) (*bridgev2.ConvertedEdit, error) {
+func (c *XMPPClient) convertEdit(ctx context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, existing []*database.Message, ev *messaging.Event) (*bridgev2.ConvertedEdit, error) {
 	if len(existing) == 0 {
 		return nil, nil
 	}
 	return &bridgev2.ConvertedEdit{
 		ModifiedParts: []*bridgev2.ConvertedEditPart{{
-			Part: existing[0], Type: event.EventMessage, Content: messageContent(ev),
+			Part: existing[0], Type: event.EventMessage, Content: messageContentForLanguage(c.effectiveLanguage(ctx), ev),
 		}},
 	}, nil
 }

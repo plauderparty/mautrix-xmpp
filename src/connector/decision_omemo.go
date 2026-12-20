@@ -10,6 +10,7 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/decisions"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -110,14 +111,14 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 	}
 	peer, _ := identity.ParseJID(payload.JID)
 	if mode, modeErr := client.Engine.OMEMOChatMode(ctx, messaging.DirectChat(peer.Bare())); modeErr == nil && mode == omemo.ChatPlaintext {
-		return decisionUpdate{RetiredReason: "This OMEMO decision is no longer needed because this chat uses plaintext."}, nil
+		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredPlaintext, nil)}, nil
 	}
 	status, statusErr := client.Engine.OMEMOStatus(ctx)
 	if statusErr != nil {
 		return decisionUpdate{}, statusErr
 	}
 	if status.Status != omemo.StatusActive {
-		return decisionUpdate{RetiredReason: "This OMEMO decision is no longer needed because OMEMO is not active for this account."}, nil
+		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredInactive, nil)}, nil
 	}
 	devices, err := client.Engine.OMEMODevices(ctx)
 	if err != nil {
@@ -136,14 +137,14 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 			if err != nil {
 				return decisionUpdate{}, err
 			}
-			return decisionUpdate{NewPayload: raw, RetiredReason: "This OMEMO device prompt was replaced because its key changed."}, nil
+			return decisionUpdate{NewPayload: raw, RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredKeyChanged, nil)}, nil
 		}
 		if device.State != omemo.TrustUnknown {
-			return decisionUpdate{RetiredReason: "This OMEMO decision was already resolved elsewhere."}, nil
+			return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredResolved, nil)}, nil
 		}
 		return decisionUpdate{Keep: true}, nil
 	}
-	return decisionUpdate{RetiredReason: "This OMEMO device is no longer present in the account's OMEMO state."}, nil
+	return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredMissing, nil)}, nil
 }
 
 func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool) (decisionOutcome, error) {
@@ -197,78 +198,95 @@ func (h *omemoDecisionHandler) deviceLabel(ctx context.Context, user *bridgev2.U
 	return ""
 }
 
-func formatOMEMODecisionDevice(payload *omemoDecisionPayload, label string) string {
+func formatOMEMODecisionDeviceForLanguage(lang string, payload *omemoDecisionPayload, label string) string {
+	l := i18n.Default()
 	protocol := "OMEMO 2"
 	if payload.Protocol == omemo.ProtocolLegacy {
-		protocol = "legacy OMEMO"
+		protocol = l.Render(lang, i18n.KeyDecisionProtocolLegacy, nil)
 	}
-	name := ""
+	params := i18n.Params{
+		"device":   payload.DeviceID,
+		"protocol": protocol,
+	}
 	if label != "" {
-		name = fmt.Sprintf("%q · ", label)
+		params["label"] = fmt.Sprintf("%q", label)
+		return l.Render(lang, i18n.KeyDecisionDeviceLabeled, params)
 	}
-	return fmt.Sprintf("%s%s · device ID %d", name, protocol, payload.DeviceID)
+	return l.Render(lang, i18n.KeyDecisionDevice, params)
+}
+
+func formatOMEMODecisionDevice(payload *omemoDecisionPayload, label string) string {
+	return formatOMEMODecisionDeviceForLanguage(string(i18n.English), payload, label)
 }
 
 func (h *omemoDecisionHandler) Prompt(ctx context.Context, user *bridgev2.User, req *decisions.Request, inBotRoom, repeated bool) string {
 	payload, err := decodeOMEMODecision(req)
 	if err != nil {
-		return "This OMEMO decision is malformed and cannot be applied."
+		return h.connector.text(ctx, user, i18n.KeyDecisionMalformed, nil)
 	}
+	lang := h.connector.effectiveLanguageForUser(ctx, user)
 	label := h.deviceLabel(ctx, user, req, payload)
-	lead := "OMEMO device approval needed"
-	if repeated {
-		lead = "Still waiting for your answer — your message was not sent"
-	}
-	var out string
+	l := i18n.Default()
+	key := i18n.KeyDecisionPromptPortal
 	if inBotRoom {
-		out = fmt.Sprintf("%s\n\nThe last message for XMPP account %s was not sent because a device belonging to %s needs approval.\n\n",
-			lead, req.Account, payload.JID)
-	} else {
-		out = fmt.Sprintf("%s\n\nYour message was not sent because a device belonging to %s needs approval.\n\n", lead, payload.JID)
+		if repeated {
+			key = i18n.KeyDecisionPromptBotRepeat
+		} else {
+			key = i18n.KeyDecisionPromptBot
+		}
+	} else if repeated {
+		key = i18n.KeyDecisionPromptPortalRepeat
 	}
-	out += fmt.Sprintf("Device: %s\nFingerprint: %s\n\n", formatOMEMODecisionDevice(payload, label), payload.Fingerprint)
-	out += "Only this device is being approved. Approving lets it exchange OMEMO messages with this contact.\n\n"
-	out += "Reply exactly yes to approve or no to reject. Until you do, nothing else can be sent here. "
-	if inBotRoom {
-		out += "Bridge commands still work.\n"
-	} else {
-		out += "Any other message here will not be sent and this prompt will be repeated.\n"
-	}
-	return out
+	return h.connector.textForLanguage(lang, key, i18n.Params{
+		"account":     req.Account,
+		"target":      payload.JID,
+		"device":      formatOMEMODecisionDeviceForLanguage(lang, payload, label),
+		"fingerprint": payload.Fingerprint,
+		"yes":         l.Render(lang, i18n.KeyDecisionYes, nil),
+		"no":          l.Render(lang, i18n.KeyDecisionNo, nil),
+	})
 }
 
 func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.User, req *decisions.Request, approve bool, outcome decisionOutcome) string {
 	payload, err := decodeOMEMODecision(req)
 	if err != nil {
-		return "This OMEMO decision is malformed; nothing was changed."
+		return h.connector.text(ctx, user, i18n.KeyDecisionMalformedAck, nil)
 	}
+	lang := h.connector.effectiveLanguageForUser(ctx, user)
 	label := h.deviceLabel(ctx, user, req, payload)
-	device := formatOMEMODecisionDevice(payload, label)
+	device := formatOMEMODecisionDeviceForLanguage(lang, payload, label)
 	prefix := h.connector.decisionPrefix()
 	trustCmd := omemoDecisionCommand(prefix, "trust", payload, req.Account)
 	rejectCmd := omemoDecisionCommand(prefix, "reject", payload, req.Account)
+	params := i18n.Params{
+		"device":          device,
+		"target":          payload.JID,
+		"revoke_command":  rejectCmd,
+		"approve_command": trustCmd,
+		"prefix":          prefix,
+	}
+	key := i18n.KeyDecisionSaveFailed
 	switch outcome {
 	case decisionApplied:
 		if approve {
-			return fmt.Sprintf("Approved %s for %s. Messages can now use this device. Your earlier message was not sent; send it again when ready.\n\nTo revoke this later, use %s.",
-				device, payload.JID, rejectCmd)
+			key = i18n.KeyDecisionApproved
+		} else {
+			key = i18n.KeyDecisionRejected
 		}
-		return fmt.Sprintf("Rejected %s for %s. It was not added: messages encrypted only for it will not be decrypted, and it will not be used for messages to %s. Your earlier message was not sent.\n\nTo approve it later, use %s.",
-			device, payload.JID, payload.JID, trustCmd)
 	case decisionAlready:
 		if approve {
-			return fmt.Sprintf("%s is already approved for %s. Your earlier message was not sent; send it again when ready.", device, payload.JID)
+			key = i18n.KeyDecisionAlreadyApproved
+		} else {
+			key = i18n.KeyDecisionAlreadyRejected
 		}
-		return fmt.Sprintf("%s is already rejected for %s. It will not be used for messages to this contact.", device, payload.JID)
 	case decisionSuperseded:
-		return "The key for this device changed after the prompt was shown, so nothing was approved or rejected. Review the updated prompt."
+		key = i18n.KeyDecisionSuperseded
 	case decisionMissing:
-		return "This device is no longer present in OMEMO state, so nothing was changed."
+		key = i18n.KeyDecisionMissing
 	case decisionConflict:
-		return fmt.Sprintf("This device's decision was changed elsewhere after the prompt was shown. Nothing was changed here. Use %s omemo devices to inspect its current state.", prefix)
-	default:
-		return "Could not save the OMEMO decision. The device was not changed; please reply yes or no again."
+		key = i18n.KeyDecisionConflict
 	}
+	return h.connector.textForLanguage(lang, key, params)
 }
 
 func omemoDecisionCommand(prefix, verb string, payload *omemoDecisionPayload, account string) string {

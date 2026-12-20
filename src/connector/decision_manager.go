@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/decisions"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -241,7 +242,7 @@ func (m *decisionManager) presentRoomLocked(ctx context.Context, user *bridgev2.
 		if err := store.MoveDecisionRequest(ctx, presented.ID, string(dest)); err != nil {
 			return nil, err
 		}
-		m.retirePrompt(ctx, roomID, presented.PromptEventID, "This decision was moved to your private chat with the bridge bot.")
+		m.retirePrompt(ctx, roomID, presented.PromptEventID, m.connector.text(ctx, user, i18n.KeyDecisionRetiredMoved, nil))
 		return m.presentRoomLocked(ctx, user, dest)
 	}
 	next, err := store.NextDecisionRequestForRoom(ctx, string(user.MXID), string(roomID))
@@ -353,7 +354,7 @@ func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.Us
 	return keep, replaced, nil
 }
 
-func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.User, scopes []string, reason string) {
+func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.User, scopes []string, reasonKey i18n.Key) {
 	store := m.store()
 	rooms := make(map[id.RoomID]struct{})
 	for _, scope := range scopes {
@@ -369,7 +370,7 @@ func (m *decisionManager) clearScopesLocked(ctx context.Context, user *bridgev2.
 			if room != "" {
 				rooms[room] = struct{}{}
 			}
-			m.retirePrompt(ctx, room, req.PromptEventID, reason)
+			m.retirePrompt(ctx, room, req.PromptEventID, m.connector.text(ctx, user, reasonKey, nil))
 		}
 	}
 	for room := range rooms {
@@ -386,8 +387,8 @@ func (m *decisionManager) noteAnswerLocked(owner id.UserID, room id.RoomID) {
 	m.recent[string(owner)+"\x00"+string(room)] = time.Now()
 }
 
-func (m *decisionManager) consumeDuplicateAnswerLocked(owner id.UserID, room id.RoomID, body string) bool {
-	if _, _, valid := decisionAnswer(body); !valid {
+func (m *decisionManager) consumeDuplicateAnswerLocked(owner id.UserID, room id.RoomID, body string, lang string) bool {
+	if _, _, valid := decisionAnswerForLanguage(lang, body); !valid {
 		return false
 	}
 	key := string(owner) + "\x00" + string(room)
@@ -422,7 +423,7 @@ func (m *decisionManager) resolveLocked(ctx context.Context, user *bridgev2.User
 		return err
 	}
 	m.noteAnswerLocked(user.MXID, roomID)
-	m.retirePrompt(ctx, roomID, req.PromptEventID, "This decision was answered; the result is in the next bridge-bot message.")
+	m.retirePrompt(ctx, roomID, req.PromptEventID, m.connector.text(ctx, user, i18n.KeyDecisionRetiredAnswered, nil))
 	if err := m.sendReply(ctx, roomID, handler.Acknowledge(ctx, user, req, approve, outcome), ""); err != nil {
 		m.connector.br.Log.Warn().Err(err).Msg("Failed to send decision acknowledgement")
 	}
@@ -439,6 +440,26 @@ func decisionAnswer(body string) (approve, no bool, valid bool) {
 	default:
 		return false, false, false
 	}
+}
+
+// decisionAnswerForLanguage accepts the answer words of the effective language
+// and always accepts English yes/no for compatibility and fallback paths.
+func decisionAnswerForLanguage(lang string, body string) (approve, no bool, valid bool) {
+	normalized := strings.ToLower(strings.TrimSpace(body))
+	localized := i18n.Default()
+	yesWords := []string{"yes", strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionYes, nil)))}
+	noWords := []string{"no", strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionNo, nil)))}
+	for _, word := range yesWords {
+		if word != "" && normalized == word {
+			return true, false, true
+		}
+	}
+	for _, word := range noWords {
+		if word != "" && normalized == word {
+			return false, true, true
+		}
+	}
+	return false, false, false
 }
 
 // decisionIsBridgeCommand distinguishes commands from ordinary reply text.
@@ -469,9 +490,10 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 	if err != nil {
 		m.connector.br.Log.Warn().Err(err).Msg("Failed to present or inspect decision prompt in bot chat")
 	}
+	lang := m.connector.effectiveLanguageForUser(ctx, user)
 	if req == nil {
-		if m.consumeDuplicateAnswerLocked(user.MXID, roomID, message) {
-			_ = m.sendReply(ctx, roomID, "That decision was already answered, so this message was not sent.", string(eventID))
+		if m.consumeDuplicateAnswerLocked(user.MXID, roomID, message, lang) {
+			_ = m.sendReply(ctx, roomID, m.connector.text(ctx, user, i18n.KeyDecisionDuplicateBot, nil), string(eventID))
 			return true
 		}
 		return false
@@ -485,7 +507,7 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 		return true
 	}
 	if replaced {
-		_ = m.sendReply(ctx, roomID, "The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt.", "")
+		_ = m.sendReply(ctx, roomID, m.connector.text(ctx, user, i18n.KeyDecisionDetailsChangedBot, nil), "")
 		return true
 	}
 	if len(remaining) == 0 {
@@ -501,13 +523,13 @@ func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID
 	if prior != nil && req.ID != prior.ID {
 		return true
 	}
-	if approve, _, valid := decisionAnswer(message); valid {
+	if approve, _, valid := decisionAnswerForLanguage(lang, message); valid {
 		if err := m.resolveLocked(ctx, user, req, roomID, approve); err != nil {
 			m.connector.br.Log.Warn().Err(err).Msg("Failed to resolve decision from bot chat")
 		}
 		return true
 	}
-	body := "This decision is still waiting for an answer. Reply yes or no."
+	body := m.connector.text(ctx, user, i18n.KeyDecisionStillWaiting, nil)
 	if handler := m.handler(req.Kind); handler != nil {
 		body = handler.Prompt(ctx, user, req, true, true)
 	}
@@ -532,10 +554,11 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 	if err != nil {
 		return false, nil
 	}
+	lang := m.connector.effectiveLanguageForUser(ctx, owner)
 	if len(reqs) == 0 {
-		if m.consumeDuplicateAnswerLocked(owner.MXID, portal.MXID, body) {
-			_ = m.sendReply(ctx, portal.MXID, "That decision was already answered, so this message was not sent. Resend it if you meant to send it to the contact.", sourceEventID)
-			return true, decisionFailureError("Not sent: the decision was already answered.")
+		if m.consumeDuplicateAnswerLocked(owner.MXID, portal.MXID, body, lang) {
+			_ = m.sendReply(ctx, portal.MXID, m.connector.text(ctx, owner, i18n.KeyDecisionDuplicatePortal, nil), sourceEventID)
+			return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionDuplicatePortalError, nil))
 		}
 		return false, nil
 	}
@@ -543,19 +566,19 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 	remaining, replaced, err := m.reconcileLocked(ctx, owner, reqs)
 	if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to reconcile pending decisions")
-		return true, decisionFailureError("Not sent. The pending decision could not be checked; please try again.")
+		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionReconcileFailedError, nil))
 	}
 	if len(remaining) == 0 {
-		if _, _, isAnswer := decisionAnswer(body); isAnswer {
+		if _, _, isAnswer := decisionAnswerForLanguage(lang, body); isAnswer {
 			_ = m.sendReply(ctx, portal.MXID,
-				"The pending decision was already resolved elsewhere, so this answer was not sent to the contact.", sourceEventID)
-			return true, decisionFailureError("Not sent: the pending decision was already resolved.")
+				m.connector.text(ctx, owner, i18n.KeyDecisionResolvedElsewhere, nil), sourceEventID)
+			return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionResolvedElsewhereError, nil))
 		}
 		return false, nil
 	}
 	if replaced {
-		_ = m.sendReply(ctx, portal.MXID, "The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt.", sourceEventID)
-		return true, decisionFailureError("Not sent. The decision details changed; review the updated prompt first.")
+		_ = m.sendReply(ctx, portal.MXID, m.connector.text(ctx, owner, i18n.KeyDecisionDetailsChangedPortal, nil), sourceEventID)
+		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionDetailsChangedError, nil))
 	}
 	promptRoom := portal.MXID
 	if remaining[0].DestinationRoom != "" {
@@ -566,25 +589,25 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 		client.UserLogin.Log.Warn().Err(presentErr).Msg("Failed to present decision in direct chat")
 	}
 	if req != nil && req.DestinationRoom == string(portal.MXID) && (prior == nil || req.ID != prior.ID) {
-		return true, decisionFailureError("Not sent. Review the new decision prompt and reply yes or no.")
+		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionNewPromptError, nil))
 	}
 	if req != nil && req.Presented && req.DestinationRoom == string(portal.MXID) {
-		if approve, _, valid := decisionAnswer(body); valid {
+		if approve, _, valid := decisionAnswerForLanguage(lang, body); valid {
 			if err := m.resolveLocked(ctx, owner, req, portal.MXID, approve); err != nil {
 				client.UserLogin.Log.Warn().Err(err).Msg("Failed to resolve decision from direct chat")
-				return true, decisionFailureError("Could not save the decision. Please reply yes or no again.")
+				return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionSaveFailedPortal, nil))
 			}
-			return true, decisionFailureError("Answer recorded. It was not sent to the contact.")
+			return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionAnswerRecorded, nil))
 		}
 		handler := m.handler(req.Kind)
 		if handler != nil {
 			_ = m.sendReply(ctx, portal.MXID, handler.Prompt(ctx, owner, req, false, true), sourceEventID)
 		}
-		return true, decisionFailureError("Not sent. Reply yes or no to the decision first.")
+		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionReplyFirstError, nil))
 	}
 	_ = m.sendReply(ctx, portal.MXID,
-		"Not sent. A decision must be answered in your private chat with the bridge bot before messages to this contact can continue.", sourceEventID)
-	return true, decisionFailureError("Not sent. Answer the pending decision in your private bridge chat first.")
+		m.connector.text(ctx, owner, i18n.KeyDecisionPointerPortal, nil), sourceEventID)
+	return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionPointerError, nil))
 }
 
 func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient, ev *messaging.Event, cause error) (id.RoomID, bool) {
@@ -662,7 +685,7 @@ func (m *decisionManager) reconcileScopes(ctx context.Context, user *bridgev2.Us
 	}
 }
 
-func (m *decisionManager) clearScopes(ctx context.Context, user *bridgev2.User, scopes []string, reason string) {
+func (m *decisionManager) clearScopes(ctx context.Context, user *bridgev2.User, scopes []string, reason i18n.Key) {
 	if m == nil || user == nil || len(scopes) == 0 {
 		return
 	}

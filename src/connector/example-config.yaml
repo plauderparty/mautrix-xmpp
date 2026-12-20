@@ -6,6 +6,10 @@
 # it per account with the `!xmpp omemo` command rather than a config toggle.
 encryption_key_file: ./xmpp-encryption.key
 
+# Default language for bridge bot messages and notices (en or de). Individual
+# Matrix users can override it with the `language` command. Empty means en.
+language: en
+
 # Accept plain HTTP attachment URLs. Leave false unless every participant uses
 # a trusted private server; HTTPS URLs still need explicit user action to open.
 allow_http_attachments: false

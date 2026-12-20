@@ -1,46 +1,49 @@
 package connector
 
 import (
-	"fmt"
 	"strings"
 
 	"maunium.net/go/mautrix/bridgev2/commands"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
-func formatPresenceShow(show string) string {
+func formatPresenceShowForLanguage(lang, show string) string {
+	key := i18n.KeyPresenceShowDefault
 	switch show {
 	case "chat":
-		return "free to chat"
+		key = i18n.KeyPresenceShowChat
 	case "away":
-		return "away"
+		key = i18n.KeyPresenceShowAway
 	case "xa":
-		return "extended away"
+		key = i18n.KeyPresenceShowXA
 	case "dnd":
-		return "do not disturb"
-	default:
-		return "available"
+		key = i18n.KeyPresenceShowDND
 	}
+	return i18n.Default().Render(lang, key, nil)
+}
+
+func formatPresenceShow(show string) string {
+	return formatPresenceShowForLanguage(string(i18n.English), show)
 }
 
 func (c *Connector) commandPresence(ce *commands.Event) {
 	args := ce.Args
-	const usage = "Usage: presence <contact bare JID> [account bare JID]"
 	if len(args) == 0 || len(args) > 2 {
-		ce.Reply(usage)
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceUsage, nil))
 		return
 	}
 	contact, err := identity.ParseJID(args[0])
 	if err != nil || !contact.IsBare() || contact.Local == "" {
-		ce.Reply("Enter a contact bare JID.")
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyPresenceInvalid, nil))
 		return
 	}
 	var clients []*XMPPClient
 	if len(args) == 2 {
 		client, findErr := findOMEMOClient(ce.User, args[1])
 		if findErr != nil {
-			ce.Reply(findErr.Error())
+			ce.Reply(c.errorText(ce.Ctx, ce.User, findErr))
 			return
 		}
 		clients = []*XMPPClient{client}
@@ -48,24 +51,31 @@ func (c *Connector) commandPresence(ce *commands.Event) {
 		clients = omemoClients(ce.User)
 	}
 	if len(clients) == 0 {
-		ce.Reply("No XMPP accounts are logged in for this user.")
+		ce.Reply(c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
 		return
 	}
+	lang := c.effectiveLanguageForUser(ce.Ctx, ce.User)
 	var lines []string
 	for _, client := range clients {
 		summary := client.Engine.Presence(contact)
-		prefix := fmt.Sprintf("**%s** → `%s`: ", client.Account.Bare().String(), contact.String())
+		prefix := c.text(ce.Ctx, ce.User, i18n.KeyPresencePrefix, i18n.Params{
+			"account": client.Account.Bare().String(),
+			"peer":    contact.String(),
+		})
 		if !summary.Known {
-			lines = append(lines, prefix+"offline or not yet observed (the contact must be on the XMPP roster and share presence)")
+			lines = append(lines, prefix+c.text(ce.Ctx, ce.User, i18n.KeyPresenceUnknown, nil))
 			continue
 		}
 		if !summary.Online {
-			lines = append(lines, prefix+"offline")
+			lines = append(lines, prefix+c.text(ce.Ctx, ce.User, i18n.KeyPresenceOffline, nil))
 			continue
 		}
-		line := prefix + fmt.Sprintf("online (%s, priority %d", formatPresenceShow(summary.Show), summary.Priority)
+		line := prefix + c.text(ce.Ctx, ce.User, i18n.KeyPresenceOnline, i18n.Params{
+			"show":     formatPresenceShowForLanguage(lang, summary.Show),
+			"priority": summary.Priority,
+		})
 		if summary.ResourceCount > 1 {
-			line += fmt.Sprintf(", %d resources", summary.ResourceCount)
+			line += c.text(ce.Ctx, ce.User, i18n.KeyPresenceResources, i18n.Params{"count": summary.ResourceCount})
 		}
 		line += ")"
 		if summary.Status != "" {

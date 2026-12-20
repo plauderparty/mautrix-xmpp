@@ -7,6 +7,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -15,32 +16,40 @@ import (
 
 const sendFailureNoticeRetries = 3
 
-func sendFailureNoticeBody(state reliability.JobState, cause error) string {
+func sendFailureNoticeKey(state reliability.JobState, cause error) i18n.Key {
 	if state == reliability.JobUncertain || state == reliability.JobAbandoned {
-		return "Could not confirm whether the message was sent. Please check this chat before sending it again."
+		return i18n.KeySendUncertain
 	}
 	switch engine.ClassifySendFailure(cause) {
 	case engine.SendFailureBlocked:
-		return "Could not send the message because you have blocked this contact."
+		return i18n.KeySendBlocked
 	case engine.SendFailureOMEMOTrust:
-		return "Could not send the message because OMEMO approval is needed for this contact. Please check the bridge bot chat for instructions."
+		return i18n.KeySendOMEMOTrust
 	case engine.SendFailureOMEMOIdentity:
-		return "Could not send the message because this contact's OMEMO encryption key changed. The message was not sent."
+		return i18n.KeySendOMEMOIdentity
 	case engine.SendFailureOMEMOUnavailable:
-		return "Could not send the message because OMEMO encryption is not ready yet. Please try again later."
+		return i18n.KeySendOMEMOUnavailable
 	case engine.SendFailureOMEMONoDevices:
-		return "Could not send the message because no approved OMEMO device is available for this contact. Review OMEMO decisions in the bridge bot chat."
+		return i18n.KeySendOMEMONoDevices
 	case engine.SendFailureOMEMOUnsupported:
-		return "Could not send the message because this type of message cannot be sent with OMEMO encryption."
+		return i18n.KeySendOMEMOUnsupported
 	case engine.SendFailureRoomUnavailable:
-		return "Could not send the message because the XMPP room is no longer available."
+		return i18n.KeySendRoomUnavailable
 	case engine.SendFailureOccupantUnavailable:
-		return "Could not send the message because this person is no longer in the room."
+		return i18n.KeySendOccupantUnavailable
 	case engine.SendFailureExpired:
-		return "Could not send the message because it took too long to send."
+		return i18n.KeySendExpired
 	default:
-		return "Could not send the message because of a problem with the XMPP connection or server. Please try again later."
+		return i18n.KeySendGeneric
 	}
+}
+
+func sendFailureNoticeBodyForLanguage(lang string, state reliability.JobState, cause error) string {
+	return i18n.Default().Render(lang, sendFailureNoticeKey(state, cause), nil)
+}
+
+func sendFailureNoticeBody(state reliability.JobState, cause error) string {
+	return sendFailureNoticeBodyForLanguage(string(i18n.English), state, cause)
 }
 
 func sendFailureNoticeTransactionID(account identity.JID, chat messaging.Chat, originID string, state reliability.JobState) string {
@@ -79,7 +88,7 @@ func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliabi
 		if room, ok := c.Main.decisions.captureFailure(ctx, c, ev, cause); ok {
 			portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
 			if err == nil && portal != nil && portal.MXID != "" && portal.MXID != room {
-				body := "Your message was not sent. An OMEMO decision needs your answer in your private chat with the bridge bot."
+				body := c.text(ctx, i18n.KeySendOMEMOPortalPointer, nil)
 				txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
 				_, _ = c.Main.br.Bot.SendMessage(ctx, portal.MXID, event.EventMessage,
 					&event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}},
@@ -88,7 +97,7 @@ func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliabi
 			return
 		}
 	}
-	body := sendFailureNoticeBody(state, cause)
+	body := sendFailureNoticeBodyForLanguage(c.effectiveLanguage(ctx), state, cause)
 	txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
 	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
 	if err != nil || portal == nil || portal.MXID == "" {

@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -25,7 +26,7 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	}
 	chat, err := parsePortalID(msg.Portal.ID)
 	if err != nil {
-		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("Invalid XMPP portal"))
+		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", c.text(ctx, i18n.KeyMatrixInvalidPortal, nil)))
 	}
 	if err := c.checkChatNotBlocked(ctx, chat); err != nil {
 		return nil, err
@@ -42,7 +43,7 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		return nil, err
 	}
 	if msg.Content == nil {
-		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Missing message content"))
+		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixMissingContent, nil)))
 	}
 	if chat.Kind == messaging.ChatDirect && msg.Portal.OtherUserID == "" {
 		msg.Portal.OtherUserID = networkid.UserID(identity.UserID(chat.Peer))
@@ -58,14 +59,14 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		return c.handleMatrixMedia(ctx, msg, chat)
 	case event.MsgText, event.MsgNotice, event.MsgEmote:
 	default:
-		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("This message type is not supported over XMPP"))
+		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixUnsupportedMessage, nil)))
 	}
 	if err := c.acceptDirectContact(ctx, chat); err != nil {
 		return nil, err
 	}
 	body := msg.Content.Body
 	if body == "" {
-		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("Message body is empty"))
+		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixEmptyBody, nil)))
 	}
 	if msg.Content.MsgType == event.MsgEmote {
 		body = "* " + body
@@ -136,7 +137,7 @@ func (c *XMPPClient) dispatchOutbound(ctx context.Context, msg *bridgev2.MatrixM
 	if _, err := c.Engine.Enqueue(ctx, ev); err != nil {
 		c.removePending(key, txnID, msg)
 		c.queueSendFailureNotice(ev, reliability.JobDead, err)
-		return nil, bridgev2.WrapErrorInStatus(err).WithMessage("Failed to queue XMPP message")
+		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixQueueFailed, nil))
 	}
 	return &bridgev2.MatrixMessageResponse{Pending: true}, nil
 }

@@ -7,18 +7,23 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
 //go:embed example-config.yaml
 var ExampleConfig string
 
 type Config struct {
-	AllowHTTPAttachments bool     `yaml:"allow_http_attachments"`
-	AllowRealJID         bool     `yaml:"allow_real_jid"`
-	AutoReceipts         bool     `yaml:"auto_receipts"`
-	EncryptionKeyFile    string   `yaml:"encryption_key_file"`
-	PendingTimeout       Duration `yaml:"pending_timeout"`
-	BackfillCount        int      `yaml:"backfill_count"`
+	AllowHTTPAttachments bool   `yaml:"allow_http_attachments"`
+	AllowRealJID         bool   `yaml:"allow_real_jid"`
+	AutoReceipts         bool   `yaml:"auto_receipts"`
+	EncryptionKeyFile    string `yaml:"encryption_key_file"`
+	// Language is the default language for bridge bot messages. Users can
+	// override it for their own Matrix account; empty means English.
+	Language       string   `yaml:"language"`
+	PendingTimeout Duration `yaml:"pending_timeout"`
+	BackfillCount  int      `yaml:"backfill_count"`
 	// SyncHistory enables automatic discovery of recent direct conversations
 	// and catch-up of messages missed while the bridge was offline. A nil value
 	// keeps the feature enabled so older configuration files get the default.
@@ -56,6 +61,11 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (c *Config) Validate() error {
+	if language := strings.TrimSpace(c.Language); language != "" {
+		if _, ok := i18n.Default().Match(language); !ok {
+			return fmt.Errorf("connector.language %q is not supported (available: en, de)", language)
+		}
+	}
 	if c.EncryptionKeyFile == "" {
 		return fmt.Errorf("connector.encryption_key_file must point to a base64 32-byte key file")
 	}

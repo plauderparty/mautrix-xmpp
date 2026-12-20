@@ -6,6 +6,8 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
 // helpCommandInfo is the connector-owned documentation for bridge commands.
@@ -36,6 +38,15 @@ var helpCommands = []helpCommandInfo{
 			"`help dev` shows every command available to your account, including developer and administration commands.\n" +
 			"`help <command>` shows detailed usage and examples for one command.",
 		Examples: []string{"help", "help dev", "help omemo"},
+	},
+	{
+		Name:    "language",
+		Section: "General",
+		Normal:  true,
+		Args:    "[en|de|reset]",
+		Summary: "Show or change the language of bridge messages.",
+		Details: "Sets your personal language for this bridge. Use `reset` to return to the bridge default. " +
+			"Commands and their arguments stay the same in every language.",
 	},
 	{
 		Name:    "cancel",
@@ -400,70 +411,124 @@ func (c *Connector) commandPrefix() string {
 	return "!xmpp"
 }
 
-func formatHelpHeader(prefix string, inManagementRoom, inPortal bool) string {
+func helpSectionKey(section string) i18n.Key {
+	switch section {
+	case "General":
+		return i18n.KeyHelpSectionGeneral
+	case "Authentication":
+		return i18n.KeyHelpSectionAuth
+	case "Starting and managing chats":
+		return i18n.KeyHelpSectionChats
+	case "OMEMO and presence":
+		return i18n.KeyHelpSectionOMEMO
+	case "Miscellaneous":
+		return i18n.KeyHelpSectionMisc
+	case "Administration":
+		return i18n.KeyHelpSectionAdmin
+	default:
+		return ""
+	}
+}
+
+func localizedHelpSection(l *i18n.Localizer, lang, section string) string {
+	if key := helpSectionKey(section); key != "" {
+		return l.Render(lang, key, nil)
+	}
+	return section
+}
+
+func localizedHelpSummary(l *i18n.Localizer, lang string, command *helpCommandInfo) string {
+	key := i18n.HelpSummaryKey(command.Name)
+	if l.Has(key) {
+		return l.Render(lang, key, nil)
+	}
+	return command.Summary
+}
+
+func localizedHelpDetails(l *i18n.Localizer, lang string, command *helpCommandInfo) string {
+	key := i18n.HelpDetailsKey(command.Name)
+	if l.Has(key) {
+		return l.Render(lang, key, nil)
+	}
+	return command.Details
+}
+
+func formatHelpHeaderWith(l *i18n.Localizer, lang, prefix string, inManagementRoom, inPortal bool) string {
 	var b strings.Builder
 	switch {
 	case inManagementRoom:
-		fmt.Fprintf(&b, "This is your management room: prefixing commands with `%s` is not required.\n", prefix)
+		b.WriteString(l.Render(lang, i18n.KeyHelpHeaderManagement, i18n.Params{"prefix": prefix}))
 	case inPortal:
-		fmt.Fprintf(&b, "**This is a portal room**: you must always prefix commands with `%s`. Management commands will not be bridged.\n", prefix)
+		b.WriteString(l.Render(lang, i18n.KeyHelpHeaderPortal, i18n.Params{"prefix": prefix}))
 	default:
-		fmt.Fprintf(&b, "This is not your management room: prefixing commands with `%s` is required.\n", prefix)
+		b.WriteString(l.Render(lang, i18n.KeyHelpHeaderOther, i18n.Params{"prefix": prefix}))
 	}
-	b.WriteString("Parameters in [square brackets] are optional, while parameters in <angle brackets> are required.\n\n")
+	b.WriteString(l.Render(lang, i18n.KeyHelpParameters, nil))
 	return b.String()
 }
 
-func formatHelpCommandLine(command *helpCommandInfo) string {
-	if command.Args == "" {
-		return fmt.Sprintf("**%s** - %s\n", command.Name, command.Summary)
-	}
-	return fmt.Sprintf("**%s** %s - %s\n", command.Name, command.Args, command.Summary)
+func formatHelpHeader(prefix string, inManagementRoom, inPortal bool) string {
+	return formatHelpHeaderWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal)
 }
 
-func formatUserHelp(prefix string, inManagementRoom, inPortal bool) string {
+func formatHelpCommandLineWith(l *i18n.Localizer, lang string, command *helpCommandInfo) string {
+	summary := localizedHelpSummary(l, lang, command)
+	if command.Args == "" {
+		return fmt.Sprintf("**%s** - %s\n", command.Name, summary)
+	}
+	return fmt.Sprintf("**%s** %s - %s\n", command.Name, command.Args, summary)
+}
+
+func formatHelpCommandLine(command *helpCommandInfo) string {
+	return formatHelpCommandLineWith(i18n.Default(), string(i18n.English), command)
+}
+
+func formatUserHelpWith(l *i18n.Localizer, lang, prefix string, inManagementRoom, inPortal bool) string {
 	var b strings.Builder
-	b.WriteString(formatHelpHeader(prefix, inManagementRoom, inPortal))
+	b.WriteString(formatHelpHeaderWith(l, lang, prefix, inManagementRoom, inPortal))
 	for _, section := range normalHelpSections {
-		fmt.Fprintf(&b, "#### %s\n", section)
+		fmt.Fprintf(&b, "#### %s\n", localizedHelpSection(l, lang, section))
 		for i := range helpCommands {
 			command := &helpCommands[i]
 			if command.Normal && command.Section == section {
-				b.WriteString(formatHelpCommandLine(command))
+				b.WriteString(formatHelpCommandLineWith(l, lang, command))
 			}
 		}
 		b.WriteByte('\n')
 	}
-	b.WriteString("Run `help dev` for developer and extended commands, or `help <command>` for detailed parameter help.\n")
+	b.WriteString(l.Render(lang, i18n.KeyHelpFooter, nil))
 	return b.String()
 }
 
-func formatCommandHelp(prefix string, inManagementRoom, inPortal bool, command *helpCommandInfo) string {
+func formatUserHelp(prefix string, inManagementRoom, inPortal bool) string {
+	return formatUserHelpWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal)
+}
+
+func formatCommandHelpWith(l *i18n.Localizer, lang, prefix string, inManagementRoom, inPortal bool, command *helpCommandInfo) string {
 	var b strings.Builder
-	b.WriteString(formatHelpHeader(prefix, inManagementRoom, inPortal))
+	b.WriteString(formatHelpHeaderWith(l, lang, prefix, inManagementRoom, inPortal))
 	fmt.Fprintf(&b, "#### %s\n", command.Name)
-	b.WriteString(command.Summary)
+	b.WriteString(localizedHelpSummary(l, lang, command))
 	b.WriteString("\n\n")
-	fmt.Fprintf(&b, "**Usage:** `%s", command.Name)
+	usage := command.Name
 	if command.Args != "" {
-		b.WriteByte(' ')
-		b.WriteString(command.Args)
+		usage += " " + command.Args
 	}
-	b.WriteString("`\n")
+	b.WriteString(l.Render(lang, i18n.KeyHelpCommandUsage, i18n.Params{"usage": usage}))
 	if len(command.Aliases) > 0 {
 		aliases := make([]string, len(command.Aliases))
 		for i, alias := range command.Aliases {
 			aliases[i] = "`" + alias + "`"
 		}
-		fmt.Fprintf(&b, "**Aliases:** %s\n", strings.Join(aliases, ", "))
+		b.WriteString(l.Render(lang, i18n.KeyHelpCommandAliases, i18n.Params{"aliases": strings.Join(aliases, ", ")}))
 	}
-	if command.Details != "" {
+	if details := localizedHelpDetails(l, lang, command); details != "" {
 		b.WriteByte('\n')
-		b.WriteString(command.Details)
+		b.WriteString(details)
 		b.WriteByte('\n')
 	}
 	if len(command.Examples) > 0 {
-		b.WriteString("\n**Examples:**\n")
+		b.WriteString(l.Render(lang, i18n.KeyHelpCommandExamples, nil))
 		for _, example := range command.Examples {
 			fmt.Fprintf(&b, "- `%s`\n", example)
 		}
@@ -471,20 +536,91 @@ func formatCommandHelp(prefix string, inManagementRoom, inPortal bool, command *
 	return b.String()
 }
 
+func formatCommandHelp(prefix string, inManagementRoom, inPortal bool, command *helpCommandInfo) string {
+	return formatCommandHelpWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal, command)
+}
+
 func isManagementRoom(roomID, managementRoom id.RoomID) bool {
 	return roomID != "" && roomID == managementRoom
 }
 
+func (c *Connector) renderUserHelpForLanguage(lang string, roomID, managementRoom id.RoomID, inPortal bool) string {
+	return formatUserHelpWith(c.localizer(), c.renderingLanguage(lang), c.commandPrefix(), isManagementRoom(roomID, managementRoom), inPortal)
+}
+
 func (c *Connector) renderUserHelp(roomID, managementRoom id.RoomID, inPortal bool) string {
-	return formatUserHelp(c.commandPrefix(), isManagementRoom(roomID, managementRoom), inPortal)
+	return c.renderUserHelpForLanguage(string(c.defaultLanguage()), roomID, managementRoom, inPortal)
+}
+
+func helpCommandNameFromFrameworkLine(line string) (string, bool) {
+	if !strings.HasPrefix(line, "**") {
+		return "", false
+	}
+	end := strings.Index(line[2:], "**")
+	if end <= 0 {
+		return "", false
+	}
+	name := strings.ToLower(strings.TrimSpace(line[2 : 2+end]))
+	if !strings.Contains(line[2+end+2:], " - ") {
+		return "", false
+	}
+	if name == "" {
+		return "", false
+	}
+	return name, true
+}
+
+// localizeFrameworkHelp reconstructs the dev help menu from bridgev2's
+// rendered output. FormatHelp is still responsible for visibility and
+// permission filtering, while connector catalogs translate known sections and
+// commands. Unknown future commands fall back to their original English line.
+func (c *Connector) localizeFrameworkHelp(ce *commands.Event, lang string) string {
+	raw := strings.TrimRight(commands.FormatHelp(ce), "\n")
+	lines := strings.Split(raw, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "#### ") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return raw
+	}
+	l := c.localizer()
+	inManagementRoom, inPortal := false, ce.Portal != nil
+	if ce.User != nil {
+		inManagementRoom = isManagementRoom(ce.RoomID, ce.User.ManagementRoom)
+	}
+	var b strings.Builder
+	b.WriteString(formatHelpHeaderWith(l, lang, c.commandPrefix(), inManagementRoom, inPortal))
+	for _, line := range lines[start:] {
+		if strings.HasPrefix(line, "#### ") {
+			section := strings.TrimSpace(strings.TrimPrefix(line, "#### "))
+			fmt.Fprintf(&b, "#### %s\n", localizedHelpSection(l, lang, section))
+			continue
+		}
+		if name, ok := helpCommandNameFromFrameworkLine(line); ok {
+			if command := helpCommandIndex[name]; command != nil {
+				b.WriteString(formatHelpCommandLineWith(l, lang, command))
+				continue
+			}
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString(l.Render(lang, i18n.KeyHelpFooterDev, nil))
+	return b.String()
 }
 
 func (c *Connector) commandHelp(ce *commands.Event) {
 	if ce == nil {
 		return
 	}
+	lang := c.effectiveLanguageForUser(ce.Ctx, ce.User)
+	l := c.localizer()
 	if len(ce.Args) > 1 {
-		ce.Reply("Usage: `help [dev|<command>]`")
+		ce.Reply(l.Render(lang, i18n.KeyHelpUsage, nil))
 		return
 	}
 	inManagementRoom, inPortal := false, ce.Portal != nil
@@ -492,21 +628,20 @@ func (c *Connector) commandHelp(ce *commands.Event) {
 		inManagementRoom = isManagementRoom(ce.RoomID, ce.User.ManagementRoom)
 	}
 	if len(ce.Args) == 0 {
-		ce.Reply(formatUserHelp(c.commandPrefix(), inManagementRoom, inPortal))
+		ce.Reply(formatUserHelpWith(l, lang, c.commandPrefix(), inManagementRoom, inPortal))
 		return
 	}
 	arg := strings.ToLower(ce.Args[0])
 	if arg == "dev" {
-		body := strings.TrimRight(commands.FormatHelp(ce), "\n")
-		ce.Reply("%s\n\nUse `help <command>` for detailed parameter help.", body)
+		ce.Reply(c.localizeFrameworkHelp(ce, lang))
 		return
 	}
 	command := helpCommandIndex[arg]
 	if command == nil {
-		ce.Reply("Unknown command `%s`. Run `help` to see the command list.", ce.Args[0])
+		ce.Reply(l.Render(lang, i18n.KeyHelpUnknown, i18n.Params{"command": singleLineParameter(ce.Args[0])}))
 		return
 	}
-	ce.Reply(formatCommandHelp(c.commandPrefix(), inManagementRoom, inPortal, command))
+	ce.Reply(formatCommandHelpWith(l, lang, c.commandPrefix(), inManagementRoom, inPortal, command))
 }
 
 func (c *Connector) registerCommands(proc *commands.Processor) {
@@ -538,6 +673,15 @@ func (c *Connector) registerCommands(proc *commands.Processor) {
 			Section:     commands.HelpSectionGeneral,
 			Description: "Show this help message. Use `help dev` for all commands or `help <command>` for details.",
 			Args:        "[dev|<command>]",
+		},
+	})
+	proc.AddHandler(&commands.FullHandler{
+		Name: "language",
+		Func: c.commandLanguage,
+		Help: commands.HelpMeta{
+			Section:     commands.HelpSectionGeneral,
+			Description: "Show or change the language of bridge messages.",
+			Args:        "[en|de|reset]",
 		},
 	})
 	proc.AddHandler(&commands.FullHandler{

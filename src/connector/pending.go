@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
@@ -72,10 +73,10 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if result.state != reliability.JobSent {
-		human := "The message could not be sent to XMPP."
+		human := c.text(ctx, i18n.KeyPendingNotSent, nil)
 		status := event.MessageStatusFail
 		if result.state == reliability.JobUncertain || result.state == reliability.JobAbandoned {
-			human = "The XMPP server did not confirm the message. Check the conversation before retrying."
+			human = c.text(ctx, i18n.KeyPendingUncertain, nil)
 			status = event.MessageStatusRetriable
 		}
 		if pending != nil {
@@ -96,7 +97,7 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 		// This can happen after a framework timeout. Do not synthesize a remote
 		// message without a pending entry: bridgev2 would post a second Matrix
 		// event. Updating the existing event's status is safe.
-		c.reportMessageStatus(ctx, ev, event.MessageStatusSuccess, "", "The message was accepted by the XMPP server.", nil)
+		c.reportMessageStatus(ctx, ev, event.MessageStatusSuccess, "", c.text(ctx, i18n.KeyPendingAccepted, nil), nil)
 		return
 	}
 	eventMeta := simplevent.EventMeta{

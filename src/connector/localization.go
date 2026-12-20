@@ -43,15 +43,9 @@ func (c *Connector) languageForMXID(ctx context.Context, mxid id.UserID) string 
 	if c == nil || mxid == "" || c.Store == nil {
 		return ""
 	}
-	cached, ok := func() (string, bool) {
-		c.userLanguage.mu.RLock()
-		defer c.userLanguage.mu.RUnlock()
-		if c.userLanguage.values == nil {
-			return "", false
-		}
-		value, found := c.userLanguage.values[mxid]
-		return value, found
-	}()
+	c.userLanguage.mu.RLock()
+	cached, ok := c.userLanguage.values[mxid]
+	c.userLanguage.mu.RUnlock()
 	if ok {
 		return cached
 	}
@@ -142,7 +136,7 @@ func (c *Connector) textForLanguage(lang string, key i18n.Key, params i18n.Param
 }
 
 func (c *Connector) defaultText(key i18n.Key, params i18n.Params) string {
-	return c.textForLanguage(string(c.defaultLanguage()), key, params)
+	return c.localizer().Render(string(c.defaultLanguage()), key, params)
 }
 
 // text renders Matrix-facing copy for a specific user. Context is used only

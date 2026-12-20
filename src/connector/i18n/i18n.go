@@ -132,20 +132,22 @@ func (l *Localizer) matchAvailable(raw Language) Language {
 	if l == nil || raw == "" {
 		return ""
 	}
-	if normalized, ok := ParseTag(string(raw)); ok {
-		if _, exists := l.catalogs[normalized]; exists {
-			return normalized
-		}
-		if base := Base(normalized); base != "" {
-			if _, exists := l.catalogs[base]; exists {
-				return base
-			}
-		}
-	}
-	// Also accept already-normalized internal keys that are not valid external
-	// BCP 47 tags (useful for synthetic catalogs in tests).
+	// Accept already-normalized internal keys, including synthetic catalogs
+	// whose names are not valid BCP 47 tags.
 	if _, exists := l.catalogs[raw]; exists {
 		return raw
+	}
+	normalized, ok := ParseTag(string(raw))
+	if !ok {
+		return ""
+	}
+	if _, exists := l.catalogs[normalized]; exists {
+		return normalized
+	}
+	if base := Base(normalized); base != "" {
+		if _, exists := l.catalogs[base]; exists {
+			return base
+		}
 	}
 	return ""
 }
@@ -154,12 +156,6 @@ func (l *Localizer) matchAvailable(raw Language) Language {
 // tag and then its primary language. It returns false for unsupported tags.
 func (l *Localizer) Match(raw string) (Language, bool) {
 	if l == nil {
-		return "", false
-	}
-	if _, ok := ParseTag(raw); !ok {
-		if _, exists := l.catalogs[Language(raw)]; exists {
-			return Language(raw), true
-		}
 		return "", false
 	}
 	matched := l.matchAvailable(Language(raw))
@@ -239,34 +235,35 @@ func (l *Localizer) Render(requested string, key Key, params Params) string {
 	if l == nil {
 		return string(key)
 	}
-	target := l.Resolve(requested)
-	candidates := make([]Language, 0, len(l.sorted)+2)
-	seen := make(map[Language]struct{}, len(l.sorted)+2)
-	add := func(lang Language) {
+	renderIn := func(lang Language) (string, bool) {
 		if lang == "" {
-			return
+			return "", false
 		}
-		if _, exists := l.catalogs[lang]; !exists {
-			return
-		}
-		if _, duplicate := seen[lang]; duplicate {
-			return
-		}
-		seen[lang] = struct{}{}
-		candidates = append(candidates, lang)
-	}
-	add(target)
-	add(l.fallback)
-	add(English)
-	for _, lang := range l.sorted {
-		add(lang)
-	}
-	for _, lang := range candidates {
 		entry, ok := l.catalogs[lang][key]
 		if !ok {
+			return "", false
+		}
+		return renderEntry(entry, params)
+	}
+	target := l.Resolve(requested)
+	if rendered, ok := renderIn(target); ok {
+		return rendered
+	}
+	if l.fallback != target {
+		if rendered, ok := renderIn(l.fallback); ok {
+			return rendered
+		}
+	}
+	if English != target && English != l.fallback {
+		if rendered, ok := renderIn(English); ok {
+			return rendered
+		}
+	}
+	for _, lang := range l.sorted {
+		if lang == target || lang == l.fallback || lang == English {
 			continue
 		}
-		if rendered, ok := renderEntry(entry, params); ok {
+		if rendered, ok := renderIn(lang); ok {
 			return rendered
 		}
 	}

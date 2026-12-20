@@ -12,7 +12,8 @@ SQLite transactions without making protocol or Matrix policy decisions.
   capabilities, invitations, sessions and account cleanup queries.
 - `preferences.go`: generic per-Matrix-user connector preferences such as the language override.
 - `lifecycle.go`, `omemo.go`: deletion/cleanup and OMEMO row persistence.
-- `schema*.sql`: immutable numbered migrations managed through `dbutil`.
+- `schema.sql`: the complete v1 baseline schema managed through `dbutil`.
+  Future changes use numbered migrations (`schema_v2.sql`, ...).
 - SQLite and concurrency tests, including real-file race tests.
 
 ## Does not own
@@ -55,8 +56,10 @@ Retention calls remove only rows permitted by the reliability contracts.
 - Store timestamps as UTC nanoseconds. Preserve zero as zero.
 - User preferences are keyed by `(mxid, preference)` and never by a single login so they survive logout or account changes. Empty values are rejected; clearing an override deletes the row.
 - Schema changes go through the embedded `dbutil` upgrade table and `Upgrade`.
-  Never edit a released migration; add the next version with a `-- vN -> vM`
-  header. The child database uses `mautrix_xmpp_version`, separate from
+  `schema.sql` is the released v1 baseline containing the full initial schema;
+  never edit it after release. Add each later change as the next schema file
+  (`schema_v2.sql`, ...) with a `-- vN -> vM` header and keep earlier migrations
+  immutable. The child database uses `mautrix_xmpp_version`, separate from
   `bridgev2`.
 - Use `PutRef`/`ResolveRef` instead of scanning bridge message JSON for XMPP
   stanza IDs.

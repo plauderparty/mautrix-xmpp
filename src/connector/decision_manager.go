@@ -110,6 +110,17 @@ func (m *decisionManager) store() decisions.Store {
 	return m.connector.Store
 }
 
+func decisionRequestID(owner, account, kind, scope, subject string) string {
+	return identity.StableID("decision-request", owner, account, kind, scope, subject)
+}
+
+func (c *Connector) decisionPrefix() string {
+	if c != nil && c.br != nil && c.br.Config != nil && c.br.Config.CommandPrefix != "" {
+		return c.br.Config.CommandPrefix
+	}
+	return "!xmpp"
+}
+
 func (m *decisionManager) scopesForChat(account string, chat messaging.Chat) []string {
 	var out []string
 	for _, handler := range m.handlers {
@@ -574,6 +585,11 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 		return true, decisionFailureError("Not sent. The pending decision could not be checked; please try again.")
 	}
 	if len(remaining) == 0 {
+		if _, _, isAnswer := decisionAnswer(body); isAnswer {
+			_ = m.sendReply(ctx, portal.MXID,
+				"The pending decision was already resolved elsewhere, so this answer was not sent to the contact.", sourceEventID)
+			return true, decisionFailureError("Not sent: the pending decision was already resolved.")
+		}
 		return false, nil
 	}
 	if replaced {

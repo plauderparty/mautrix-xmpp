@@ -32,10 +32,6 @@ func contactDecisionScope(account, peer string) string {
 	return identity.StableID("contact-decision-scope", account, peer)
 }
 
-func decisionRequestID(owner, account, kind, scope, subject string) string {
-	return identity.StableID("decision-request", owner, account, kind, scope, subject)
-}
-
 func (h *omemoDecisionHandler) Kind() string { return decisions.KindOMEMODevice }
 
 func (h *omemoDecisionHandler) ScopesForChat(account string, chat messaging.Chat) []string {
@@ -280,13 +276,6 @@ func omemoDecisionCommand(prefix, verb string, payload *omemoDecisionPayload, ac
 		prefix = "!xmpp"
 	}
 	return fmt.Sprintf("%s omemo %s %s %d %s %s", prefix, verb, payload.JID, payload.DeviceID, payload.Protocol, account)
-}
-
-func (c *Connector) decisionPrefix() string {
-	if c != nil && c.br != nil && c.br.Config != nil && c.br.Config.CommandPrefix != "" {
-		return c.br.Config.CommandPrefix
-	}
-	return "!xmpp"
 }
 
 func cleanDeviceLabel(label string) string {

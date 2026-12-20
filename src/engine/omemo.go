@@ -1210,6 +1210,45 @@ func (e *Engine) OMEMODevices(ctx context.Context) ([]OMEMODeviceStatus, error) 
 	return out, nil
 }
 
+func parseOMEMOTrustTarget(jid string, device uint32) (identity.JID, error) {
+	parsed, err := identity.ParseJID(jid)
+	if err != nil || parsed.Resource != "" || parsed.Local == "" {
+		return identity.JID{}, errors.New("invalid bare JID")
+	}
+	if !omemo.ValidDeviceID(device) {
+		return identity.JID{}, errors.New("invalid OMEMO device id")
+	}
+	return parsed.Bare(), nil
+}
+
+func validOMEMOTrustProtocol(protocol string, allowEmpty bool) bool {
+	return (allowEmpty && protocol == "") || protocol == omemo.Protocol2 || protocol == omemo.ProtocolLegacy
+}
+
+func (e *Engine) persistOMEMOTrust(ctx context.Context, store OMEMOStore, rec *omemo.StoredAccount, acct *omemo.Account, protocol, jid string, device uint32, state string) error {
+	if err := acct.SetPeerState(protocol, jid, device, state, e.cfg.Now()); err != nil {
+		return err
+	}
+	if state == omemo.TrustRejected {
+		acct.RemoveRejectedSessions()
+		if protocol == omemo.ProtocolLegacy {
+			acct.LegacyDeleteSession(jid, device)
+		}
+	}
+	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
+	if err != nil {
+		return err
+	}
+	rec.Sealed = sealed
+	rec.UpdatedAt = time.Now().UTC()
+	rev, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+	if err != nil {
+		return err
+	}
+	rec.Revision = rev
+	return nil
+}
+
 // SetOMEMOTrust updates the trust decision for a pinned device. If only one
 // protocol version has this device id it is selected automatically.
 func (e *Engine) SetOMEMOTrust(ctx context.Context, jid string, device uint32, state string) error {
@@ -1224,14 +1263,11 @@ func (e *Engine) SetOMEMOTrustProtocol(ctx context.Context, jid string, device u
 	if !ok {
 		return ErrOMEMOUnavailable
 	}
-	parsed, err := identity.ParseJID(jid)
-	if err != nil || parsed.Resource != "" || parsed.Local == "" {
-		return errors.New("invalid bare JID")
+	parsed, err := parseOMEMOTrustTarget(jid, device)
+	if err != nil {
+		return err
 	}
-	if !omemo.ValidDeviceID(device) {
-		return errors.New("invalid OMEMO device id")
-	}
-	if protocol != "" && protocol != omemo.Protocol2 && protocol != omemo.ProtocolLegacy {
+	if !validOMEMOTrustProtocol(protocol, true) {
 		return errors.New("unknown OMEMO protocol")
 	}
 	e.omemoMu.Lock()
@@ -1247,7 +1283,7 @@ func (e *Engine) SetOMEMOTrustProtocol(ctx context.Context, jid string, device u
 	if err != nil {
 		return err
 	}
-	jidBare := parsed.Bare().String()
+	jidBare := parsed.String()
 	if protocol == "" {
 		has2 := acct.Peer(omemo.Protocol2, jidBare, device) != nil
 		hasLegacy := acct.Peer(omemo.ProtocolLegacy, jidBare, device) != nil
@@ -1265,27 +1301,7 @@ func (e *Engine) SetOMEMOTrustProtocol(ctx context.Context, jid string, device u
 	if acct.Peer(protocol, jidBare, device) == nil {
 		return errors.New("OMEMO peer device not found for the selected protocol")
 	}
-	if err := acct.SetPeerState(protocol, jidBare, device, state, e.cfg.Now()); err != nil {
-		return err
-	}
-	if state == omemo.TrustRejected {
-		acct.RemoveRejectedSessions()
-		if protocol == omemo.ProtocolLegacy {
-			acct.LegacyDeleteSession(jidBare, device)
-		}
-	}
-	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
-	if err != nil {
-		return err
-	}
-	rec.Sealed = sealed
-	rec.UpdatedAt = time.Now().UTC()
-	rev, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
-	if err != nil {
-		return err
-	}
-	rec.Revision = rev
-	return nil
+	return e.persistOMEMOTrust(ctx, store, rec, acct, protocol, jidBare, device, state)
 }
 
 // OMEMOTrustDecisionResult describes whether a decision from an older prompt
@@ -1312,14 +1328,11 @@ func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device
 	if !ok {
 		return "", ErrOMEMOUnavailable
 	}
-	parsed, err := identity.ParseJID(jid)
-	if err != nil || parsed.Resource != "" || parsed.Local == "" {
-		return "", errors.New("invalid bare JID")
+	parsed, err := parseOMEMOTrustTarget(jid, device)
+	if err != nil {
+		return "", err
 	}
-	if !omemo.ValidDeviceID(device) {
-		return "", errors.New("invalid OMEMO device id")
-	}
-	if protocol != omemo.Protocol2 && protocol != omemo.ProtocolLegacy {
+	if !validOMEMOTrustProtocol(protocol, false) {
 		return "", errors.New("unknown OMEMO protocol")
 	}
 	if expectedFingerprint == "" {
@@ -1338,7 +1351,7 @@ func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device
 	if err != nil {
 		return "", err
 	}
-	peer := acct.Peer(protocol, parsed.Bare().String(), device)
+	peer := acct.Peer(protocol, parsed.String(), device)
 	if peer == nil {
 		return OMEMOTrustDecisionMissing, nil
 	}
@@ -1355,26 +1368,9 @@ func (e *Engine) ApplyOMEMOTrustDecision(ctx context.Context, jid string, device
 	if peer.State != omemo.TrustUnknown && peer.State != "" {
 		return OMEMOTrustDecisionConflict, nil
 	}
-	if err := acct.SetPeerState(protocol, parsed.Bare().String(), device, state, e.cfg.Now()); err != nil {
+	if err := e.persistOMEMOTrust(ctx, store, rec, acct, protocol, parsed.String(), device, state); err != nil {
 		return "", err
 	}
-	if state == omemo.TrustRejected {
-		acct.RemoveRejectedSessions()
-		if protocol == omemo.ProtocolLegacy {
-			acct.LegacyDeleteSession(parsed.Bare().String(), device)
-		}
-	}
-	sealed, err := e.sealOMEMOAccount(e.cfg.Account, acct)
-	if err != nil {
-		return "", err
-	}
-	rec.Sealed = sealed
-	rec.UpdatedAt = time.Now().UTC()
-	rev, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
-	if err != nil {
-		return "", err
-	}
-	rec.Revision = rev
 	return OMEMOTrustDecisionApplied, nil
 }
 

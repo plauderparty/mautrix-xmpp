@@ -35,6 +35,8 @@ type Connector struct {
 	// access while exercising login state transitions.
 	probeXMPPFunc func(context.Context, string, string) error
 	connectLogin  func(*XMPPClient)
+	// commandNow is overridden by tests to exercise command rate limiting.
+	commandNow func() time.Time
 }
 
 var (
@@ -54,34 +56,16 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.br = bridge
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
 	c.lifecycleWake = make(chan struct{}, 1)
+	c.decisions = newDecisionManager(c)
+	c.installManagementRoomBot()
 	c.registerMatrixLifecycleObservers()
 	if proc, ok := bridge.Commands.(*commands.Processor); ok {
-		proc.AddHandler(&commands.FullHandler{
-			Name: "omemo",
-			Func: c.commandOMEMO,
-			Help: commands.HelpMeta{
-				Section:     commands.HelpSectionGeneral,
-				Description: "Show or change per-account OMEMO state, devices and chat policy",
-				Args:        "<status|enable|disable|devices|trust|verify|reject|reset|chat> [args]",
-			},
-		})
-		proc.AddHandler(&commands.FullHandler{
-			Name: "presence",
-			Func: c.commandPresence,
-			Help: commands.HelpMeta{
-				Section:     commands.HelpSectionGeneral,
-				Description: "Show cached XMPP roster presence for a contact",
-				Args:        "<contact bare JID> [account bare JID]",
-			},
-		})
-	}
-	c.decisions = newDecisionManager(c)
-	if bridge.Commands != nil {
-		bridge.Commands = &decisionCommandProcessor{inner: bridge.Commands, conn: c}
+		c.registerCommands(proc)
 	}
 }
 
 func (c *Connector) Start(ctx context.Context) error {
+	c.InstallCommandHooks()
 	box, err := security.LoadKey(c.Config.EncryptionKeyFile)
 	if err != nil {
 		return fmt.Errorf("load XMPP credential encryption key: %w", err)

@@ -14,7 +14,6 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/networkid"
-	"maunium.net/go/mautrix/bridgev2/status"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -78,29 +77,6 @@ func (m *decisionManager) register(handler decisionHandler) {
 
 func (m *decisionManager) handler(kind string) decisionHandler {
 	return m.byKind[kind]
-}
-
-// decisionCommandProcessor observes messages that bridgev2 routes to commands.
-// The management room is the only room where unprefixed messages reach this
-// layer, so it can consume arbitrary replies without adding a wildcard command.
-type decisionCommandProcessor struct {
-	inner bridgev2.CommandProcessor
-	conn  *Connector
-}
-
-func (p *decisionCommandProcessor) Handle(ctx context.Context, roomID id.RoomID, eventID id.EventID, user *bridgev2.User, message string, replyTo id.EventID) {
-	if p.conn.decisions.handleBotMessage(ctx, roomID, eventID, user, message) {
-		if eventID != "" && user != nil {
-			p.conn.br.Matrix.SendMessageStatus(ctx, &bridgev2.MessageStatus{
-				Step: status.MsgStepCommand, Status: event.MessageStatusSuccess,
-			}, &bridgev2.MessageStatusEventInfo{
-				RoomID: roomID, SourceEventID: eventID, EventType: event.EventMessage,
-				MessageType: event.MsgText, Sender: user.MXID,
-			})
-		}
-		return
-	}
-	p.inner.Handle(ctx, roomID, eventID, user, message, replyTo)
 }
 
 func (m *decisionManager) store() decisions.Store {
@@ -467,24 +443,9 @@ func decisionAnswer(body string) (approve, no bool, valid bool) {
 
 // decisionIsBridgeCommand distinguishes commands from ordinary reply text.
 // bridgev2 strips the configured prefix before invoking the command processor,
-// so a fixed list of its public command names and aliases is required.
+// so the help catalog's command names and aliases are used as the fixed list.
 func decisionIsBridgeCommand(message string) bool {
-	fields := strings.Fields(message)
-	if len(fields) == 0 {
-		return false
-	}
-	switch strings.ToLower(fields[0]) {
-	case "omemo", "presence", "help", "cancel", "login", "logout", "relogin", "list-logins",
-		"set-preferred-login", "set-relay", "unset-relay", "resolve-identifier", "start-chat",
-		"create-group", "search", "create-portal", "id", "unbridge", "bridge", "sync-portal",
-		"mute", "unmute", "delete-chat", "block-user", "unblock-user", "filter", "sudo", "doas",
-		"do-as", "runas", "run-as", "doin", "do-in", "runin", "run-in", "pm", "create", "prefer",
-		"import-image-pack", "set-profile", "set-management-room", "delete-portal",
-		"delete-all-portals", "debug-account-data", "debug-register-push", "debug-reset-network":
-		return true
-	default:
-		return false
-	}
+	return isKnownBridgeCommand(message)
 }
 
 func (m *decisionManager) handleBotMessage(ctx context.Context, roomID id.RoomID, eventID id.EventID, user *bridgev2.User, message string) bool {

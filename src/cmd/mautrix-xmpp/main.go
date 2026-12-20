@@ -37,6 +37,9 @@ func main() {
 		// both new and existing installations. Let the connector manage the
 		// bot profile only in that case; custom avatars and "remove" win.
 		c.SetManageBotAvatar(m.Config.AppService.Bot.Avatar == "")
+		// Install the command wrapper only after mxmain has registered its own
+		// handlers on the concrete *commands.Processor.
+		c.InstallCommandHooks()
 	}
 	m.Run()
 }

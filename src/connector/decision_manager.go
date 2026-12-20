@@ -447,17 +447,13 @@ func decisionAnswer(body string) (approve, no bool, valid bool) {
 func decisionAnswerForLanguage(lang string, body string) (approve, no bool, valid bool) {
 	normalized := strings.ToLower(strings.TrimSpace(body))
 	localized := i18n.Default()
-	yesWords := []string{"yes", strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionYes, nil)))}
-	noWords := []string{"no", strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionNo, nil)))}
-	for _, word := range yesWords {
-		if word != "" && normalized == word {
-			return true, false, true
-		}
+	yesWord := strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionYes, nil)))
+	noWord := strings.ToLower(strings.TrimSpace(localized.Render(lang, i18n.KeyDecisionNo, nil)))
+	if normalized == "yes" || (yesWord != "" && normalized == yesWord) {
+		return true, false, true
 	}
-	for _, word := range noWords {
-		if word != "" && normalized == word {
-			return false, true, true
-		}
+	if normalized == "no" || (noWord != "" && normalized == noWord) {
+		return false, true, true
 	}
 	return false, false, false
 }

@@ -10,10 +10,10 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
-// helpCommandInfo is the connector-owned documentation for bridge commands.
-// It is used to build the concise user help menu, detailed `help <command>`
-// output and the list of command names that must pass through the pending
-// decision interceptor without the command prefix.
+// helpCommandInfo is connector-owned metadata for bridge commands. It drives
+// command ordering, aliases and examples; summaries and details live in the
+// i18n catalog so each message has a single source. The command names also let
+// pending-decision interception recognise unprefixed commands.
 type helpCommandInfo struct {
 	Name     string
 	Aliases  []string

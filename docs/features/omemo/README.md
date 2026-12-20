@@ -83,10 +83,12 @@ removed from the published bundle after successful decryption.
 ## Trust and verification
 
 Devices are pinned on first sight but outbound content requires an explicit
-decision. Incoming messages from a newly seen device may be decrypted (so the
-user sees them) while the device remains untrusted. Identity changes and
-messages from rejected devices are blocked. Enabling OMEMO or auto-recovering
-an account after inbox OMEMO never auto-trusts a peer device.
+decision. All unknown devices blocking one conversation are shown together and
+answered as one set; the engine validates every displayed fingerprint before
+changing any of them. Incoming messages from a newly seen device may be
+decrypted (so the user sees them) while the device remains untrusted. Identity
+changes and messages from rejected devices are blocked. Enabling OMEMO or
+auto-recovering an account after inbox OMEMO never auto-trusts a peer device.
 
 ```text
 !xmpp omemo devices [account-jid]

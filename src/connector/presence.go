@@ -27,8 +27,16 @@ func formatPresenceShowForLanguage(lang, show string) string {
 	return i18n.Default().Render(lang, key, nil)
 }
 
-func formatPresenceShow(show string) string {
-	return formatPresenceShowForLanguage(string(i18n.English), show)
+// presenceModeLabelKey returns the localized description for a mode value.
+func presenceModeLabelKey(mode presence.Mode) i18n.Key {
+	switch normalizePresenceMode(mode) {
+	case presence.ModeOnline:
+		return i18n.KeyPresenceModeOnline
+	case presence.ModeAway:
+		return i18n.KeyPresenceModeAway
+	default:
+		return i18n.KeyPresenceModeAuto
+	}
 }
 
 func (c *Connector) setUserPresenceMode(ce *commands.Event, mode presence.Mode) {

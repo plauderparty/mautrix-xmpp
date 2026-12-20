@@ -95,7 +95,7 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, info.Priority)
 	after := e.presence.Summary(bare.String())
 	e.presenceMu.Unlock()
-	if !before.Equal(after) {
+	if before != after {
 		e.notifyRosterPresence(ctx, bare, after)
 	}
 }

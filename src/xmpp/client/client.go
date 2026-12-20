@@ -42,14 +42,11 @@ const (
 	maxUnackedBytes     = 8 << 20
 )
 
+// PresenceOptions is shared with the wire presence builder.
+type PresenceOptions = xmppwire.PresenceOptions
+
 // Credentials configures one XMPP account. Password is held in memory only for
 // the lifetime of the dialer and is never included in errors.
-type PresenceOptions struct {
-	Show     string
-	Status   string
-	Priority int
-}
-
 type Credentials struct {
 	Account  identity.JID
 	Password string
@@ -395,10 +392,7 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 			c.closeTransport()
 			return nil, err
 		}
-		presenceOpts := xmppwire.PresenceOptions{
-			Show: d.Creds.Presence.Show, Status: d.Creds.Presence.Status, Priority: d.Creds.Presence.Priority,
-		}
-		if err := c.Send(ctx, xmppwire.BuildPresenceOptions(presenceOpts)); err != nil {
+		if err := c.Send(ctx, xmppwire.BuildPresenceOptions(d.Creds.Presence)); err != nil {
 			c.closeTransport()
 			return nil, fmt.Errorf("send initial presence: %w", err)
 		}

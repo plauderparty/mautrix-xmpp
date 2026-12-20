@@ -35,9 +35,10 @@ type Config struct {
 	// conversation. Non-positive values use DefaultSyncInitialMessages.
 	SyncInitialMessages int    `yaml:"sync_initial_messages"`
 	UploadService       string `yaml:"upload_service"`
-	// PresenceShow, PresenceStatus and PresencePriority configure the bridge
-	// account's own available XMPP presence. They do not mirror Matrix device
-	// activity and do not change the account's resource connection.
+	// PresenceShow, PresenceStatus and PresencePriority configure the baseline
+	// available XMPP presence. Automatic presence mode follows the owner's
+	// Matrix presence and maps offline/unavailable to XMPP away; the account
+	// stream stays connected. Users can override the mode per Matrix user.
 	PresenceShow     string `yaml:"presence_show"`
 	PresenceStatus   string `yaml:"presence_status"`
 	PresencePriority int    `yaml:"presence_priority"`

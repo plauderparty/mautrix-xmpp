@@ -59,35 +59,35 @@ func NormalizeOptions(opts Options) Options {
 	}
 }
 
-// MatrixAvailability is the presence state learned for the Matrix account
-// owner. It uses protocol-neutral values so features need no Matrix import.
-type MatrixAvailability string
+// MatrixPresence is the protocol-neutral Matrix presence value used both for
+// the owner's observed presence and for ghost presence updates.
+type MatrixPresence string
 
 const (
-	MatrixUnknown     MatrixAvailability = ""
-	MatrixOnline      MatrixAvailability = "online"
-	MatrixUnavailable MatrixAvailability = "unavailable"
-	MatrixOffline     MatrixAvailability = "offline"
+	MatrixPresenceUnknown     MatrixPresence = ""
+	MatrixPresenceOnline      MatrixPresence = "online"
+	MatrixPresenceUnavailable MatrixPresence = "unavailable"
+	MatrixPresenceOffline     MatrixPresence = "offline"
 )
 
-// MatrixState is the last observed presence of one Matrix user.
-type MatrixState struct {
-	Availability MatrixAvailability
-	Status       string
+// NormalizeMatrixPresence validates one Matrix presence value.
+func NormalizeMatrixPresence(raw string) MatrixPresence {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(MatrixPresenceOnline):
+		return MatrixPresenceOnline
+	case string(MatrixPresenceUnavailable):
+		return MatrixPresenceUnavailable
+	case string(MatrixPresenceOffline):
+		return MatrixPresenceOffline
+	default:
+		return MatrixPresenceUnknown
+	}
 }
 
-// NormalizeMatrixAvailability validates one Matrix presence value.
-func NormalizeMatrixAvailability(raw string) MatrixAvailability {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(MatrixOnline):
-		return MatrixOnline
-	case string(MatrixUnavailable):
-		return MatrixUnavailable
-	case string(MatrixOffline):
-		return MatrixOffline
-	default:
-		return MatrixUnknown
-	}
+// MatrixState is a Matrix presence value together with its optional status.
+type MatrixState struct {
+	Presence MatrixPresence
+	Status   string
 }
 
 // OwnPresence computes the XMPP presence to advertise for the account. Matrix
@@ -101,49 +101,33 @@ func OwnPresence(mode Mode, matrix MatrixState, base Options) Options {
 	case ModeOnline:
 		return base
 	default:
-		if matrix.Availability == MatrixUnknown {
+		if matrix.Presence == MatrixPresenceUnknown {
 			return base
 		}
 		opts := base
 		if status := NormalizeStatus(matrix.Status); status != "" {
 			opts.Status = status
 		}
-		if matrix.Availability == MatrixUnavailable || matrix.Availability == MatrixOffline {
+		if matrix.Presence == MatrixPresenceUnavailable || matrix.Presence == MatrixPresenceOffline {
 			opts.Show = "away"
 		}
 		return opts
 	}
 }
 
-// MatrixPresence is a protocol-neutral Matrix presence value.
-type MatrixPresence string
-
-const (
-	MatrixPresenceOnline      MatrixPresence = "online"
-	MatrixPresenceUnavailable MatrixPresence = "unavailable"
-	MatrixPresenceOffline     MatrixPresence = "offline"
-)
-
-// MatrixUpdate is the Matrix presence and status derived from one XMPP roster
-// contact summary.
-type MatrixUpdate struct {
-	Presence MatrixPresence
-	Status   string
-}
-
-// MatrixUpdateFor maps an aggregated XMPP roster summary to Matrix presence.
-// Matrix has no distinct away/dnd states, so all non-available XMPP shows map
-// to unavailable while the XMPP status text remains visible as status_msg.
-func MatrixUpdateFor(summary Summary) MatrixUpdate {
+// MatrixStateForSummary maps an aggregated XMPP roster summary to Matrix
+// presence. Matrix has no distinct away/dnd states, so all non-available XMPP
+// shows map to unavailable while the XMPP status remains visible as status text.
+func MatrixStateForSummary(summary Summary) MatrixState {
 	if !summary.Known || !summary.Online {
-		return MatrixUpdate{Presence: MatrixPresenceOffline}
+		return MatrixState{Presence: MatrixPresenceOffline}
 	}
 	status := NormalizeStatus(summary.Status)
 	switch NormalizeShow(summary.Show) {
 	case "away", "xa", "dnd":
-		return MatrixUpdate{Presence: MatrixPresenceUnavailable, Status: status}
+		return MatrixState{Presence: MatrixPresenceUnavailable, Status: status}
 	default:
-		return MatrixUpdate{Presence: MatrixPresenceOnline, Status: status}
+		return MatrixState{Presence: MatrixPresenceOnline, Status: status}
 	}
 }
 
@@ -155,11 +139,6 @@ type Summary struct {
 	Status        string
 	Priority      int
 	ResourceCount int
-}
-
-// Equal reports whether two summaries represent the same availability.
-func (s Summary) Equal(other Summary) bool {
-	return s == other
 }
 
 // Entry is one bare JID snapshot from the tracker.

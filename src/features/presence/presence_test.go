@@ -85,16 +85,16 @@ func TestParseModeAndOwnPresencePolicy(t *testing.T) {
 		}
 	}
 	base := Options{Show: "chat", Status: "base", Priority: 4}
-	offline := MatrixState{Availability: MatrixOffline, Status: "gone"}
+	offline := MatrixState{Presence: MatrixPresenceOffline, Status: "gone"}
 	got := OwnPresence(ModeAuto, offline, base)
 	if got.Show != "away" || got.Status != "gone" || got.Priority != 4 {
 		t.Fatalf("auto offline = %+v", got)
 	}
-	got = OwnPresence(ModeAuto, MatrixState{Availability: MatrixUnavailable}, base)
+	got = OwnPresence(ModeAuto, MatrixState{Presence: MatrixPresenceUnavailable}, base)
 	if got.Show != "away" || got.Status != "base" {
 		t.Fatalf("auto unavailable = %+v", got)
 	}
-	got = OwnPresence(ModeAuto, MatrixState{Availability: MatrixOnline, Status: "here"}, base)
+	got = OwnPresence(ModeAuto, MatrixState{Presence: MatrixPresenceOnline, Status: "here"}, base)
 	if got.Show != "chat" || got.Status != "here" || got.Priority != 4 {
 		t.Fatalf("auto online = %+v", got)
 	}
@@ -105,13 +105,13 @@ func TestParseModeAndOwnPresencePolicy(t *testing.T) {
 	if got := OwnPresence(ModeOnline, offline, base); got.Show != "chat" || got.Status != "base" {
 		t.Fatalf("online override = %+v", got)
 	}
-	if got := OwnPresence(ModeAway, MatrixState{Availability: MatrixOnline}, base); got.Show != "away" || got.Status != "base" {
+	if got := OwnPresence(ModeAway, MatrixState{Presence: MatrixPresenceOnline}, base); got.Show != "away" || got.Status != "base" {
 		t.Fatalf("away override = %+v", got)
 	}
 }
 
-func TestMatrixUpdateMapping(t *testing.T) {
-	cases := map[Summary]MatrixUpdate{
+func TestMatrixStateMapping(t *testing.T) {
+	cases := map[Summary]MatrixState{
 		{}:            {Presence: MatrixPresenceOffline},
 		{Known: true}: {Presence: MatrixPresenceOffline},
 		{Known: true, Online: true, Show: "chat", Status: "hi"}:  {Presence: MatrixPresenceOnline, Status: "hi"},
@@ -119,14 +119,14 @@ func TestMatrixUpdateMapping(t *testing.T) {
 		{Known: true, Online: true, Show: "dnd"}:                 {Presence: MatrixPresenceUnavailable},
 	}
 	for summary, want := range cases {
-		if got := MatrixUpdateFor(summary); got != want {
-			t.Errorf("MatrixUpdateFor(%+v) = %+v, want %+v", summary, got, want)
+		if got := MatrixStateForSummary(summary); got != want {
+			t.Errorf("MatrixStateForSummary(%+v) = %+v, want %+v", summary, got, want)
 		}
 	}
-	if got := NormalizeMatrixAvailability("unavailable"); got != MatrixUnavailable {
+	if got := NormalizeMatrixPresence("unavailable"); got != MatrixPresenceUnavailable {
 		t.Fatalf("normalize unavailable = %q", got)
 	}
-	if got := NormalizeMatrixAvailability("bogus"); got != MatrixUnknown {
+	if got := NormalizeMatrixPresence("bogus"); got != MatrixPresenceUnknown {
 		t.Fatalf("normalize bogus = %q", got)
 	}
 }

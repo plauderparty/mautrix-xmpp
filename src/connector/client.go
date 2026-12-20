@@ -22,7 +22,6 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/client"
 )
@@ -96,12 +95,10 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 			client.MUCNick = nick
 		}
 	}
+	presenceOpts := c.presenceBaseOptions()
 	dialer := &xmppclient.Dialer{
 		Creds: xmppclient.Credentials{
-			Account: account, Password: string(plain),
-			Presence: xmppclient.PresenceOptions{
-				Show: c.Config.PresenceShow, Status: c.Config.PresenceStatus, Priority: c.Config.PresencePriority,
-			},
+			Account: account, Password: string(plain), Presence: presenceOpts,
 		},
 		Log:   login.Log,
 		Store: &encryptedSessionStore{main: c},
@@ -110,10 +107,8 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 		plain[i] = 0
 	}
 	cfg := engine.Config{
-		Account: account,
-		Presence: presence.Options{
-			Show: c.Config.PresenceShow, Status: c.Config.PresenceStatus, Priority: c.Config.PresencePriority,
-		},
+		Account:                account,
+		Presence:               presenceOpts,
 		InviteBox:              c.box,
 		OMEMOBox:               c.omemoBox,
 		AllowRealJID:           c.Config.AllowRealJID,

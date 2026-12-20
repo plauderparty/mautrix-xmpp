@@ -14,7 +14,6 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 )
@@ -58,11 +57,11 @@ func (c *Connector) presenceBaseOptions() presence.Options {
 	if c == nil {
 		return presence.Options{}
 	}
-	return presence.NormalizeOptions(presence.Options{
+	return presence.Options{
 		Show:     c.Config.PresenceShow,
 		Status:   c.Config.PresenceStatus,
 		Priority: c.Config.PresencePriority,
-	})
+	}
 }
 
 // presenceModeForMXID resolves the per-user automatic/manual presence mode.
@@ -166,8 +165,8 @@ func (c *Connector) cachedMatrixPresence(mxid id.UserID) presence.MatrixState {
 
 func matrixStateFromPresence(raw string, status string) presence.MatrixState {
 	return presence.MatrixState{
-		Availability: presence.NormalizeMatrixAvailability(raw),
-		Status:       status,
+		Presence: presence.NormalizeMatrixPresence(raw),
+		Status:   status,
 	}
 }
 
@@ -201,7 +200,7 @@ func (c *Connector) handleMatrixPresenceEvent(ctx context.Context, evt *event.Ev
 		return
 	}
 	state := matrixStateFromPresence(string(content.Presence), content.StatusMessage)
-	if state.Availability == presence.MatrixUnknown {
+	if state.Presence == presence.MatrixPresenceUnknown {
 		return
 	}
 	user, err := c.br.GetExistingUserByMXID(ctx, evt.Sender)
@@ -347,7 +346,7 @@ func (c *Connector) refreshMatrixPresenceForUser(ctx context.Context, user *brid
 		return false
 	}
 	state := matrixStateFromResponse(resp)
-	if state.Availability == presence.MatrixUnknown {
+	if state.Presence == presence.MatrixPresenceUnknown {
 		return false
 	}
 	c.setMatrixPresenceState(ctx, user, state)
@@ -454,7 +453,7 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 			sources = make(map[string]presence.Summary)
 			c.rosterSources[uid] = sources
 		}
-		if current, ok := sources[source]; ok && current.Equal(summary) {
+		if current, ok := sources[source]; ok && current == summary {
 			c.rosterPresenceMu.Unlock()
 			return
 		}
@@ -491,7 +490,7 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 	if !chosen.Online {
 		return rosterPresenceTarget{Presence: event.PresenceOffline}
 	}
-	update := presence.MatrixUpdateFor(chosen)
+	update := presence.MatrixStateForSummary(chosen)
 	return rosterPresenceTarget{Presence: event.Presence(update.Presence), Status: update.Status}
 }
 
@@ -615,17 +614,5 @@ func (c *Connector) clearRosterPresenceForLogin(source string) {
 	select {
 	case c.rosterPresenceWake <- struct{}{}:
 	default:
-	}
-}
-
-// presenceModeLabelKey returns the localized description for a mode value.
-func presenceModeLabelKey(mode presence.Mode) i18n.Key {
-	switch normalizePresenceMode(mode) {
-	case presence.ModeOnline:
-		return i18n.KeyPresenceModeOnline
-	case presence.ModeAway:
-		return i18n.KeyPresenceModeAway
-	default:
-		return i18n.KeyPresenceModeAuto
 	}
 }

@@ -51,6 +51,55 @@ func newSQLStore(t *testing.T) (*SQLStore, *dbutil.Database) {
 	return s, db
 }
 
+func TestSchemaBaselineIsVersionOne(t *testing.T) {
+	ctx := context.Background()
+	s := New(openTestDB(t), zerolog.Nop())
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("create v1 schema: %v", err)
+	}
+	if err := s.Upgrade(ctx); err != nil {
+		t.Fatalf("repeat v1 schema upgrade: %v", err)
+	}
+	var version, compat int
+	if err := s.QueryRow(ctx, `SELECT version, compat FROM mautrix_xmpp_version`).Scan(&version, &compat); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if version != 1 || compat != 1 {
+		t.Fatalf("schema version = %d/%d, want 1/1", version, compat)
+	}
+	for _, table := range []string{
+		"mautrix_xmpp_outbox",
+		"mautrix_xmpp_seen",
+		"mautrix_xmpp_bridge_origins",
+		"mautrix_xmpp_mucs",
+		"mautrix_xmpp_refs",
+		"mautrix_xmpp_cursors",
+		"mautrix_xmpp_inbox",
+		"mautrix_xmpp_caps",
+		"mautrix_xmpp_invites",
+		"mautrix_xmpp_stream_sessions",
+		"mautrix_xmpp_omemo_accounts",
+		"mautrix_xmpp_omemo_prepared",
+		"mautrix_xmpp_omemo_chats",
+		"mautrix_xmpp_blocks",
+		"mautrix_xmpp_contacts",
+		"mautrix_xmpp_spaces",
+		"mautrix_xmpp_channels",
+		"mautrix_xmpp_cleanup_jobs",
+		"mautrix_xmpp_deferred_inbound",
+		"mautrix_xmpp_decision_request",
+		"mautrix_xmpp_user_preference",
+	} {
+		exists, err := s.TableExists(ctx, table)
+		if err != nil {
+			t.Fatalf("check table %s: %v", table, err)
+		}
+		if !exists {
+			t.Errorf("v1 schema is missing table %s", table)
+		}
+	}
+}
+
 var (
 	acct  = identity.MustParseJID("me@example.com")
 	other = identity.MustParseJID("other@example.com")
@@ -273,145 +322,6 @@ func TestSQLDedupKeysUsePortableStorageEncoding(t *testing.T) {
 	}
 	if first, err := s.Claim(ctx, nulKeys, now); err != nil || first {
 		t.Fatalf("committed duplicate accepted: first=%v err=%v", first, err)
-	}
-}
-
-func TestSeenStorageKeyMigrationPreservesDedupState(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "store-v1.db")
-	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.SetMaxOpenConns(1)
-	db, err := dbutil.NewWithDB(raw, "sqlite")
-	if err != nil {
-		_ = raw.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (1, 1)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_seen (
-		dedup_key TEXT PRIMARY KEY,
-		state SMALLINT NOT NULL,
-		updated_at BIGINT NOT NULL,
-		account TEXT NOT NULL DEFAULT '',
-		portal TEXT NOT NULL DEFAULT ''
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	committed := "kalle@arkon.space\x00dm:peer@example.com\x00message\x00origin:peer@example.com/phone:origin-1"
-	pending := "kalle@arkon.space\x00dm:peer@example.com\x00message\x00stanza:example.com:sid-1"
-	now := time.Unix(2000, 0).UTC()
-	for _, row := range []storedSeenKey{
-		{key: committed, state: 2, updatedAt: timeToDB(now), account: "kalle@arkon.space", portal: "dm:peer@example.com"},
-		{key: pending, state: 1, updatedAt: timeToDB(now.Add(time.Second)), account: "kalle@arkon.space", portal: "dm:peer@example.com"},
-	} {
-		if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_seen (dedup_key, state, updated_at, account, portal)
-			VALUES ($1, $2, $3, $4, $5)`, row.key, row.state, row.updatedAt, row.account, row.portal); err != nil {
-			t.Fatalf("insert v1 dedup row: %v", err)
-		}
-	}
-
-	s := New(db, zerolog.Nop())
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("upgrade v1 dedup keys: %v", err)
-	}
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("second upgrade failed: %v", err)
-	}
-	rows, err := s.Query(ctx, `SELECT dedup_key, state, updated_at, account, portal FROM mautrix_xmpp_seen ORDER BY state`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var migrated []storedSeenKey
-	for rows.Next() {
-		var row storedSeenKey
-		if err := rows.Scan(&row.key, &row.state, &row.updatedAt, &row.account, &row.portal); err != nil {
-			t.Fatal(err)
-		}
-		migrated = append(migrated, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(migrated) != 2 {
-		t.Fatalf("migrated %d rows, want 2", len(migrated))
-	}
-	if migrated[0].key != seenStorageKey(pending) || migrated[0].state != 1 ||
-		migrated[0].updatedAt != timeToDB(now.Add(time.Second)) ||
-		migrated[0].account != "kalle@arkon.space" || migrated[0].portal != "dm:peer@example.com" {
-		t.Fatalf("pending row not preserved: %+v", migrated[0])
-	}
-	if migrated[1].key != seenStorageKey(committed) || migrated[1].state != 2 ||
-		migrated[1].updatedAt != timeToDB(now) ||
-		migrated[1].account != "kalle@arkon.space" || migrated[1].portal != "dm:peer@example.com" {
-		t.Fatalf("committed row not preserved: %+v", migrated[1])
-	}
-	for _, row := range migrated {
-		if strings.ContainsRune(row.key, '\x00') || !utf8.ValidString(row.key) {
-			t.Fatalf("migrated dedup key is not PostgreSQL-safe UTF-8: %q", row.key)
-		}
-	}
-	if seen, err := s.HasSeen(ctx, []string{committed}); err != nil || !seen {
-		t.Fatalf("migrated committed key not seen: seen=%v err=%v", seen, err)
-	}
-	if seen, err := s.HasSeen(ctx, []string{pending}); err != nil || seen {
-		t.Fatalf("migrated pending key reported seen: seen=%v err=%v", seen, err)
-	}
-	if err := s.Commit(ctx, []string{pending}); err != nil {
-		t.Fatalf("commit migrated pending key: %v", err)
-	}
-	if first, err := s.Claim(ctx, []string{committed}, now); err != nil || first {
-		t.Fatalf("migrated committed key dedup failed: first=%v err=%v", first, err)
-	}
-	for _, table := range []string{"mautrix_xmpp_omemo_accounts", "mautrix_xmpp_omemo_prepared", "mautrix_xmpp_omemo_chats"} {
-		exists, err := s.TableExists(ctx, table)
-		if err != nil || !exists {
-			t.Fatalf("upgrade from v1 did not create %s: exists=%v err=%v", table, exists, err)
-		}
-	}
-}
-
-func TestSchemaV3RepairsV2DatabaseMissingOMEMOTables(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "store-v2.db")
-	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.SetMaxOpenConns(1)
-	db, err := dbutil.NewWithDB(raw, "sqlite")
-	if err != nil {
-		_ = raw.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (2, 2)`); err != nil {
-		t.Fatal(err)
-	}
-	s := New(db, zerolog.Nop())
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("upgrade broken v2 database: %v", err)
-	}
-	for _, table := range []string{"mautrix_xmpp_omemo_accounts", "mautrix_xmpp_omemo_prepared", "mautrix_xmpp_omemo_chats"} {
-		exists, err := s.TableExists(ctx, table)
-		if err != nil || !exists {
-			t.Fatalf("v2 repair did not create %s: exists=%v err=%v", table, exists, err)
-		}
-	}
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("repeat upgrade failed: %v", err)
 	}
 }
 
@@ -962,38 +872,5 @@ func TestSQLBlockStatesPersistAndCleanup(t *testing.T) {
 	}
 	if entries, err := s.ListBlockStates(ctx, other); err != nil || len(entries) != 1 {
 		t.Fatalf("account cleanup removed another account's block: %#v, %v", entries, err)
-	}
-}
-
-func TestSchemaV4CreatesBlockTableFromV3(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "store-v3.db")
-	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.SetMaxOpenConns(1)
-	db, err := dbutil.NewWithDB(raw, "sqlite")
-	if err != nil {
-		_ = raw.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(ctx, `CREATE TABLE mautrix_xmpp_version (version INTEGER, compat INTEGER)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, `INSERT INTO mautrix_xmpp_version (version, compat) VALUES (3, 3)`); err != nil {
-		t.Fatal(err)
-	}
-	s := New(db, zerolog.Nop())
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("upgrade v3 database: %v", err)
-	}
-	exists, err := s.TableExists(ctx, "mautrix_xmpp_blocks")
-	if err != nil || !exists {
-		t.Fatalf("v4 migration did not create block table: exists=%v err=%v", exists, err)
-	}
-	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("repeat upgrade failed: %v", err)
 	}
 }

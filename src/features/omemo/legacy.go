@@ -18,6 +18,7 @@ import (
 	"go.mau.fi/libsignal/protocol"
 	"go.mau.fi/libsignal/serialize"
 	"go.mau.fi/libsignal/session"
+	"go.mau.fi/libsignal/signalerror"
 	"go.mau.fi/libsignal/state/record"
 	"go.mau.fi/libsignal/util/optional"
 	"golang.org/x/crypto/curve25519"
@@ -730,11 +731,28 @@ func LegacyPreKeyIdentity(raw []byte) ([]byte, error) {
 	return append([]byte(nil), serialized[1:]...), nil
 }
 
+// LegacyDecryptResult carries authenticated legacy key material and whether the
+// message consumed a one-time prekey. Callers use ConsumedPreKey to republish a
+// replenished bundle even when an existing device starts a replacement session.
+type LegacyDecryptResult struct {
+	KeyMaterial    []byte
+	ConsumedPreKey bool
+}
+
 // LegacyDecryptKeyMaterial decrypts a key entry. The returned key material is
 // 32 bytes (key+tag) or 16 bytes for a key transport element.
 func (a *Account) LegacyDecryptKeyMaterial(peer string, device uint32, raw []byte, preKey bool, now int64) ([]byte, error) {
+	result, err := a.LegacyDecryptKeyMaterialResult(peer, device, raw, preKey, now)
+	return result.KeyMaterial, err
+}
+
+// LegacyDecryptKeyMaterialResult decrypts a key entry and reports whether it
+// consumed a one-time prekey. State is committed only after successful
+// authentication.
+func (a *Account) LegacyDecryptKeyMaterialResult(peer string, device uint32, raw []byte, preKey bool, now int64) (LegacyDecryptResult, error) {
+	var out LegacyDecryptResult
 	if a.Legacy == nil {
-		return nil, errors.New("legacy OMEMO state is not initialized")
+		return out, errors.New("legacy OMEMO state is not initialized")
 	}
 	store := newLegacyStore(a.Legacy)
 	builder := session.NewBuilder(store, store, store, store, legacyAddress(peer, device), legacySerializer)
@@ -744,41 +762,60 @@ func (a *Account) LegacyDecryptKeyMaterial(peer string, device uint32, raw []byt
 	if preKey {
 		msg, parseErr := protocol.NewPreKeySignalMessageFromBytes(raw, legacySerializer.PreKeySignalMessage, legacySerializer.SignalMessage)
 		if parseErr != nil {
-			return nil, fmt.Errorf("%w: legacy prekey message", ErrMalformed)
+			return out, fmt.Errorf("%w: legacy prekey message", ErrMalformed)
 		}
 		if msg.IdentityKey() == nil || msg.BaseKey() == nil || msg.WhisperMessage() == nil ||
 			msg.WhisperMessage().SenderRatchetKey() == nil ||
 			!validLegacyPublicKey(msg.IdentityKey().Serialize()) || !validLegacyPublicKey(msg.BaseKey().Serialize()) ||
 			!validLegacyPublicKey(msg.WhisperMessage().SenderRatchetKey().Serialize()) {
-			return nil, fmt.Errorf("%w: legacy prekey keys", ErrMalformed)
+			return out, fmt.Errorf("%w: legacy prekey keys", ErrMalformed)
 		}
 		plaintext, err = cipher.DecryptMessage(context.Background(), msg)
 	} else {
 		msg, parseErr := protocol.NewSignalMessageFromBytes(raw, legacySerializer.SignalMessage)
 		if parseErr != nil {
-			return nil, fmt.Errorf("%w: legacy message", ErrMalformed)
+			return out, fmt.Errorf("%w: legacy message", ErrMalformed)
 		}
 		if msg.SenderRatchetKey() == nil || !validLegacyPublicKey(msg.SenderRatchetKey().Serialize()) {
-			return nil, fmt.Errorf("%w: legacy ratchet key", ErrMalformed)
+			return out, fmt.Errorf("%w: legacy ratchet key", ErrMalformed)
 		}
 		if !a.LegacyHasSession(peer, device) {
-			return nil, ErrNoSession
+			return out, ErrNoSession
 		}
 		plaintext, err = cipher.Decrypt(context.Background(), msg)
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return nil, err
+			return out, err
 		}
-		return nil, fmt.Errorf("%w: legacy ratchet decryption", ErrMalformed)
+		return out, classifyLegacyDecryptError(err)
 	}
 	if len(plaintext) != 32 && len(plaintext) != 16 {
-		return nil, fmt.Errorf("%w: legacy key material length", ErrMalformed)
+		return out, fmt.Errorf("%w: legacy key material length", ErrMalformed)
 	}
+	out.ConsumedPreKey = len(store.removed) > 0
 	if err := store.commit(); err != nil {
-		return nil, err
+		return LegacyDecryptResult{}, err
 	}
-	return plaintext, nil
+	out.KeyMaterial = plaintext
+	return out, nil
+}
+
+// classifyLegacyDecryptError maps libsignal failures onto the protocol-neutral
+// OMEMO errors consumed by engine policy and logging.
+func classifyLegacyDecryptError(err error) error {
+	switch {
+	case errors.Is(err, signalerror.ErrOldCounter):
+		return fmt.Errorf("%w: legacy ratchet duplicate", ErrDuplicate)
+	case errors.Is(err, signalerror.ErrNoSessionForUser):
+		return fmt.Errorf("%w: legacy ratchet session", ErrNoSession)
+	case errors.Is(err, signalerror.ErrNoOneTimeKeyFound), errors.Is(err, signalerror.ErrNoSignedPreKey):
+		return fmt.Errorf("%w: %w", ErrUnknownPreKey, err)
+	case errors.Is(err, signalerror.ErrUntrustedIdentity):
+		return fmt.Errorf("%w: %w", ErrUntrusted, err)
+	default:
+		return fmt.Errorf("%w: legacy ratchet decryption: %v", ErrMalformed, err)
+	}
 }
 
 // LegacyDeleteSession forgets a peer device session.

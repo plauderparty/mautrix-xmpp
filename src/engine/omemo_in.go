@@ -288,10 +288,16 @@ func errorCategory(err error) string {
 		return "not_for_us"
 	case errors.Is(err, omemo.ErrNoSession):
 		return "no_session"
+	case errors.Is(err, omemo.ErrUnknownPreKey):
+		return "unknown_prekey"
 	case errors.Is(err, omemo.ErrIdentityChanged):
 		return "identity_changed"
 	case errors.Is(err, omemo.ErrUntrusted):
 		return "untrusted"
+	case errors.Is(err, omemo.ErrTooManySkipped):
+		return "too_many_skipped"
+	case errors.Is(err, omemo.ErrMalformed):
+		return "malformed"
 	default:
 		return "decrypt_failed"
 	}

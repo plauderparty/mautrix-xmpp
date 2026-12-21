@@ -174,7 +174,10 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 					return nil
 				}
 			} else if found && parseErr != nil {
-				e.log.Debug().Msg("Encrypted OMEMO stanza was not decryptable; showing placeholder")
+				e.log.Debug().
+					Str("error_type", errorCategory(parseErr)).
+					Bool("is_mam", info.MAM).
+					Msg("Encrypted OMEMO stanza could not be decoded; showing placeholder")
 			}
 		}
 	}

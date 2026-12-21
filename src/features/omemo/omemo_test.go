@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
+
+	"go.mau.fi/libsignal/signalerror"
 )
 
 type repeatReader struct {
@@ -276,6 +279,73 @@ func TestLegacyRoundTrip(t *testing.T) {
 	after, _ := bob.Marshal()
 	if !bytes.Equal(before, after) {
 		t.Fatal("failed legacy decrypt changed state")
+	}
+}
+
+func TestLegacyDecryptResultAndErrorClassification(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	alice, err := NewAccount(311, now, &repeatReader{seed: 91})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := NewAccount(312, now, &repeatReader{seed: 92})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.EnsureLegacy(now.Unix(), 30*24*time.Hour, &repeatReader{seed: 93}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.EnsureLegacy(now.Unix(), 30*24*time.Hour, &repeatReader{seed: 94}); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := bob.LegacyBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.LegacyBuildActiveSession("bob@example.org", bob.DeviceID, bundle, now.Unix(), &repeatReader{seed: 95}); err != nil {
+		t.Fatal(err)
+	}
+	keyMaterial := bytes.Repeat([]byte{0x55}, 32)
+	wire, prekey, err := alice.LegacyEncryptKeyMaterial("bob@example.org", bob.DeviceID, keyMaterial, now.Unix())
+	if err != nil || !prekey {
+		t.Fatalf("encrypt legacy: prekey=%v err=%v", prekey, err)
+	}
+	before, _ := bob.Marshal()
+	result, err := bob.LegacyDecryptKeyMaterialResult("alice@example.org", alice.DeviceID, wire, prekey, now.Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(result.KeyMaterial, keyMaterial) || !result.ConsumedPreKey {
+		t.Fatalf("legacy result = %+v", result)
+	}
+	afterFirst, _ := bob.Marshal()
+	if _, err := bob.LegacyDecryptKeyMaterialResult("alice@example.org", alice.DeviceID, wire, prekey, now.Unix()); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("duplicate legacy decrypt error = %v, want ErrDuplicate", err)
+	}
+	afterDuplicate, _ := bob.Marshal()
+	if !bytes.Equal(afterFirst, afterDuplicate) || bytes.Equal(before, afterDuplicate) {
+		t.Fatal("legacy duplicate changed stored state")
+	}
+
+	cases := []struct {
+		name string
+		in   error
+		want error
+	}{
+		{"duplicate", signalerror.ErrOldCounter, ErrDuplicate},
+		{"no session", signalerror.ErrNoSessionForUser, ErrNoSession},
+		{"one-time prekey", signalerror.ErrNoOneTimeKeyFound, ErrUnknownPreKey},
+		{"signed prekey", signalerror.ErrNoSignedPreKey, ErrUnknownPreKey},
+		{"untrusted", signalerror.ErrUntrustedIdentity, ErrUntrusted},
+		{"authentication", errors.New("bad mac"), ErrMalformed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyLegacyDecryptError(tc.in)
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("classified error = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

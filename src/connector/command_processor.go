@@ -92,6 +92,11 @@ func (p *connectorCommandProcessor) Handle(ctx context.Context, roomID id.RoomID
 	if p == nil || p.inner == nil {
 		return
 	}
+	if p.conn != nil && p.conn.decisions != nil &&
+		p.conn.decisions.handleBotMessage(ctx, roomID, eventID, user, message) {
+		sendCommandStatusSuccess(ctx, p.conn, roomID, eventID, user)
+		return
+	}
 	if user != nil && !p.allowCommand(user.MXID) {
 		if p.conn != nil && p.conn.br != nil {
 			p.conn.br.Log.Debug().
@@ -99,11 +104,6 @@ func (p *connectorCommandProcessor) Handle(ctx context.Context, roomID id.RoomID
 				Stringer("room_id", roomID).
 				Msg("Dropping command due to rate limit")
 		}
-		sendCommandStatusSuccess(ctx, p.conn, roomID, eventID, user)
-		return
-	}
-	if p.conn != nil && p.conn.decisions != nil &&
-		p.conn.decisions.handleBotMessage(ctx, roomID, eventID, user, message) {
 		sendCommandStatusSuccess(ctx, p.conn, roomID, eventID, user)
 		return
 	}

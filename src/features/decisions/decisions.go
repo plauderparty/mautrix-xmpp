@@ -34,6 +34,10 @@ type Request struct {
 // return requests in creation order so a room can present one choice at a time.
 type Store interface {
 	PutDecisionRequest(ctx context.Context, req Request) error
+	// ReplaceDecisionRequest atomically changes an existing request's payload
+	// and resets its presentation state while preserving its identity and
+	// ordering. The request must already exist.
+	ReplaceDecisionRequest(ctx context.Context, req Request) error
 	DeleteDecisionRequest(ctx context.Context, id string) error
 	ListDecisionRequestsForScope(ctx context.Context, owner, scope string) ([]Request, error)
 	PresentedDecisionRequestInRoom(ctx context.Context, owner, room string) (*Request, error)

@@ -80,7 +80,7 @@ func (h *omemoDecisionHandler) CaptureFailure(ctx context.Context, client *XMPPC
 			JID: status.JID, Protocol: status.Protocol, DeviceID: status.DeviceID, Fingerprint: status.Fingerprint,
 		})
 	}
-	devices, err = normalizeOMEMODecisionDevices(devices)
+	devices, err = normalizeOMEMODecisionDevices(devices, 0)
 	if err != nil || len(devices) == 0 {
 		return nil
 	}
@@ -105,7 +105,7 @@ func (h *omemoDecisionHandler) CaptureFailure(ctx context.Context, client *XMPPC
 // normalizeOMEMODecisionDevices validates a prompt snapshot and returns it in
 // a stable order. A prompt always targets one bare peer and unique
 // protocol/device pairs.
-func normalizeOMEMODecisionDevices(in []omemoDecisionDevice) ([]omemoDecisionDevice, error) {
+func normalizeOMEMODecisionDevices(in []omemoDecisionDevice, maxDevices int) ([]omemoDecisionDevice, error) {
 	if len(in) == 0 {
 		return nil, errors.New("OMEMO decision payload is empty")
 	}
@@ -140,7 +140,7 @@ func normalizeOMEMODecisionDevices(in []omemoDecisionDevice) ([]omemoDecisionDev
 		device.JID = jid
 		out = append(out, device)
 	}
-	if len(out) > maxOMEMODecisionDevices {
+	if maxDevices > 0 && len(out) > maxDevices {
 		return nil, errors.New("OMEMO decision payload has too many devices")
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -160,7 +160,7 @@ func decodeOMEMODecision(req *decisions.Request) (*omemoDecisionPayload, error) 
 	if err := json.Unmarshal(req.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode OMEMO decision payload: %w", err)
 	}
-	normalized, err := normalizeOMEMODecisionDevices(payload.Devices)
+	normalized, err := normalizeOMEMODecisionDevices(payload.Devices, maxOMEMODecisionDevices)
 	if err != nil {
 		return nil, err
 	}

@@ -522,8 +522,19 @@ func TestDecisionInSharedRoomUsesPrivateBotChatAndOneDecision(t *testing.T) {
 	if tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$help:test", client.UserLogin.User, "omemo trust peer@example.org 91 omemo2 me@example.com") {
 		t.Fatal("command was swallowed while a decision was pending")
 	}
-	if !tb.connector.decisions.handleBotMessage(tb.ctx, "!management:test", "$yes-bot:test", client.UserLogin.User, "all") {
-		t.Fatal("all answer in bot chat was not handled")
+	inner := &countingCommandProcessor{}
+	tb.bridge.Commands = inner
+	tb.connector.commandNow = func() time.Time { return time.Unix(1700000000, 0) }
+	tb.connector.InstallCommandHooks()
+	tb.bridge.Commands.Handle(tb.ctx, "!management:test", "$cmd:test", client.UserLogin.User, "help", "")
+	if inner.Count() != 1 {
+		t.Fatalf("prefixed command while a decision was pending was forwarded %d times, want 1", inner.Count())
+	}
+	// Answers are not commands and must not be swallowed just because a
+	// command from the same user was handled within the rate-limit window.
+	tb.bridge.Commands.Handle(tb.ctx, "!management:test", "$yes-bot:test", client.UserLogin.User, "all", "")
+	if inner.Count() != 1 {
+		t.Fatalf("decision answer was forwarded as a command: count=%d", inner.Count())
 	}
 	devices, err := client.Engine.OMEMODevices(tb.ctx)
 	if err != nil {

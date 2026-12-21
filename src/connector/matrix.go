@@ -61,12 +61,12 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	default:
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixUnsupportedMessage, nil)))
 	}
-	if err := c.acceptDirectContact(ctx, chat); err != nil {
-		return nil, err
-	}
 	body := msg.Content.Body
 	if body == "" {
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixEmptyBody, nil)))
+	}
+	if err := c.acceptDirectContact(ctx, chat); err != nil {
+		return nil, err
 	}
 	if msg.Content.MsgType == event.MsgEmote {
 		body = "* " + body

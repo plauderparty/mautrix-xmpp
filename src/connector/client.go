@@ -490,6 +490,13 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 				return nil, err
 			}
 		}
+		if portal.MXID != "" && portal.MessageRequest {
+			portal.MessageRequest = false
+			if err := portal.Save(ctx); err != nil {
+				return nil, err
+			}
+			portal.UpdateBridgeInfo(ctx)
+		}
 		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: key, PortalInfo: info}
 	}
 	return resp, nil

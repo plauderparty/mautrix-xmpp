@@ -25,6 +25,20 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
+// queueRemoteEvent reports a synchronous queue failure back to the engine so
+// the durable inbound claim is released and retried instead of being committed
+// for an event bridgev2 never accepted.
+func (c *XMPPClient) queueRemoteEvent(evt bridgev2.RemoteEvent) error {
+	result := c.Main.br.QueueRemoteEvent(c.UserLogin, evt)
+	if result.Success || result.Ignored {
+		return nil
+	}
+	if result.Error != nil {
+		return result.Error
+	}
+	return errors.New("bridge rejected inbound XMPP event")
+}
+
 // HandleEvent is the engine sink. Returning nil means bridgev2 accepted the
 // event for durable processing; the engine may then commit its dedup claim.
 func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error {
@@ -113,7 +127,9 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			ID:                 networkid.MessageID(ev.RemoteID),
 			ConvertMessageFunc: c.convertMessage,
 		}
-		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
+		if err := c.queueRemoteEvent(msg); err != nil {
+			return err
+		}
 	case messaging.EventEdit:
 		target, err := c.resolveTarget(ctx, ev, ev.Replaces, true)
 		if err != nil || target == "" {
@@ -124,14 +140,18 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			EventMeta: meta, Data: ev, ID: networkid.MessageID(ev.RemoteID), TargetMessage: target,
 			ConvertEditFunc: c.convertEdit,
 		}
-		c.Main.br.QueueRemoteEvent(c.UserLogin, msg)
+		if err := c.queueRemoteEvent(msg); err != nil {
+			return err
+		}
 	case messaging.EventRetraction:
 		target, err := c.resolveTarget(ctx, ev, ev.Retracts, true)
 		if err != nil || target == "" {
 			return err
 		}
 		meta.Type = bridgev2.RemoteEventMessageRemove
-		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.MessageRemove{EventMeta: meta, TargetMessage: target})
+		if err := c.queueRemoteEvent(&simplevent.MessageRemove{EventMeta: meta, TargetMessage: target}); err != nil {
+			return err
+		}
 	case messaging.EventReactions:
 		target, err := c.resolveTarget(ctx, ev, ev.ReactsTo, false)
 		if err != nil || target == "" {
@@ -152,25 +172,31 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 				},
 			},
 		}
-		c.Main.br.QueueRemoteEvent(c.UserLogin, sync)
+		if err := c.queueRemoteEvent(sync); err != nil {
+			return err
+		}
 	case messaging.EventReceipt, messaging.EventReadMarker:
 		target, err := c.resolveTarget(ctx, ev, ev.ReceiptFor, false)
 		if err != nil || target == "" {
 			return err
 		}
 		meta.Type = bridgev2.RemoteEventReadReceipt
-		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.Receipt{
+		if err := c.queueRemoteEvent(&simplevent.Receipt{
 			EventMeta: meta, LastTarget: target, ReadUpTo: ev.Timestamp,
-		})
+		}); err != nil {
+			return err
+		}
 	case messaging.EventTyping:
 		meta.Type = bridgev2.RemoteEventTyping
 		timeout := time.Duration(0)
 		if ev.Typing {
 			timeout = 10 * time.Second
 		}
-		c.Main.br.QueueRemoteEvent(c.UserLogin, &simplevent.Typing{
+		if err := c.queueRemoteEvent(&simplevent.Typing{
 			EventMeta: meta, Timeout: timeout, Type: bridgev2.TypingTypeText,
-		})
+		}); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported inbound XMPP event kind %q", ev.Kind)
 	}

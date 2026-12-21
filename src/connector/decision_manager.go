@@ -286,7 +286,11 @@ func (m *decisionManager) presentRoomLocked(ctx context.Context, user *bridgev2.
 		return nil, fmt.Errorf("unknown decision kind %q", next.Kind)
 	}
 	body := handler.Prompt(ctx, user, next, inBotRoom, false)
-	eventID, err := m.sendMessage(ctx, roomID, body, "xmpp-decision-"+next.ID)
+	// Retries of the same presentation keep a stable transaction ID, while a
+	// changed payload or destination uses a new one so Matrix cannot return a
+	// previously delivered prompt.
+	txID := "xmpp-decision-" + next.ID + "-" + identity.StableID(next.DestinationRoom, string(next.Payload))[:16]
+	eventID, err := m.sendMessage(ctx, roomID, body, txID)
 	if err != nil {
 		if !inBotRoom {
 			if dest, ok := m.privateBotRoom(ctx, user); ok {
@@ -345,25 +349,31 @@ func (m *decisionManager) reconcileLocked(ctx context.Context, user *bridgev2.Us
 			keep = append(keep, req)
 			continue
 		}
-		if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
+		if len(update.NewPayload) == 0 {
+			if err := store.DeleteDecisionRequest(ctx, req.ID); err != nil {
+				return nil, false, err
+			}
+			room := id.RoomID(req.DestinationRoom)
+			_ = m.editPrompt(ctx, room, req.PromptEventID, update.RetiredReason, "retire")
+			continue
+		}
+		replacement := req
+		replacement.Payload = update.NewPayload
+		replacement.Presented = false
+		replacement.PromptEventID = ""
+		// Update the decision in place so a failed write cannot erase the
+		// existing gate before its replacement is durable.
+		if err := store.ReplaceDecisionRequest(ctx, replacement); err != nil {
 			return nil, false, err
 		}
+		keep = append(keep, replacement)
+		replaced = true
 		room := id.RoomID(req.DestinationRoom)
 		_ = m.editPrompt(ctx, room, req.PromptEventID, update.RetiredReason, "retire")
-		if len(update.NewPayload) > 0 {
-			replacement := req
-			replacement.Payload = update.NewPayload
-			replacement.Presented = false
-			replacement.PromptEventID = ""
-			if err := store.PutDecisionRequest(ctx, replacement); err == nil {
-				keep = append(keep, replacement)
-				replaced = true
-			}
-		}
 		// Present a replacement only if the user was already looking at this
 		// prompt. A queued decision must not appear merely because another
 		// decision was retired.
-		if room != "" && req.Presented && len(update.NewPayload) > 0 {
+		if room != "" && req.Presented {
 			touched[room] = struct{}{}
 		}
 	}
@@ -598,7 +608,8 @@ func (m *decisionManager) gatePortal(ctx context.Context, client *XMPPClient, po
 	defer m.mu.Unlock()
 	reqs, err := m.requestsForChatLocked(ctx, owner, client.Account.Bare().String(), chat)
 	if err != nil {
-		return false, nil
+		client.UserLogin.Log.Warn().Err(err).Msg("Failed to load pending decisions")
+		return true, decisionFailureError(m.connector.text(ctx, owner, i18n.KeyDecisionReconcileFailedError, nil))
 	}
 	lang := m.connector.effectiveLanguageForUser(ctx, owner)
 	if len(reqs) == 0 {
@@ -723,14 +734,21 @@ func (m *decisionManager) captureFailure(ctx context.Context, client *XMPPClient
 			}
 		}
 		var persistErr error
-		for _, old := range existing {
-			if err := store.DeleteDecisionRequest(ctx, old.ID); err != nil {
-				persistErr = err
-				break
-			}
+		if same != nil {
+			persistErr = store.ReplaceDecisionRequest(ctx, requests[i])
+		} else {
+			persistErr = store.PutDecisionRequest(ctx, requests[i])
 		}
 		if persistErr == nil {
-			persistErr = store.PutDecisionRequest(ctx, requests[i])
+			for _, old := range existing {
+				if old.ID == requests[i].ID {
+					continue
+				}
+				if err := store.DeleteDecisionRequest(ctx, old.ID); err != nil {
+					persistErr = err
+					break
+				}
+			}
 		}
 		if persistErr != nil {
 			client.UserLogin.Log.Warn().Err(persistErr).Msg("Failed to persist decision")

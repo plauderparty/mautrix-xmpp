@@ -139,6 +139,8 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 	if c.UserLogin == nil || c.UserLogin.User == nil {
 		return errors.New("cannot deliver OMEMO notice without a Matrix user")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	roomID, ok := c.Main.decisions.privateBotRoom(ctx, c.UserLogin.User)
 	if !ok {
 		return errors.New("no private bridge bot chat is available for the OMEMO notice")

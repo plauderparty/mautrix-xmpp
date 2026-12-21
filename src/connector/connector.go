@@ -163,6 +163,7 @@ func (c *Connector) GetConfig() (example string, data any, upgrader up.Upgrader)
 func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "encryption_key_file")
 	helper.Copy(up.Str, "language")
+	helper.Copy(up.Str, "upload_service")
 	helper.Copy(up.Bool, "allow_http_attachments")
 	helper.Copy(up.Bool, "allow_real_jid")
 	helper.Copy(up.Bool, "auto_receipts")

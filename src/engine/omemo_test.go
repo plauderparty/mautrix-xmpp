@@ -1138,10 +1138,26 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 		stB, _ = engB.OMEMOStatus(context.Background())
 		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
 	})
-	server.mu.Lock()
-	delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
-	delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
-	server.mu.Unlock()
+	clearOMEMO2Lists := func() {
+		server.mu.Lock()
+		delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
+		delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+		server.mu.Unlock()
+	}
+	clearOMEMO2Lists()
+	legacyBundlePayload := func() string {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		node := server.nodes[peer.String()][xmppwire.LegacyBundleNode(stB.DeviceID)]
+		if node == nil || node["current"] == nil {
+			return ""
+		}
+		raw, err := xmppwire.EncodeXML(node["current"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
 	send := func(origin, body string) string {
 		t.Helper()
 		job, err := engA.Enqueue(context.Background(), &messaging.Event{
@@ -1153,6 +1169,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 		}
 		return job
 	}
+	initialBundle := legacyBundlePayload()
 	firstJob := send("legacy-duplicate-1", "first legacy message")
 	waitFor(t, 2*time.Second, "untrusted legacy device blocks first send", func() bool {
 		j, err := storeA.Get(context.Background(), firstJob)
@@ -1163,6 +1180,15 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 	}
 	send("legacy-duplicate-2", "first legacy message")
 	waitFor(t, 3*time.Second, "bob decrypts first legacy message", func() bool { return sinkB.count() == 1 })
+	// The prekey-triggered bootstrap republishes OMEMO 2 device lists. Wait
+	// for it and force the follow-up messages back onto legacy OMEMO.
+	waitFor(t, 3*time.Second, "legacy bundle refreshed after first prekey use", func() bool {
+		return legacyBundlePayload() != initialBundle
+	})
+	if err := engB.bootstrapOMEMO(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	clearOMEMO2Lists()
 
 	server.mu.Lock()
 	var sent *xmppwire.Element
@@ -1231,6 +1257,107 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 	}
 	if events[0].Body != "first legacy message" || events[1].Body != "second legacy message" {
 		t.Fatalf("legacy bodies = %q, %q", events[0].Body, events[1].Body)
+	}
+}
+
+func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, _, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	clearOMEMO2Lists := func() {
+		server.mu.Lock()
+		delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
+		delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+		server.mu.Unlock()
+	}
+	clearOMEMO2Lists()
+
+	publishedLegacyBundle := func() string {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		node := server.nodes[peer.String()][xmppwire.LegacyBundleNode(stB.DeviceID)]
+		if node == nil || node["current"] == nil {
+			return ""
+		}
+		raw, err := xmppwire.EncodeXML(node["current"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	send := func(origin, body string) string {
+		t.Helper()
+		job, err := engA.Enqueue(context.Background(), &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: body, Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	initialBundle := publishedLegacyBundle()
+	if initialBundle == "" {
+		t.Fatal("missing initial legacy bundle")
+	}
+	firstJob := send("legacy-rekey-1", "first legacy message")
+	waitFor(t, 2*time.Second, "untrusted legacy device blocks first send", func() bool {
+		j, err := storeA.Get(context.Background(), firstJob)
+		return err == nil && j.State == reliability.JobDead
+	})
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	send("legacy-rekey-2", "first legacy message")
+	waitFor(t, 3*time.Second, "bob decrypts initial legacy message", func() bool { return sinkB.count() == 1 })
+	waitFor(t, 3*time.Second, "initial legacy bundle refreshed after prekey use", func() bool {
+		return publishedLegacyBundle() != initialBundle
+	})
+	if err := engB.bootstrapOMEMO(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	clearOMEMO2Lists()
+	beforeReplacement := publishedLegacyBundle()
+
+	// Force a fresh initiator session from the same sender device. The
+	// receiver already has a legacy session, but this prekey establishes a
+	// replacement session and consumes another one-time prekey.
+	if err := engA.ResetOMEMODevice(context.Background(), peer.String(), stB.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	replacementJob := send("legacy-rekey-3", "replacement legacy message")
+	waitFor(t, 2*time.Second, "replacement session blocks until trusted again", func() bool {
+		j, err := storeA.Get(context.Background(), replacementJob)
+		return err == nil && j.State == reliability.JobDead
+	})
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	send("legacy-rekey-4", "replacement legacy message")
+	waitFor(t, 3*time.Second, "bob decrypts replacement legacy session", func() bool { return sinkB.count() == 2 })
+	waitFor(t, 3*time.Second, "legacy bundle republished after replacement session prekey use", func() bool {
+		return publishedLegacyBundle() != beforeReplacement
+	})
+	sinkB.mu.Lock()
+	events := append([]*messaging.Event(nil), sinkB.events...)
+	sinkB.mu.Unlock()
+	if len(events) != 2 || events[0].Body != "first legacy message" || events[1].Body != "replacement legacy message" {
+		t.Fatalf("legacy events = %+v", events)
+	}
+	for _, ev := range events {
+		if len(ev.Unsupported) != 0 {
+			t.Fatalf("replacement session produced placeholder: %+v", ev)
+		}
 	}
 }
 

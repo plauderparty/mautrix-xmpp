@@ -121,8 +121,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 		e.omemoMu.Unlock()
 		return false, nil
 	}
-	hadLegacySession := acct.LegacyHasSession(senderBare.String(), senderDevice)
-	keyMaterial, decErr := acct.LegacyDecryptKeyMaterial(senderBare.String(), senderDevice, enc.Legacy.Key, enc.Legacy.PreKey, now.Unix())
+	decryptResult, decErr := acct.LegacyDecryptKeyMaterialResult(senderBare.String(), senderDevice, enc.Legacy.Key, enc.Legacy.PreKey, now.Unix())
 	if decErr != nil {
 		e.omemoMu.Unlock()
 		if errors.Is(decErr, omemo.ErrDuplicate) {
@@ -138,11 +137,12 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 			Msg("Legacy OMEMO message could not be decrypted")
 		return false, nil
 	}
+	keyMaterial := decryptResult.KeyMaterial
+	consumedPreKey := decryptResult.ConsumedPreKey
 	if err := e.trustOwnOMEMODevice(acct, omemo.ProtocolLegacy, senderBare, senderDevice, now); err != nil {
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: trust own legacy OMEMO device: %v", ErrStorage, err)
 	}
-	newSession := enc.Legacy.PreKey && !hadLegacySession
 	var event *messaging.Event
 	if !enc.Legacy.HasPayload {
 		if len(keyMaterial) != 16 {
@@ -184,7 +184,10 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 	if enc.Legacy.PreKey && !senderBare.EqualBare(e.cfg.Account) {
 		e.sendLegacyEmptyAck(ctx, conn, senderBare, senderDevice)
 	}
-	if newSession {
+	if consumedPreKey {
+		// A consumed one-time prekey was removed locally by commit(). Republish
+		// the bundle even when the sender replaced a session for an
+		// already-known device; otherwise peers can fetch a consumed prekey.
 		go func() {
 			refreshCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

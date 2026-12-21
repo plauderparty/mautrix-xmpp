@@ -116,10 +116,10 @@ a pin and session so a reinstalled device can be pinned again.
 - OMEMO 2 supports text, formatting, replies, edits, retractions, reactions and encrypted attachments inside SCE content.
 - MAM/carbon duplicates are suppressed before ratchet use where identifiers are
   available and always treated as silent duplicates by the ratchet. Archived
-  MAM stanzas encrypted only for other devices (no key for this bridge device)
-  are skipped rather than shown as placeholders; live stanzas in that state
-  still fail closed with a placeholder. History restore/desync recovery uses
-  `omemo reset` for the affected device.
+  MAM and carbon copies encrypted only for other devices (no key for this
+  bridge device) are skipped rather than shown as placeholders; live direct
+  stanzas in that state still fail closed with a placeholder. History
+  restore/desync recovery uses `omemo reset` for the affected device.
 - Deferred triggering messages are processed in arrival order and are bounded
   by the same retention and size limits as other inbound work. They never
   rewrite a placeholder already delivered; failed or expired recovery falls

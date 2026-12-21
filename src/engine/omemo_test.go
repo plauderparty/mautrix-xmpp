@@ -198,6 +198,12 @@ func (s *omemoTestSink) chatNoticeSnapshot() []omemoChatNotice {
 	return append([]omemoChatNotice(nil), s.chatNotices...)
 }
 
+func (s *omemoTestSink) eventsSnapshot() []*messaging.Event {
+	s.collectingSink.mu.Lock()
+	defer s.collectingSink.mu.Unlock()
+	return append([]*messaging.Event(nil), s.collectingSink.events...)
+}
+
 func (s *omemoTestSink) noticeAttempts() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1234,9 +1240,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 	// proves the duplicate was processed without creating a placeholder.
 	send("legacy-duplicate-3", "second legacy message")
 	waitFor(t, 3*time.Second, "bob decrypts second legacy message", func() bool {
-		sinkB.mu.Lock()
-		defer sinkB.mu.Unlock()
-		for _, ev := range sinkB.events {
+		for _, ev := range sinkB.eventsSnapshot() {
 			if ev.Body == "second legacy message" {
 				return true
 			}
@@ -1244,9 +1248,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 		return false
 	})
 	time.Sleep(100 * time.Millisecond)
-	sinkB.mu.Lock()
-	events := append([]*messaging.Event(nil), sinkB.events...)
-	sinkB.mu.Unlock()
+	events := sinkB.eventsSnapshot()
 	if len(events) != 2 {
 		t.Fatalf("delivered events = %d, want 2: %+v", len(events), events)
 	}
@@ -1348,9 +1350,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	waitFor(t, 3*time.Second, "legacy bundle republished after replacement session prekey use", func() bool {
 		return publishedLegacyBundle() != beforeReplacement
 	})
-	sinkB.mu.Lock()
-	events := append([]*messaging.Event(nil), sinkB.events...)
-	sinkB.mu.Unlock()
+	events := sinkB.eventsSnapshot()
 	if len(events) != 2 || events[0].Body != "first legacy message" || events[1].Body != "replacement legacy message" {
 		t.Fatalf("legacy events = %+v", events)
 	}
@@ -1361,7 +1361,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	}
 }
 
-func TestOMEMOArchiveNotForUsIsSkippedButLiveShowsPlaceholder(t *testing.T) {
+func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
 	ctx := context.Background()
 	conn := newFakeConn()
 	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
@@ -1396,8 +1396,21 @@ func TestOMEMOArchiveNotForUsIsSkippedButLiveShowsPlaceholder(t *testing.T) {
 	if err := eng.handleMessage(ctx, conn, mam); err != nil {
 		t.Fatal(err)
 	}
-	if sink.count() != 0 {
-		t.Fatalf("archived OMEMO stanza not addressed to this device was delivered: %+v", sink.events)
+	if count := sink.count(); count != 0 {
+		t.Fatalf("archived OMEMO stanza not addressed to this device produced %d events", count)
+	}
+	carbon := xmppwire.New(xmppwire.NSClient, "message").
+		SetAttr("from", account.String()).SetAttr("to", account.String())
+	received := xmppwire.New(xmppwire.NSCarbons, "received")
+	carbonForwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
+	carbonForwarded.Add(inner("carbon-not-for-us"))
+	received.Add(carbonForwarded)
+	carbon.Add(received)
+	if err := eng.handleMessage(ctx, conn, carbon); err != nil {
+		t.Fatal(err)
+	}
+	if count := sink.count(); count != 0 {
+		t.Fatalf("carbon OMEMO stanza not addressed to this device produced %d events", count)
 	}
 
 	live := inner("live-not-for-us")
@@ -1407,7 +1420,8 @@ func TestOMEMOArchiveNotForUsIsSkippedButLiveShowsPlaceholder(t *testing.T) {
 	if sink.count() != 1 {
 		t.Fatalf("live OMEMO stanza not addressed to this device produced %d events", sink.count())
 	}
-	ev := sink.events[0]
+	events := sink.eventsSnapshot()
+	ev := events[0]
 	if ev.Body != "" || len(ev.Unsupported) != 1 || ev.Unsupported[0] != legacyPlaceholderMarker {
 		t.Fatalf("live unsupported placeholder = %+v", ev)
 	}

@@ -174,15 +174,17 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 					return nil
 				}
 			} else if found && parseErr != nil {
-				if info.MAM && errors.Is(parseErr, omemo.ErrNotForUs) {
-					// Archived copies encrypted only for other devices are not
-					// content for this bridge endpoint and are often older than
-					// the bridge device itself. Do not turn them into visible
-					// unsupported-content placeholders. Never expose a fallback
-					// body while skipping the stanza.
+				if (info.MAM || (enc.Base != nil && enc.Base.IsCarbon)) && errors.Is(parseErr, omemo.ErrNotForUs) {
+					// Archived and carbon copies encrypted only for other
+					// devices are not content for this bridge endpoint and are
+					// often older than the bridge device itself. Do not turn
+					// them into visible unsupported-content placeholders. Never
+					// expose a fallback body while skipping the stanza.
 					e.log.Debug().
 						Str("error_type", errorCategory(parseErr)).
-						Msg("Skipping archived OMEMO stanza not addressed to this account device")
+						Bool("is_mam", info.MAM).
+						Bool("is_carbon", enc.Base != nil && enc.Base.IsCarbon).
+						Msg("Skipping OMEMO copy not addressed to this account device")
 					acknowledge(conn, stanza)
 					return nil
 				}

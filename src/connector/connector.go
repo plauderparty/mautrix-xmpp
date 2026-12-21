@@ -173,10 +173,7 @@ func (c *Connector) expireBlockedMessages(ctx context.Context, now time.Time) in
 			continue
 		}
 		client, ok := login.Client.(*XMPPClient)
-		if !ok || client == nil || client.purging.Load() {
-			continue
-		}
-		if client.getEngine() == nil {
+		if !ok || client == nil || client.getEngine() == nil || client.purging.Load() {
 			continue
 		}
 		count, err := client.expireBlockedMessages(ctx, now, true)

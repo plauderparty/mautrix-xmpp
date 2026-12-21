@@ -320,12 +320,11 @@ func TestMatrixProfileAvatarSyncsAllLoginsAndMatrixWins(t *testing.T) {
 
 func newEngineForTest(tb *testBridge, client *XMPPClient, conn *testEngineConnection) *engine.Engine {
 	tb.t.Helper()
-	client.setEngine(engine.New(engine.Config{
+	return engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
 		AutoReceipts: true, OutboundTimeout: time.Second,
 		MAMPageSize: 10, AllowPrivateHTTP: true,
-	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop()))
-	return client.getEngine()
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
 }
 
 func TestContactAvatarPresenceUpdatesGhostAndGetUserInfo(t *testing.T) {

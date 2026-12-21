@@ -184,11 +184,7 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 	if err != nil {
 		return decisionUpdate{}, err
 	}
-	client := h.connector.decisions.clientForAccount(user, req.Account)
-	if client == nil {
-		return decisionUpdate{Keep: true}, nil
-	}
-	eng := client.getEngine()
+	eng := h.connector.decisions.clientForAccount(user, req.Account).getEngine()
 	if eng == nil {
 		return decisionUpdate{Keep: true}, nil
 	}
@@ -308,7 +304,8 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 		return decisionFailed, err
 	}
 	client := h.connector.decisions.clientForAccount(user, req.Account)
-	if client == nil {
+	eng := client.getEngine()
+	if eng == nil {
 		return decisionFailed, errors.New("XMPP account for this decision is unavailable")
 	}
 	state := omemo.TrustTrusted
@@ -321,10 +318,6 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 			JID: device.JID, DeviceID: device.DeviceID, Protocol: device.Protocol,
 			ExpectedFingerprint: device.Fingerprint,
 		})
-	}
-	eng := client.getEngine()
-	if eng == nil {
-		return decisionFailed, errors.New("XMPP account for this decision is not initialized")
 	}
 	result, err := eng.ApplyOMEMOTrustDecisions(ctx, targets, state)
 	if err != nil {
@@ -361,11 +354,7 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 
 func (h *omemoDecisionHandler) decisionLabels(ctx context.Context, user *bridgev2.User, req *decisions.Request, payload *omemoDecisionPayload) []string {
 	labels := make([]string, len(payload.Devices))
-	client := h.connector.decisions.clientForAccount(user, req.Account)
-	if client == nil {
-		return labels
-	}
-	eng := client.getEngine()
+	eng := h.connector.decisions.clientForAccount(user, req.Account).getEngine()
 	if eng == nil {
 		return labels
 	}

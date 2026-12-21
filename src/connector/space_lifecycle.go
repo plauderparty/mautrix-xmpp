@@ -233,12 +233,9 @@ func (c *Connector) handleChannelRemoved(ctx context.Context, login *bridgev2.Us
 		return fmt.Errorf("reopen direct message request: %w", err)
 	}
 	client, _ := login.Client.(*XMPPClient)
-	if client != nil {
-		eng := client.getEngine()
-		if eng != nil {
-			if err := eng.RemoveContact(ctx, chat.Peer); err != nil {
-				return fmt.Errorf("withdraw XMPP contact: %w", err)
-			}
+	if eng := client.getEngine(); eng != nil {
+		if err := eng.RemoveContact(ctx, chat.Peer); err != nil {
+			return fmt.Errorf("withdraw XMPP contact: %w", err)
 		}
 	}
 	if fromSpace {

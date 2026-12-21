@@ -21,8 +21,7 @@ import (
 )
 
 func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (resp *bridgev2.MatrixMessageResponse, retErr error) {
-	eng := c.getEngine()
-	if !c.loggedIn.Load() || eng == nil {
+	if !c.loggedIn.Load() || c.getEngine() == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	chat, err := parsePortalID(msg.Portal.ID)

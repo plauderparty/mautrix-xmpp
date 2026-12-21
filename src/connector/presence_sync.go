@@ -153,9 +153,6 @@ func (c *Connector) presenceModeForUser(ctx context.Context, user *bridgev2.User
 }
 
 func (c *Connector) applyPresenceToClient(ctx context.Context, client *XMPPClient) {
-	if client == nil {
-		return
-	}
 	eng := client.getEngine()
 	if eng == nil {
 		return

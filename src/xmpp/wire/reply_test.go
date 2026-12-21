@@ -196,3 +196,79 @@ func xmlEscape(value string) string {
 	replacer := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 	return replacer.Replace(value)
 }
+
+func TestBuildLegacyMessageCarriesReplyOutsideEncryption(t *testing.T) {
+	ev := testEvent(t, "legacy reply body")
+	ev.ReplyTo = "target-legacy"
+	ev.ReplyToJID = identity.MustParseJID("peer@example.org/phone")
+	msg, err := BuildLegacyMessage(ev, 1, make([]byte, 12),
+		[]LegacyKey{{Device: 2, Data: []byte("key")}}, []byte("ciphertext"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Child(NSLegacyOMEMO, "encrypted") == nil {
+		t.Fatal("legacy stanza has no encrypted payload")
+	}
+	if msg.Child(NSClient, "body") != nil {
+		t.Fatal("legacy reply leaked a plaintext body")
+	}
+	reply := msg.Child(NSReply, "reply")
+	if reply == nil || reply.Attr("id") != "target-legacy" || reply.Attr("to") != "peer@example.org/phone" {
+		t.Fatalf("legacy reply metadata = %#v", reply)
+	}
+	if msg.Child(NSFallback, "fallback") != nil {
+		t.Fatal("legacy reply emitted a whole-body fallback marker")
+	}
+	raw, err := EncodeXML(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "legacy reply body") {
+		t.Fatalf("legacy stanza leaked plaintext: %s", raw)
+	}
+}
+
+func TestDecodeOuterReplyFromGajimShapedEncryptedStanza(t *testing.T) {
+	plaintext := "> ja, alles super xD\nlegacy reply"
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" id="g2" type="chat">
+		<encrypted xmlns="eu.siacs.conversations.axolotl"><header sid="1"/></encrypted>
+		<reply xmlns="urn:xmpp:reply:0" to="peer@example.org/tablet" id="g1"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="20"/></fallback>
+	</message>`)
+	outer := DecodeOuterReply(el, plaintext)
+	if outer == nil {
+		t.Fatal("outer reply was not decoded")
+	}
+	if outer.ID != "g1" || outer.To.String() != "peer@example.org/tablet" {
+		t.Fatalf("outer reply = %#v", outer)
+	}
+	if len(outer.Fallback) != 1 || outer.Fallback[0] != (messaging.TextRange{Start: 0, End: 20}) {
+		t.Fatalf("outer fallback = %#v", outer.Fallback)
+	}
+	ev := testEvent(t, plaintext)
+	ev.ReplyTo, ev.ReplyToJID, ev.ReplyFallback = outer.ID, outer.To, outer.Fallback
+	if got := ev.WithoutReplyFallback().Body; got != "legacy reply" {
+		t.Fatalf("outer fallback cleanup = %q", got)
+	}
+
+	// Without an explicit fallback marker, the conventional leading quote is
+	// still recognized against the decrypted body.
+	el = parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<encrypted xmlns="eu.siacs.conversations.axolotl"><header sid="1"/></encrypted>
+		<reply xmlns="urn:xmpp:reply:0" to="me@example.com" id="g1"/>
+	</message>`)
+	outer = DecodeOuterReply(el, plaintext)
+	if outer == nil || len(outer.Fallback) != 1 || outer.Fallback[0].End != 21 {
+		t.Fatalf("heuristic outer fallback = %#v", outer)
+	}
+}
+
+func TestDecodeOuterReplyRequiresValidID(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com"><encrypted xmlns="eu.siacs.conversations.axolotl"/><reply xmlns="urn:xmpp:reply:0" to="me@example.com"/></message>`)
+	if outer := DecodeOuterReply(el, "body"); outer != nil {
+		t.Fatalf("reply without id accepted: %#v", outer)
+	}
+	if outer := DecodeOuterReply(el, ""); outer != nil {
+		t.Fatalf("empty stanza accepted: %#v", outer)
+	}
+}

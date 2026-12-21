@@ -424,21 +424,14 @@ func trustedStanzaIDSender(raw string, opts DecodeOptions) (identity.JID, bool) 
 func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOptions) (*messaging.Event, error) {
 	encrypted := hasEncryptedContent(inner)
 	// Markable and receipt-request hints are outer stanza metadata and remain
-	// valid even when the body is encrypted. Reply metadata is body-like and
-	// must only come from authenticated plaintext or decrypted content.
+	// valid even when the body is encrypted. Reply metadata inside encrypted
+	// stanzas is parsed only from authenticated decrypted content; legacy
+	// outer-stanza reply compatibility is applied separately after decrypting
+	// the body via DecodeOuterReply.
 	event.Markable = event.Markable || inner.Child(NSMarkers, "markable") != nil
 	event.ReceiptRequested = event.ReceiptRequested || inner.Child(NSReceipts, "request") != nil
 	if !encrypted {
-		if reply := inner.Child(NSReply, "reply"); reply != nil {
-			event.ReplyTo = boundedID(reply.Attr("id"))
-			if event.ReplyTo != "" {
-				if rawTo := reply.Attr("to"); rawTo != "" && len(rawTo) <= messaging.MaxIDBytes {
-					if to, err := identity.ParseJID(rawTo); err == nil {
-						event.ReplyToJID = to
-					}
-				}
-			}
-		}
+		event.ReplyTo, event.ReplyToJID = decodeReplyReference(inner)
 	}
 
 	body := bodyOf(inner)
@@ -581,6 +574,52 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		return nil, err
 	}
 	return event, nil
+}
+
+func decodeReplyReference(inner *Element) (string, identity.JID) {
+	if inner == nil {
+		return "", identity.JID{}
+	}
+	reply := inner.Child(NSReply, "reply")
+	if reply == nil {
+		return "", identity.JID{}
+	}
+	id := boundedID(reply.Attr("id"))
+	if id == "" {
+		return "", identity.JID{}
+	}
+	var to identity.JID
+	if rawTo := reply.Attr("to"); rawTo != "" && len(rawTo) <= messaging.MaxIDBytes {
+		if parsed, err := identity.ParseJID(rawTo); err == nil {
+			to = parsed
+		}
+	}
+	return id, to
+}
+
+// OuterReply is XEP-0461 reply metadata carried outside an encrypted payload.
+// Legacy OMEMO 0.3 encrypts only the body, so clients place reply metadata in
+// the outer stanza. The metadata is not authenticated; callers must prefer
+// reply metadata decrypted from an authenticated OMEMO 2 SCE payload.
+type OuterReply struct {
+	ID       string
+	To       identity.JID
+	Fallback []messaging.TextRange
+}
+
+// DecodeOuterReply extracts XEP-0461 reply metadata and XEP-0428 fallback
+// regions from the outer stanza of an encrypted message. body is the
+// decrypted plaintext body, used to bind fallback code-point ranges.
+func DecodeOuterReply(inner *Element, body string) *OuterReply {
+	id, to := decodeReplyReference(inner)
+	if id == "" {
+		return nil
+	}
+	return &OuterReply{
+		ID:       id,
+		To:       to,
+		Fallback: replyFallbackRanges(inner, body),
+	}
 }
 
 // replyFallbackRanges extracts the XEP-0428 compatibility fallback regions

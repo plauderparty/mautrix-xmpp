@@ -2429,3 +2429,143 @@ func TestOMEMOLegacyPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
 		t.Fatalf("second legacy peer device was not pinned: %+v", devices)
 	}
 }
+
+func TestOMEMOLegacyReplyMetadataOutsideEncryption(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, _, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	// Force the legacy-only protocol for both peers.
+	server.mu.Lock()
+	delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
+	delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+	server.mu.Unlock()
+
+	// Establish and trust legacy sessions in both directions.
+	seed := &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-reply-seed-1", Kind: messaging.EventMessage, Body: "seed one", Timestamp: time.Now().UTC(),
+	}
+	job, err := engA.Enqueue(context.Background(), seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "first send waits for trust", func() bool {
+		j, _ := engA.store.(*testOMEMOStore).Get(context.Background(), job)
+		return j.State == reliability.JobBlocked
+	})
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-reply-seed-2", Kind: messaging.EventMessage, Body: "seed two", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "legacy seed delivered", func() bool { return sinkB.count() == 1 })
+	if err := engB.SetOMEMOTrust(context.Background(), account.String(), stA.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+
+	// Gajim-shaped legacy reply: reply metadata outside encryption and the
+	// quoted fallback inside the encrypted body.
+	if _, err := engB.Enqueue(context.Background(), &messaging.Event{
+		Account: peer, Chat: messaging.DirectChat(account), Sender: peer,
+		OriginID: "legacy-quoted-reply", Kind: messaging.EventMessage,
+		ReplyTo: "original-from-bridge", ReplyToJID: account,
+		Body: "> original text\nlegacy answer", Timestamp: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "legacy quoted reply decrypted", func() bool { return sinkA.count() == 1 })
+	inbound := sinkA.events[0]
+	if inbound.ReplyTo != "original-from-bridge" || inbound.ReplyToJID.String() != account.String() {
+		t.Fatalf("inbound legacy reply metadata = %q / %q", inbound.ReplyTo, inbound.ReplyToJID)
+	}
+	if len(inbound.ReplyFallback) != 1 {
+		t.Fatalf("inbound legacy fallback = %#v", inbound.ReplyFallback)
+	}
+	if got := inbound.WithoutReplyFallback().Body; got != "legacy answer" {
+		t.Fatalf("inbound legacy fallback cleanup = %q", got)
+	}
+
+	// The encrypted stanza carries reply metadata outside <encrypted> and no
+	// plaintext body.
+	server.mu.Lock()
+	var quotedStanza *xmppwire.Element
+	for _, msg := range server.messages {
+		if msg.Attr("id") == "legacy-quoted-reply" {
+			quotedStanza = msg
+			break
+		}
+	}
+	server.mu.Unlock()
+	if quotedStanza == nil {
+		t.Fatal("quoted legacy stanza was not sent")
+	}
+	if quotedStanza.Child(xmppwire.NSLegacyOMEMO, "encrypted") == nil || quotedStanza.Child(xmppwire.NSClient, "body") != nil {
+		t.Fatalf("legacy stanza = %+v", quotedStanza)
+	}
+	replyEl := quotedStanza.Child(xmppwire.NSReply, "reply")
+	if replyEl == nil || replyEl.Attr("id") != "original-from-bridge" || replyEl.Attr("to") != account.String() {
+		t.Fatalf("legacy outer reply = %#v", replyEl)
+	}
+
+	// Reply in the other direction: Matrix-style legacy event sent to the
+	// peer still includes reply metadata with no fallback body.
+	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-outbound-reply", Kind: messaging.EventMessage,
+		ReplyTo: "peer-original", ReplyToJID: peer, Body: "answer text", Timestamp: time.Now().UTC().Add(2 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "legacy outbound reply delivered", func() bool { return sinkB.count() == 2 })
+	outbound := sinkB.events[1]
+	if outbound.ReplyTo != "peer-original" || outbound.ReplyToJID.String() != peer.String() || outbound.Body != "answer text" {
+		t.Fatalf("outbound legacy reply = %+v", outbound)
+	}
+}
+
+func TestApplyOuterReplyMetadataPrefersAuthenticatedReply(t *testing.T) {
+	inner, err := xmppwire.ParseXML([]byte(`<message xmlns="jabber:client" from="peer@example.org" to="me@example.com"><encrypted xmlns="eu.siacs.conversations.axolotl"/><reply xmlns="urn:xmpp:reply:0" to="me@example.com" id="outer-target"/><fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="2"/></fallback></message>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := &xmppwire.EncryptedInbound{Inner: inner}
+
+	unmatched := &messaging.Event{
+		Kind: messaging.EventMessage, Body: "> quoted\nreply",
+		ReplyTo: "authenticated-inner", ReplyToJID: identity.MustParseJID("peer@example.org"),
+	}
+	applyOuterReplyMetadata(unmatched, enc)
+	if unmatched.ReplyTo != "authenticated-inner" || len(unmatched.ReplyFallback) != 0 {
+		t.Fatalf("outer metadata overrode authenticated reply: %+v", unmatched)
+	}
+
+	empty := &messaging.Event{Kind: messaging.EventMessage, Body: "> quoted\nreply"}
+	applyOuterReplyMetadata(empty, enc)
+	if empty.ReplyTo != "outer-target" || empty.ReplyToJID.String() != "me@example.com" || len(empty.ReplyFallback) != 1 {
+		t.Fatalf("outer metadata not applied: %+v", empty)
+	}
+	if got := empty.WithoutReplyFallback().Body; got != "quoted\nreply" {
+		// fallback range 0..2 removes "> " only; verify bounded range was kept.
+		t.Fatalf("bounded outer fallback cleanup = %q", got)
+	}
+
+	outerOnly := &messaging.Event{Kind: messaging.EventMessage, Body: "> quoted\nreply", ReplyTo: "outer-target"}
+	applyOuterReplyMetadata(outerOnly, enc)
+	if len(outerOnly.ReplyFallback) != 1 {
+		t.Fatalf("matching authenticated id did not receive outer fallback: %+v", outerOnly)
+	}
+}

@@ -104,6 +104,24 @@ func buildMessageEnvelope(event *messaging.Event) (*Element, error) {
 	return msg, nil
 }
 
+// addReplyElement adds XEP-0461 reply metadata to an already-built message.
+// It is shared by plaintext and legacy OMEMO builders so both use the same
+// author handling. No empty <fallback/> is emitted: per XEP-0428 that would
+// mark the entire body as fallback and hide real content from clients.
+func addReplyElement(msg *Element, event *messaging.Event) {
+	if msg == nil || event == nil || event.ReplyTo == "" {
+		return
+	}
+	reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
+	// XEP-0461's "to" names the author of the referenced message. The
+	// connector supplies that address; in an anonymous MUC it may be omitted
+	// rather than leaking the room or a hidden JID.
+	if !event.ReplyToJID.IsZero() {
+		reply.SetAttr("to", event.ReplyToJID.String())
+	}
+	msg.Add(reply)
+}
+
 func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bool) error {
 	switch event.Kind {
 	case messaging.EventMessage:
@@ -115,19 +133,7 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 			msg.Add(WithText(NSClient, "body", body))
 		}
 		addXHTML(msg, event.Formatting)
-		if event.ReplyTo != "" {
-			reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
-			// XEP-0461's "to" names the author of the referenced message. The
-			// connector supplies that address; in an anonymous MUC it may be
-			// omitted rather than leaking the room or a hidden JID.
-			if !event.ReplyToJID.IsZero() {
-				reply.SetAttr("to", event.ReplyToJID.String())
-			}
-			msg.Add(reply)
-			// Do not emit an empty <fallback/>: per XEP-0428 that would mark
-			// the entire message body as reply fallback and hide real content
-			// from clients implementing fallback indications.
-		}
+		addReplyElement(msg, event)
 		if len(event.Attachments) > 1 {
 			return errors.New("OOB carries one attachment per XMPP message")
 		}

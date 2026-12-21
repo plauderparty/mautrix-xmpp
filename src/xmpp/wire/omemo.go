@@ -348,7 +348,8 @@ func BuildOMEMO2Message(event *messaging.Event, sid uint32, keys []OMEMO2Key, pa
 }
 
 // BuildLegacyMessage builds an OMEMO 0.3 encrypted stanza. Legacy messages
-// authenticate only their payload; no other message extensions are included.
+// authenticate only their payload; XEP-0461 reply metadata is carried outside
+// the encrypted element because the legacy payload is body-only.
 func BuildLegacyMessage(event *messaging.Event, sid uint32, iv []byte, keys []LegacyKey, payload []byte, hasPayload bool) (*Element, error) {
 	if event == nil {
 		return nil, errors.New("nil message")
@@ -385,6 +386,9 @@ func BuildLegacyMessage(event *messaging.Event, sid uint32, iv []byte, keys []Le
 		return nil, err
 	}
 	msg.Add(envelope)
+	if event.Kind == messaging.EventMessage {
+		addReplyElement(msg, event)
+	}
 	msg.Add(New(NSHints, "store"))
 	return msg, nil
 }

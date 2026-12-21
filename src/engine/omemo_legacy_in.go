@@ -164,6 +164,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 				event = omemoPlaceholder(base, legacyPlaceholderMarker)
 			} else {
 				event = decoded
+				applyOuterReplyMetadata(event, enc)
 			}
 		}
 	}

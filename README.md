@@ -5,15 +5,35 @@
 
 A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): connect one or more XMPP accounts to Matrix.
 
-## Features and limits
+## Features
 
-- Multiple XMPP accounts per Matrix user, one account per bridge login. Portals, archives and blocks are account-scoped.
-- Direct and group chats: replies, edits, retractions, reactions, receipts, typing, attachments, MUC invitations, presence and history catch-up.
-- OMEMO 2 and legacy OMEMO 0.3 for direct chats; legacy media uses XEP-0454 encrypted URLs.
-- Fail-closed encrypted chats, durable retry, blocked-user filtering and optional XEP-0191 server blocking.
-- Not supported: OMEMO group chats, calls, polls, disappearing messages, MIX, and complete MUC configuration sync. See [feature guide](docs/features/README.md).
+| Feature | Description |
+| --- | --- |
+| Multiple XMPP accounts | Connect several accounts per Matrix user; portals, archives and blocks stay per account. |
+| Direct chats | One-to-one messaging with message-request handling until accepted or answered. |
+| Group chats (MUC) | Join/create rooms, membership/roles, topics, names, manual invitations, room avatars and occupant-scoped private messages. |
+| Rich messaging | Replies, edits, retractions, reactions, read receipts, typing indicators and contact display names. |
+| Media | XEP-0363 upload/download previews, OOB attachments and XEP-0454 encrypted direct-chat media. |
+| Presence | Own-presence sync with configurable modes and aggregated roster presence for accepted contacts. |
+| OMEMO encryption | OMEMO 2 and legacy 0.3 direct chats with trust decisions, fingerprints, fail-closed policy and encrypted history/media. |
+| Reliable delivery | Durable outbox, deduplication, retry, XEP-0198 acknowledgements and bounded MAM history catch-up. |
+| Blocking | Local per-account blocking, optional XEP-0191 server sync and management-room notices. |
+| Localization | English and German bot copy; per-user language override with commands unchanged. |
 
-The bridge is a **trusted plaintext endpoint** for translation. OMEMO protects the XMPP leg to the bridge; Matrix encryption protects the Matrix leg to the bridge. Neither is end-to-end between an XMPP and Matrix user. See [security](docs/security.md).
+### Not supported
+
+- OMEMO in group chats.
+- Voice/video calls, polls and disappearing messages.
+- MIX.
+- XEP-0447/0448 stateless file sharing.
+- Direct XEP-0249 room invitations.
+- Complete MUC configuration sync beyond creation settings, name and topic.
+- Full XEP-0384 PEP subscriptions, heartbeats, opt-out and group encryption.
+- XEP-0198 resumption currently uses a non-compliant pre-auth flow and lacks counter wrap handling.
+
+Protocol details and code/test references are in [docs/protocols.md](docs/protocols.md).
+
+The bridge is a **trusted plaintext endpoint** for translation. OMEMO protects the XMPP leg to the bridge; Matrix encryption protects the Matrix leg to the bridge. Neither is end-to-end between an XMPP user and Matrix user. See [security](docs/security.md).
 
 ## Requirements
 

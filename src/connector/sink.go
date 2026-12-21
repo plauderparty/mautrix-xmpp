@@ -176,9 +176,18 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			return err
 		}
 	case messaging.EventReceipt, messaging.EventReadMarker:
-		target, err := c.resolveTarget(ctx, ev, ev.ReceiptFor, false)
-		if err != nil || target == "" {
+		target, err := c.resolveReceiptTarget(ctx, ev)
+		if err != nil {
 			return err
+		}
+		if target == "" {
+			c.UserLogin.Log.Debug().
+				Str("portal", ev.Chat.PortalID()).
+				Str("xmpp_kind", string(ev.Kind)).
+				Str("receipt_for", ev.ReceiptFor).
+				Str("sender", ev.SenderKey()).
+				Msg("Ignoring read indicator with unknown target message")
+			return nil
 		}
 		meta.Type = bridgev2.RemoteEventReadReceipt
 		if err := c.queueRemoteEvent(&simplevent.Receipt{
@@ -233,6 +242,42 @@ func (c *XMPPClient) senderFor(ev *messaging.Event) (bridgev2.EventSender, netwo
 		return bridgev2.EventSender{IsFromMe: true, Sender: id, SenderLogin: c.UserLogin.ID}, id
 	}
 	return bridgev2.EventSender{Sender: id}, id
+}
+
+// resolveReceiptTarget resolves the message addressed by an inbound XEP-0184
+// receipt or XEP-0333 read marker. In a direct chat a receipt acknowledges the
+// other party's (our account's) message, so it must be resolved against that
+// exact sender key first. XEP-0333 markers may also legitimately reference the
+// sender's own latest message, which is tried second. An unscoped lookup is
+// only used for group/PM chats where the target author may be any occupant.
+func (c *XMPPClient) resolveReceiptTarget(ctx context.Context, ev *messaging.Event) (networkid.MessageID, error) {
+	if ev == nil || ev.ReceiptFor == "" || c.Main == nil || c.Main.Store == nil {
+		return "", nil
+	}
+	loginID := string(c.UserLogin.ID)
+	portalID := ev.Chat.PortalID()
+	resolve := func(senderKey string) (networkid.MessageID, error) {
+		bridgeID, err := c.Main.Store.ResolveRef(ctx, loginID, portalID, ev.ReceiptFor, senderKey)
+		if err != nil || bridgeID == "" {
+			return "", err
+		}
+		return networkid.MessageID(bridgeID), nil
+	}
+	if ev.Chat.Kind == messaging.ChatDirect {
+		// The target is normally a message sent by this bridge account.
+		if target, err := resolve(ev.Account.Bare().String()); err != nil || target != "" {
+			return target, err
+		}
+		if ev.Kind == messaging.EventReadMarker {
+			if senderKey := ev.SenderKey(); senderKey != "" && senderKey != ev.Account.Bare().String() {
+				if target, err := resolve(senderKey); err != nil || target != "" {
+					return target, err
+				}
+			}
+		}
+		return "", nil
+	}
+	return resolve("")
 }
 
 func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, rawID string, sameSender bool) (networkid.MessageID, error) {

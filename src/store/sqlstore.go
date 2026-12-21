@@ -566,6 +566,35 @@ func (s *SQLStore) PutRef(ctx context.Context, loginID, chatID, rawID, senderKey
 	return nil
 }
 
+// AliasBridgeOriginRefs copies the reference stored under the bridge origin ID
+// to additional server-issued identifiers (for example XEP-0359 stanza IDs) so
+// later receipts or chat markers referencing them resolve to the same bridge
+// message. It is idempotent and does nothing when the origin reference is not
+// stored for this login/chat.
+func (s *SQLStore) AliasBridgeOriginRefs(ctx context.Context, account identity.JID, chatID, originID string, aliases []string) error {
+	if account.IsZero() || chatID == "" || originID == "" || len(aliases) == 0 {
+		return nil
+	}
+	loginID := account.Bare().String()
+	now := timeToDB(time.Now())
+	for _, alias := range aliases {
+		if alias == "" || alias == originID {
+			continue
+		}
+		_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_refs (login, chat, raw_id, sender_key, bridge_id, updated_at)
+			SELECT login, chat, $4, sender_key, bridge_id, $5
+			FROM mautrix_xmpp_refs
+			WHERE login = $1 AND chat = $2 AND raw_id = $3 AND sender_key = $6
+			ON CONFLICT (login, chat, raw_id, sender_key) DO UPDATE
+			SET bridge_id = excluded.bridge_id, updated_at = excluded.updated_at`,
+			loginID, chatID, originID, alias, now, loginID)
+		if err != nil {
+			return fmt.Errorf("alias XMPP message reference: %w", err)
+		}
+	}
+	return nil
+}
+
 // ResolveRef returns the bridge ID for a raw XMPP stanza ID, or "" when no
 // mapping exists. A non-empty senderKey requires an exact sender match so a
 // participant cannot address another sender's message by guessing its raw ID.

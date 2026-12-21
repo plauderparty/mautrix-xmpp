@@ -356,6 +356,31 @@ func TestSQLMessageReferences(t *testing.T) {
 	}
 }
 
+func TestSQLAliasBridgeOriginRefs(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	account := acct
+	chat := "dm:peer@example.org"
+	if err := s.PutRef(ctx, account.Bare().String(), chat, "origin-1", account.Bare().String(), "bridge-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AliasBridgeOriginRefs(ctx, account, chat, "origin-1", []string{"stanza-1", "raw-1", ""}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"stanza-1", "raw-1"} {
+		if got, err := s.ResolveRef(ctx, account.Bare().String(), chat, id, account.Bare().String()); err != nil || got != "bridge-1" {
+			t.Fatalf("alias %q resolved to %q, %v", id, got, err)
+		}
+	}
+	// Aliasing an unknown origin must not create references.
+	if err := s.AliasBridgeOriginRefs(ctx, account, chat, "missing-origin", []string{"unknown-alias"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ResolveRef(ctx, account.Bare().String(), chat, "unknown-alias", account.Bare().String()); got != "" {
+		t.Fatalf("unknown origin created alias reference: %q", got)
+	}
+}
+
 func TestSQLConcurrentClaimNeverDuplicates(t *testing.T) {
 	ctx := context.Background()
 	s, db := newSQLStore(t)

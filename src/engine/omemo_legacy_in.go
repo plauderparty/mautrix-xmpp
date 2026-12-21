@@ -53,6 +53,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 			return true, fmt.Errorf("%w: check OMEMO echo: %v", ErrStorage, err)
 		}
 		if suppressed {
+			e.recordSuppressedEchoAliases(ctx, base)
 			acknowledge(conn, stanza)
 			return true, nil
 		}

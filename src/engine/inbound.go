@@ -296,6 +296,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 			return fmt.Errorf("%w: check bridge echo suppression: %v", ErrStorage, err)
 		}
 		if suppressed {
+			e.recordSuppressedEchoAliases(ctx, event)
 			acknowledge(conn, stanza)
 			return nil
 		}
@@ -347,6 +348,32 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		e.deliverClaimedInbox(ctx, id, event, 0, e.cfg.Now())
 	}
 	return nil
+}
+
+// recordSuppressedEchoAliases stores additional identifiers (for example
+// server-assigned XEP-0359 stanza IDs) observed on an own-message echo that was
+// suppressed as a bridge origin. It is best effort: the echo is already
+// acknowledged and legacy stores without alias support remain valid.
+func (e *Engine) recordSuppressedEchoAliases(ctx context.Context, event *messaging.Event) {
+	aliaser, ok := e.store.(EchoRefAliaser)
+	if !ok || event == nil || event.OriginID == "" {
+		return
+	}
+	aliases := make([]string, 0, len(event.StanzaIDs)+1)
+	for _, sid := range event.StanzaIDs {
+		if sid.ID != "" && sid.ID != event.OriginID {
+			aliases = append(aliases, sid.ID)
+		}
+	}
+	if event.RawID != "" && event.RawID != event.OriginID {
+		aliases = append(aliases, event.RawID)
+	}
+	if len(aliases) == 0 {
+		return
+	}
+	if err := aliaser.AliasBridgeOriginRefs(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID, aliases); err != nil {
+		e.log.Debug().Err(err).Str("portal", event.Chat.PortalID()).Msg("Failed to store echo identifier aliases")
+	}
 }
 
 func (e *Engine) inboundTypingEvent(info *xmppwire.MessageInfo, event *messaging.Event) *messaging.Event {

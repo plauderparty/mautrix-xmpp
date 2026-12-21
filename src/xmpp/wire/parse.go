@@ -389,12 +389,15 @@ func trustedStanzaIDSender(raw string, opts DecodeOptions) (identity.JID, bool) 
 // element may be a synthetic message containing decrypted SCE content.
 func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOptions) (*messaging.Event, error) {
 	encrypted := hasEncryptedContent(inner)
+	// Markable and receipt-request hints are outer stanza metadata and remain
+	// valid even when the body is encrypted. Reply metadata is body-like and
+	// must only come from authenticated plaintext or decrypted content.
+	event.Markable = event.Markable || inner.Child(NSMarkers, "markable") != nil
+	event.ReceiptRequested = event.ReceiptRequested || inner.Child(NSReceipts, "request") != nil
 	if !encrypted {
 		if reply := inner.Child(NSReply, "reply"); reply != nil {
 			event.ReplyTo = boundedID(reply.Attr("id"))
 		}
-		event.Markable = inner.Child(NSMarkers, "markable") != nil
-		event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
 	}
 
 	body := bodyOf(inner)

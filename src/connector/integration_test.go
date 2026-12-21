@@ -2633,3 +2633,50 @@ func TestSendFailureNoticeWording(t *testing.T) {
 		t.Fatalf("generic notice = %q", generic)
 	}
 }
+
+func TestResolveReceiptTargetScopedToTargetSender(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	loginID := string(client.UserLogin.ID)
+	portalID := chat.PortalID()
+	// Deliberately insert the peer's reference last so an unscoped latest-row
+	// lookup would choose the wrong message.
+	if err := tb.connector.Store.PutRef(tb.ctx, loginID, portalID, "shared-id", client.Account.Bare().String(), "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.connector.Store.PutRef(tb.ctx, loginID, portalID, "shared-id", peer.Bare().String(), "theirs"); err != nil {
+		t.Fatal(err)
+	}
+	base := &messaging.Event{
+		Kind: messaging.EventReceipt, Account: client.Account, Chat: chat,
+		Sender: peer, ReceiptFor: "shared-id",
+	}
+	target, err := client.resolveReceiptTarget(tb.ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "mine" {
+		t.Fatalf("receipt target = %q, want account message", target)
+	}
+	marker := *base
+	marker.Kind = messaging.EventReadMarker
+	marker.ReceiptFor = "peer-only"
+	if err := tb.connector.Store.PutRef(tb.ctx, loginID, portalID, "peer-only", peer.Bare().String(), "theirs"); err != nil {
+		t.Fatal(err)
+	}
+	target, err = client.resolveReceiptTarget(tb.ctx, &marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != "theirs" {
+		t.Fatalf("marker fallback target = %q, want sender message", target)
+	}
+	missing := *base
+	missing.ReceiptFor = "unknown"
+	target, err = client.resolveReceiptTarget(tb.ctx, &missing)
+	if err != nil || target != "" {
+		t.Fatalf("unknown receipt target = %q, %v", target, err)
+	}
+}

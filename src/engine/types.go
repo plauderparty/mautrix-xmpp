@@ -161,6 +161,14 @@ type ResultSink interface {
 	HandleSendResult(ctx context.Context, event *messaging.Event, state reliability.JobState, err error)
 }
 
+// EchoRefAliaser is optionally implemented by stores that can add stanza-ID
+// aliases for a suppressed bridge-origin echo. The existing bridge message
+// reference is copied to server-issued identifiers so receipts and read
+// markers citing those identifiers still resolve.
+type EchoRefAliaser interface {
+	AliasBridgeOriginRefs(ctx context.Context, account identity.JID, chat, originID string, aliases []string) error
+}
+
 // Store is the complete persistence contract used by the account runtime.
 type Store interface {
 	reliability.Outbox

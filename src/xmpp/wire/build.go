@@ -90,6 +90,17 @@ func buildMessageEnvelope(event *messaging.Event) (*Element, error) {
 	}
 	msg.SetAttr("id", stanzaID)
 	msg.Add(New(NSStanzaID, "origin-id").SetAttr("id", event.OriginID))
+	if event.Kind == messaging.EventMessage {
+		// Receipt and chat-marker hints are stanza-level metadata and must be
+		// visible before decryption so OMEMO legacy and OMEMO 2 peers with
+		// different content inspection order still request/send receipts.
+		if event.Markable {
+			msg.Add(New(NSMarkers, "markable"))
+		}
+		if event.ReceiptRequested {
+			msg.Add(New(NSReceipts, "request"))
+		}
+	}
 	return msg, nil
 }
 
@@ -126,12 +137,6 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 			oob := New(NSOOB, "x").SetAttr("filename", att.Filename)
 			oob.Add(WithText(NSOOB, "url", attURL))
 			msg.Add(oob)
-		}
-		if event.Markable {
-			msg.Add(New(NSMarkers, "markable"))
-		}
-		if event.ReceiptRequested {
-			msg.Add(New(NSReceipts, "request"))
 		}
 	case messaging.EventEdit:
 		if event.Body == "" {

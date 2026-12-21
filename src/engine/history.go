@@ -282,6 +282,7 @@ func (e *Engine) acceptArchiveEvent(ctx context.Context, event *messaging.Event)
 			return err
 		}
 		if suppressed {
+			e.recordSuppressedEchoAliases(ctx, event)
 			return nil
 		}
 	}

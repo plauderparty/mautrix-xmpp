@@ -167,13 +167,21 @@ func TestDecodeTyping(t *testing.T) {
 }
 
 func TestDecodeEncryptedMessageDoesNotBridgeFallbackBody(t *testing.T) {
-	el := parseXML(t, `<message from="peer@example.org" to="me@example.com"><body>OMEMO encrypted message</body><encrypted xmlns="urn:xmpp:omemo:2"><payload>secret</payload></encrypted></message>`)
+	el := parseXML(t, `<message from="peer@example.org" to="me@example.com">
+		<body>OMEMO encrypted message</body>
+		<encrypted xmlns="urn:xmpp:omemo:2"><payload>secret</payload></encrypted>
+		<markable xmlns="urn:xmpp:chat-markers:0"/>
+		<request xmlns="urn:xmpp:receipts"/>
+	</message>`)
 	ev, err := DecodeMessage(el, directOpts())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ev.Body != "" || len(ev.Unsupported) != 1 || !strings.HasPrefix(ev.Unsupported[0], "encrypted:") {
 		t.Fatalf("encrypted body leaked or marker missing: %#v", ev)
+	}
+	if !ev.Markable || !ev.ReceiptRequested {
+		t.Fatalf("outer receipt/marker hints were lost on encrypted message: %#v", ev)
 	}
 }
 
@@ -209,6 +217,9 @@ func TestBuildMessageRoundTrip(t *testing.T) {
 	}
 	if el.Child(NSClient, "body") == nil || el.Child(NSChatStates, "composing") != nil {
 		t.Fatalf("unexpected children: %#v", el.Children)
+	}
+	if el.Child(NSMarkers, "markable") == nil || el.Child(NSReceipts, "request") == nil {
+		t.Fatalf("missing outer receipt/marker hints: %#v", el.Children)
 	}
 }
 
@@ -411,5 +422,35 @@ func TestTokenReaderPreservesParsedMixedContentOrder(t *testing.T) {
 	}
 	if got := strings.Join(textOrder, "|"); got != "before|inside|after" {
 		t.Fatalf("mixed content order = %q, want before|inside|after", got)
+	}
+}
+
+func TestBuildEncryptedMessagesRequestOuterReceipts(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	peer := identity.MustParseJID("peer@example.org")
+	event := &messaging.Event{
+		Kind: messaging.EventMessage, Account: account,
+		Chat:     messaging.DirectChat(peer),
+		OriginID: "origin-omemo", Sender: account,
+		Body: "secret", Markable: true, ReceiptRequested: true,
+	}
+	omemo2, err := BuildOMEMO2Message(event, 1, []OMEMO2Key{{JID: peer.String(), Device: 7, Data: []byte("key")}}, []byte("payload"), true)
+	if err != nil {
+		t.Fatalf("BuildOMEMO2Message: %v", err)
+	}
+	if omemo2.Child(NSMarkers, "markable") == nil || omemo2.Child(NSReceipts, "request") == nil {
+		t.Fatalf("OMEMO 2 stanza lacks outer receipt/marker hints: %#v", omemo2.Children)
+	}
+	legacy, err := BuildLegacyMessage(event, 1, make([]byte, 12), []LegacyKey{{Device: 7, Data: []byte("key")}}, []byte("payload"), true)
+	if err != nil {
+		t.Fatalf("BuildLegacyMessage: %v", err)
+	}
+	if legacy.Child(NSMarkers, "markable") == nil || legacy.Child(NSReceipts, "request") == nil {
+		t.Fatalf("legacy OMEMO stanza lacks outer receipt/marker hints: %#v", legacy.Children)
+	}
+	if inner, err := BuildMessageContent(event); err != nil {
+		t.Fatal(err)
+	} else if inner.Child(NSMarkers, "markable") != nil || inner.Child(NSReceipts, "request") != nil {
+		t.Fatalf("inner SCE content duplicated outer hints: %#v", inner.Children)
 	}
 }

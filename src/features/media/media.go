@@ -5,10 +5,12 @@ package media
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/url"
 	"path"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -51,6 +53,14 @@ func (a Attachment) Validate(maxSize int64, allowHTTP bool) error {
 	if len(a.Filename) > MaxFilenameLength*4 || hasControl(a.Filename) {
 		return fmt.Errorf("%w: invalid filename", ErrInvalidFile)
 	}
+	if len(a.MIMEType) > 255 || hasControl(a.MIMEType) {
+		return fmt.Errorf("%w: invalid MIME type", ErrInvalidFile)
+	}
+	if a.MIMEType != "" {
+		if _, _, err := mime.ParseMediaType(a.MIMEType); err != nil {
+			return fmt.Errorf("%w: invalid MIME type", ErrInvalidFile)
+		}
+	}
 	if err := a.Encryption.Validate(); err != nil {
 		return err
 	}
@@ -90,6 +100,9 @@ func SafeFilename(name string) string {
 	}, name)
 	if len(name) > MaxFilenameLength {
 		name = name[:MaxFilenameLength]
+		for !utf8.ValidString(name) {
+			name = name[:len(name)-1]
+		}
 	}
 	return strings.TrimSpace(name)
 }

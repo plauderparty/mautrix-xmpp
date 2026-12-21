@@ -62,7 +62,7 @@ type Engine struct {
 	mu       sync.Mutex
 	conn     Connection
 	rooms    map[string]*mucRoom
-	joins    map[string]chan error
+	joins    map[string][]chan error
 	queries  map[string]*mamQuery
 	requests map[string]chan iqResponse
 	runCtx   context.Context
@@ -113,6 +113,11 @@ type Engine struct {
 	blocks        map[string]blocking.Entry
 	blocksLoaded  bool
 	blockVersion  uint64
+
+	// Result callbacks may be triggered by workers for different portals. The
+	// connector expects one serialized stream so pending-send bookkeeping
+	// cannot race across portals.
+	resultMu sync.Mutex
 
 	// Per-session XEP-0191 discovery result, accessed only by blockSyncLoop.
 	blockSupportKnown bool
@@ -167,7 +172,7 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		ownPresenceWake:    make(chan struct{}, 1),
 		typingPending:      make(map[string]typingUpdate),
 		rooms:              make(map[string]*mucRoom),
-		joins:              make(map[string]chan error),
+		joins:              make(map[string][]chan error),
 		queries:            make(map[string]*mamQuery),
 		requests:           make(map[string]chan iqResponse),
 		syncing:            make(map[string]struct{}),
@@ -314,6 +319,7 @@ func (e *Engine) Run(ctx context.Context) {
 		e.log.Info().Int("attempt", attempt+1).Msg("Connected XMPP account")
 
 		runCtx, cancel := context.WithCancel(ctx)
+		sessionEnd := make(chan error, 1)
 		e.startOwnPresenceSession(conn, resumed)
 		ownPresenceDone := make(chan struct{})
 		go func() {
@@ -322,19 +328,27 @@ func (e *Engine) Run(ctx context.Context) {
 		}()
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
+		// Cancel the whole session when a loop exits so setup and flush IQ
+		// requests do not keep waiting on a dead connection. The second loop
+		// starts after setup and can still deliver its error to the buffer.
+		go func() {
+			err := <-results
+			cancel()
+			sessionEnd <- err
+		}()
 		go e.contactLoop(runCtx, conn)
 		// OMEMO is enabled by default for every account. Setup runs after the
 		// receive loop (IQ responses need it) and before the outbox starts so a
 		// message cannot race initial bundle publication. A terminal failure
 		// disables OMEMO and queues exactly one user notice.
 		if _, ok := e.omemoInfra(); ok {
-			if err := e.bootstrapOMEMO(ctx, true); err != nil {
+			if err := e.bootstrapOMEMO(runCtx, true); err != nil {
 				e.log.Warn().Err(err).Msg("OMEMO setup deferred or failed")
 				if omemoTransientError(err) {
 					go e.retryOMEMOSetup(runCtx)
 				}
 			}
-			go e.FlushOMEMONotice(ctx)
+			go e.FlushOMEMONotice(runCtx)
 		}
 		// Re-send room joins before starting the outbox so queued group messages
 		// cannot overtake the presence that joins their room. A resumed stream
@@ -355,7 +369,7 @@ func (e *Engine) Run(ctx context.Context) {
 			e.typingLoop(runCtx, conn)
 		}()
 		go func() { results <- e.sendLoop(runCtx, conn) }()
-		if !e.accountArchiveCatchUpReady(runCtx) {
+		if e.cfg.HistorySync && !e.accountArchiveCatchUpReady(runCtx) {
 			e.startAllArchiveSyncs(runCtx)
 		}
 		historyDone := make(chan struct{})
@@ -367,7 +381,7 @@ func (e *Engine) Run(ctx context.Context) {
 		} else {
 			close(historyDone)
 		}
-		firstErr := <-results
+		firstErr := <-sessionEnd
 		if ctx.Err() != nil {
 			// Graceful stop/logout: announce unavailable presence before the
 			// stream is closed. A server-initiated disconnect has no working

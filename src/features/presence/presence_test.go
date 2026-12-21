@@ -3,6 +3,7 @@ package presence
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTrackerAggregatesResourcesAndPriority(t *testing.T) {
@@ -44,6 +45,21 @@ func TestTrackerNormalizesAndBoundsInput(t *testing.T) {
 	tr.Reset()
 	if got := tr.Summary("alice@example.org"); got.Known {
 		t.Fatalf("reset left state: %+v", got)
+	}
+}
+
+func TestNormalizeStatusProducesBoundedXMLSafeUTF8(t *testing.T) {
+	if got := NormalizeStatus("  work\x00\x07\u0085\ufffe\nnow\t "); got != "work\nnow" {
+		t.Fatalf("control characters were not removed: %q", got)
+	}
+	invalid := strings.Repeat("\xff", MaxStatusBytes)
+	got := NormalizeStatus(invalid)
+	if len(got) > MaxStatusBytes || !utf8.ValidString(got) {
+		t.Fatalf("invalid input expanded past limit: len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+	multibyte := NormalizeStatus(strings.Repeat("é", MaxStatusBytes))
+	if len(multibyte) > MaxStatusBytes || !utf8.ValidString(multibyte) {
+		t.Fatalf("multibyte status was cut mid-rune: len=%d valid=%v", len(multibyte), utf8.ValidString(multibyte))
 	}
 }
 

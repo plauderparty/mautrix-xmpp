@@ -187,7 +187,15 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 		return true, nil
 	}
 	if capture {
-		e.captureArchiveEvent(ctx, info, event)
+		if e.captureArchiveEvent(ctx, info, event) {
+			return true, nil
+		}
+		id, inserted, persistErr := e.persistInbound(ctx, event)
+		if persistErr != nil {
+			e.log.Warn().Err(persistErr).Str("portal", event.Chat.PortalID()).Msg("Failed to retain uncaptured legacy OMEMO event")
+		} else if inserted && e.claimInboxDelivery(id) {
+			e.deliverClaimedInbox(ctx, id, event, 0, e.cfg.Now())
+		}
 		return true, nil
 	}
 	if !inboxInserted {

@@ -51,21 +51,21 @@ func newSQLStore(t *testing.T) (*SQLStore, *dbutil.Database) {
 	return s, db
 }
 
-func TestSchemaBaselineIsVersionOne(t *testing.T) {
+func TestSchemaUpgradesIdempotently(t *testing.T) {
 	ctx := context.Background()
 	s := New(openTestDB(t), zerolog.Nop())
 	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("create v1 schema: %v", err)
+		t.Fatalf("create schema: %v", err)
 	}
 	if err := s.Upgrade(ctx); err != nil {
-		t.Fatalf("repeat v1 schema upgrade: %v", err)
+		t.Fatalf("repeat schema upgrade: %v", err)
 	}
 	var version, compat int
 	if err := s.QueryRow(ctx, `SELECT version, compat FROM mautrix_xmpp_version`).Scan(&version, &compat); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 1 || compat != 1 {
-		t.Fatalf("schema version = %d/%d, want 1/1", version, compat)
+	if version != 2 || compat != 2 {
+		t.Fatalf("schema version = %d/%d, want 2/2", version, compat)
 	}
 	for _, table := range []string{
 		"mautrix_xmpp_outbox",
@@ -118,6 +118,7 @@ func TestSQLEnqueueWithEchoIsAtomic(t *testing.T) {
 	s, _ := newSQLStore(t)
 	now := time.Unix(1000, 0).UTC()
 	job := testJob("atomic-job", acct, now)
+	job.Portal = "dm:peer@example.org"
 	if err := s.EnqueueWithEcho(ctx, job, acct, "dm:peer@example.org", "atomic-origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestSQLOutboxLifecycleAndDurability(t *testing.T) {
 	if err != nil || len(reclaimed) != 1 || reclaimed[0].Attempts != 2 {
 		t.Fatalf("expired claim = %#v, %v", reclaimed, err)
 	}
-	if err := s2.Complete(ctx, "job-1", "receipt-1"); err != nil {
+	if err := s2.Complete(ctx, "job-1", reclaimed[0].Attempts, "receipt-1"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, "job-1")
@@ -179,7 +180,7 @@ func TestSQLOutboxLifecycleAndDurability(t *testing.T) {
 	if got.State != reliability.JobSent || got.Receipt != "receipt-1" || got.Attempts != 2 {
 		t.Fatalf("job = %#v", got)
 	}
-	if err := s2.Retry(ctx, "job-1", now, "no"); !errors.Is(err, reliability.ErrJobFinished) {
+	if err := s2.Retry(ctx, "job-1", reclaimed[0].Attempts, now, "no"); !errors.Is(err, reliability.ErrJobFinished) {
 		t.Fatalf("retry terminal job = %v", err)
 	}
 }
@@ -199,7 +200,7 @@ func TestSQLOutboxRetryDeadAndOrdering(t *testing.T) {
 	if err != nil || len(claimed) != 2 || claimed[0].ID != "early" || claimed[1].ID != "a" {
 		t.Fatalf("claim order = %#v, %v", claimed, err)
 	}
-	if err := s.Retry(ctx, "early", now.Add(time.Minute), "temporary"); err != nil {
+	if err := s.Retry(ctx, "early", claimed[0].Attempts, now.Add(time.Minute), "temporary"); err != nil {
 		t.Fatal(err)
 	}
 	if due, _ := s.ClaimDue(ctx, acct, now.Add(time.Second), 10); len(due) != 1 || due[0].ID != "b" {
@@ -208,13 +209,13 @@ func TestSQLOutboxRetryDeadAndOrdering(t *testing.T) {
 	if due, _ := s.ClaimDue(ctx, acct, now.Add(30*time.Second), 10); len(due) != 0 {
 		t.Fatalf("retry job was due too early: %#v", due)
 	}
-	if err := s.DeadLetter(ctx, "a", "permanent"); err != nil {
+	if err := s.DeadLetter(ctx, "a", claimed[1].Attempts, "permanent"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Get(ctx, "a"); got.State != reliability.JobDead || got.LastError != "permanent" {
 		t.Fatalf("dead job = %#v", got)
 	}
-	if err := s.DeadLetter(ctx, "a", "again"); err != nil {
+	if err := s.DeadLetter(ctx, "a", claimed[1].Attempts, "again"); err != nil {
 		t.Fatalf("dead-letter is not idempotent: %v", err)
 	}
 }
@@ -710,7 +711,7 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 	if _, err := s.ClaimDue(ctx, acct, old, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Complete(ctx, "terminal-old", "receipt"); err != nil {
+	if err := s.Complete(ctx, "terminal-old", 1, "receipt"); err != nil {
 		t.Fatal(err)
 	}
 	job, err := s.Get(ctx, "terminal-old")
@@ -777,6 +778,10 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_bridge_origins SET created_at = $1`, timeToDB(old)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_bridge_origins (account, chat, origin_id, created_at)
+		VALUES ($1, 'dm:idle', 'idle-origin', $2)`, acct.String(), timeToDB(old)); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := s.CleanupExpired(ctx, base); err != nil {
 		t.Fatal(err)
@@ -800,9 +805,9 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 	checkJob("queued-fresh", "queued")
 	checkJob("terminal-old", "gone")
 	checkJob("sending-stale", "abandoned")
-	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-old'`) != 0 ||
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-old'`) != 1 ||
 		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_inbox WHERE id = 'inbox-fresh'`) != 1 {
-		t.Fatal("inbox retention did not delete only old rows")
+		t.Fatal("inbox age cleanup removed active delivery work")
 	}
 	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_invites`) != 0 {
 		t.Fatal("expired invitation retained")
@@ -819,8 +824,41 @@ func TestSQLCleanupExpiredPreservesActiveWork(t *testing.T) {
 		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_seen WHERE dedup_key = $1`, seenStorageKey("committed-active")) != 1 {
 		t.Fatal("dedup expiry cleanup was incorrect")
 	}
-	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins`) != 0 {
-		t.Fatal("old echo markers were retained")
+	if countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = 'dm:p'`) != 1 ||
+		countRows(t, s, `SELECT count(*) FROM mautrix_xmpp_bridge_origins WHERE chat = 'dm:idle'`) != 0 {
+		t.Fatal("echo-marker cleanup did not preserve active conversation state")
+	}
+}
+
+func TestSQLOutboxAttemptFencingRejectsStaleWorker(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(1700000000, 0)
+	job := testJob("fenced", acct, now)
+	if err := s.Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ClaimDue(ctx, acct, now, 1)
+	if err != nil || len(first) != 1 || first[0].Attempts != 1 {
+		t.Fatalf("first claim = %+v, err=%v", first, err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox SET lease_until = $1 WHERE id = $2`,
+		timeToDB(now.Add(-time.Second)), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.ClaimDue(ctx, acct, now, 1)
+	if err != nil || len(second) != 1 || second[0].Attempts != 2 {
+		t.Fatalf("second claim = %+v, err=%v", second, err)
+	}
+	if err := s.Complete(ctx, job.ID, first[0].Attempts, "stale"); !errors.Is(err, reliability.ErrJobFinished) {
+		t.Fatalf("stale completion error = %v, want ErrJobFinished", err)
+	}
+	got, err := s.Get(ctx, job.ID)
+	if err != nil || got.State != reliability.JobSending || got.Attempts != 2 {
+		t.Fatalf("job after stale completion = %+v, err=%v", got, err)
+	}
+	if err := s.Complete(ctx, job.ID, second[0].Attempts, "current"); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -42,6 +42,21 @@ func (s *SQLStore) PutDecisionRequest(ctx context.Context, req decisions.Request
 	return nil
 }
 
+func (s *SQLStore) ReplaceDecisionRequest(ctx context.Context, req decisions.Request) error {
+	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_decision_request
+		SET payload = $2, presented = 0, prompt_event_id = '' WHERE id = $1`,
+		req.ID, string(req.Payload))
+	if err != nil {
+		return fmt.Errorf("replace decision request: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check replaced decision request: %w", err)
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (s *SQLStore) DeleteDecisionRequest(ctx context.Context, id string) error {
 	_, err := s.Exec(ctx, `DELETE FROM mautrix_xmpp_decision_request WHERE id = $1`, id)
 	if err != nil {

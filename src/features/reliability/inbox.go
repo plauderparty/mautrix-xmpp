@@ -2,6 +2,7 @@ package reliability
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -18,6 +19,13 @@ type InboxItem struct {
 	NextAttempt time.Time
 	CreatedAt   time.Time
 	LastError   string
+}
+
+func (i InboxItem) Validate() error {
+	if i.ID == "" || i.Account.IsZero() || i.Portal == "" || len(i.Payload) == 0 {
+		return errors.New("inbox item requires id, account, portal and payload")
+	}
+	return nil
 }
 
 // InboxStore keeps accepted inbound work across disconnects and process

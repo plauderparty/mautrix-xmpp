@@ -766,7 +766,7 @@ func TestBridgeMatrixControlsQueueTypedOutboundEvents(t *testing.T) {
 		if err := json.Unmarshal(jobs[0].Payload, &ev); err != nil {
 			t.Fatal(err)
 		}
-		if err := tb.connector.Store.Complete(tb.ctx, jobs[0].ID, "test"); err != nil {
+		if err := tb.connector.Store.Complete(tb.ctx, jobs[0].ID, jobs[0].Attempts, "test"); err != nil {
 			t.Fatal(err)
 		}
 		return ev

@@ -275,7 +275,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	if event.OriginID != "" {
 		suppressed, err := e.store.IsBridgeOrigin(ctx, e.cfg.Account, chat.PortalID(), event.OriginID)
 		if err != nil {
-			return fmt.Errorf("check bridge echo suppression: %w", err)
+			return fmt.Errorf("%w: check bridge echo suppression: %v", ErrStorage, err)
 		}
 		if suppressed {
 			acknowledge(conn, stanza)

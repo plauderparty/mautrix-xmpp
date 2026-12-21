@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestValidateAttachment(t *testing.T) {
@@ -62,5 +63,9 @@ func TestSafeFilename(t *testing.T) {
 	}
 	if got := SafeFilename("x" + strings.Repeat("y", 400)); len(got) != MaxFilenameLength {
 		t.Fatalf("long filename length = %d", len(got))
+	}
+	got := SafeFilename(strings.Repeat("é", MaxFilenameLength))
+	if len(got) > MaxFilenameLength || !utf8.ValidString(got) {
+		t.Fatalf("truncated multibyte filename = %q (len %d)", got, len(got))
 	}
 }

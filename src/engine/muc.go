@@ -63,13 +63,13 @@ func (e *Engine) joinMUC(ctx context.Context, room identity.JID, nick, password 
 	}
 	state.nick, state.joined, state.created = nick, false, false
 	waiter := make(chan error, 1)
-	e.joins[room.String()] = waiter
+	e.joins[room.String()] = append(e.joins[room.String()], waiter)
 	e.mu.Unlock()
 
 	// Persist the user's intent before the network join. If the process dies
 	// now, startup will rejoin; a failed or cancelled first join rolls it back.
 	if err := e.store.PutMUC(ctx, e.cfg.Account, reliability.MUCSubscription{Room: room, Nick: nick}); err != nil {
-		e.removeJoinWaiter(room)
+		e.removeJoinWaiter(room, waiter)
 		return fmt.Errorf("persist MUC subscription: %w", err)
 	}
 	if err := conn.Send(ctx, xmppwire.BuildMUCJoinWithPassword(room.String(), nick, 0, password)); err != nil {
@@ -88,6 +88,18 @@ func (e *Engine) joinMUC(ctx context.Context, room identity.JID, nick, password 
 	}
 }
 
+func (e *Engine) takeJoinWaitersLocked(room string) []chan error {
+	waiters := e.joins[room]
+	delete(e.joins, room)
+	return waiters
+}
+
+func notifyJoinWaiters(waiters []chan error, err error) {
+	for _, waiter := range waiters {
+		waiter <- err
+	}
+}
+
 func (e *Engine) abortJoin(ctx context.Context, room identity.JID) {
 	e.mu.Lock()
 	state := e.rooms[room.String()]
@@ -95,11 +107,12 @@ func (e *Engine) abortJoin(ctx context.Context, room identity.JID) {
 	if state != nil && !everJoined {
 		delete(e.rooms, room.String())
 	}
-	delete(e.joins, room.String())
+	waiters := e.takeJoinWaitersLocked(room.String())
 	e.mu.Unlock()
 	if !everJoined {
 		_ = e.store.DeleteMUC(ctx, e.cfg.Account, room)
 	}
+	notifyJoinWaiters(waiters, errors.New("room join cancelled"))
 }
 
 func (e *Engine) loadMUCSubscriptions(ctx context.Context) {
@@ -122,10 +135,22 @@ func (e *Engine) loadMUCSubscriptions(ctx context.Context) {
 	}
 }
 
-func (e *Engine) removeJoinWaiter(room identity.JID) {
+func (e *Engine) removeJoinWaiter(room identity.JID, target chan error) {
+	key := room.String()
 	e.mu.Lock()
-	delete(e.joins, room.String())
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	waiters := e.joins[key]
+	for i, waiter := range waiters {
+		if waiter == target {
+			waiters = append(waiters[:i], waiters[i+1:]...)
+			break
+		}
+	}
+	if len(waiters) == 0 {
+		delete(e.joins, key)
+	} else {
+		e.joins[key] = waiters
+	}
 }
 
 func (e *Engine) rejoinRooms(ctx context.Context, conn Connection) {
@@ -185,18 +210,27 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		return true
 	}
 	if decoded.Type == "error" {
-		waiter := e.joins[key]
-		delete(e.joins, key)
-		if !state.everJoined {
+		waiters := e.takeJoinWaitersLocked(key)
+		everJoined := state.everJoined
+		var old map[string]groups.Occupant
+		if !everJoined {
 			delete(e.rooms, key)
 		} else {
 			state.joined = false
+			state.selfID, state.selfNick = "", ""
+			old = state.occupants
+			state.occupants = make(map[string]groups.Occupant)
 		}
 		e.mu.Unlock()
-		e.forgetMUC(ctx, state.room)
-		if waiter != nil {
-			waiter <- errors.New(decoded.Reason)
+		if !everJoined {
+			e.forgetMUC(ctx, state.room)
+		} else {
+			// An established room can reject a later join (for example a nick
+			// conflict during reconnect). Keep the desired membership and
+			// portal state so the room can be joined again.
+			e.emitLeftOccupants(ctx, state.room, old)
 		}
+		notifyJoinWaiters(waiters, errors.New(decoded.Reason))
 		return true
 	}
 	account := e.cfg.Account.Bare()
@@ -214,17 +248,14 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			state.selfID, state.selfNick = "", ""
 			old := state.occupants
 			state.occupants = make(map[string]groups.Occupant)
-			waiter := e.joins[key]
-			delete(e.joins, key)
+			waiters := e.takeJoinWaitersLocked(key)
 			// The room ended our membership (leave, kick or ban). Forget the
 			// desired subscription so reconnect does not rejoin it silently.
 			delete(e.rooms, key)
 			e.mu.Unlock()
 			e.emitLeftOccupants(ctx, state.room, old)
 			e.forgetMUC(ctx, state.room)
-			if waiter != nil {
-				waiter <- errors.New("room membership ended")
-			}
+			notifyJoinWaiters(waiters, errors.New("room membership ended"))
 			return true
 		}
 		self := decoded.Occupant
@@ -240,16 +271,13 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		state.nick, state.selfID, state.selfNick = self.Nick, self.ID, self.Nick
 		state.occupants[self.ID] = self
 		state.joined, state.everJoined = true, true
-		waiter := e.joins[key]
-		delete(e.joins, key)
+		waiters := e.takeJoinWaitersLocked(key)
 		e.mu.Unlock()
 		if !wasJoined {
 			// A confirmed first self-presence starts a fresh roster.
 			e.emitLeftOccupants(ctx, state.room, old)
 		}
-		if waiter != nil {
-			waiter <- nil
-		}
+		notifyJoinWaiters(waiters, nil)
 		go e.discoverRoomCapabilities(ctx, state.room)
 		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
 		return true
@@ -364,9 +392,10 @@ func (e *Engine) LeaveMUC(ctx context.Context, room identity.JID) error {
 	if state := e.rooms[room.String()]; state != nil {
 		nick = state.nick
 	}
+	waiters := e.takeJoinWaitersLocked(room.String())
 	delete(e.rooms, room.String())
-	delete(e.joins, room.String())
 	e.mu.Unlock()
+	notifyJoinWaiters(waiters, errors.New("room left before join completed"))
 	e.forgetMUC(ctx, room)
 	if nick == "" {
 		return nil

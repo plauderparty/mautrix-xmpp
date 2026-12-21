@@ -50,6 +50,17 @@ func TestRosterItemCannotUndoPendingRemoval(t *testing.T) {
 	}
 }
 
+func TestRecordValidationRequiresBareJID(t *testing.T) {
+	rec := Record{JID: identity.MustParseJID("alice@example.org/phone")}
+	if err := rec.Validate(); err == nil {
+		t.Fatal("contact with resource was accepted")
+	}
+	rec.JID = rec.JID.Bare()
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("bare contact rejected: %v", err)
+	}
+}
+
 func TestConfirmedSubscriptionClearsMatchingRequestOnly(t *testing.T) {
 	rec := NewFromRoster(identity.MustParseJID("alice@example.org"))
 	rec.IncomingSubscribe()

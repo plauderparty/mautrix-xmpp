@@ -212,7 +212,17 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 		return true, nil
 	}
 	if capture {
-		e.captureArchiveEvent(ctx, info, event)
+		if e.captureArchiveEvent(ctx, info, event) {
+			return true, nil
+		}
+		// The capture query disappeared. Persist and deliver instead of
+		// dropping an event whose ratchet state has already advanced.
+		id, inserted, persistErr := e.persistInbound(ctx, event)
+		if persistErr != nil {
+			e.log.Warn().Err(persistErr).Str("portal", event.Chat.PortalID()).Msg("Failed to retain uncaptured OMEMO event")
+		} else if inserted && e.claimInboxDelivery(id) {
+			e.deliverClaimedInbox(ctx, id, event, 0, e.cfg.Now())
+		}
 		return true, nil
 	}
 	if !inboxInserted {

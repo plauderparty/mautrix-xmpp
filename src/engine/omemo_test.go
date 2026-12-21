@@ -757,6 +757,7 @@ func TestOMEMOAutoRecoveryOnInboundOMEMO(t *testing.T) {
 				st, _ := eng.OMEMOStatus(context.Background())
 				return st.Status == omemo.StatusActive && st.DeviceID != 0
 			})
+			waitFor(t, 2*time.Second, "placeholder delivery", func() bool { return sink.count() == 1 })
 			if sink.count() != 1 {
 				t.Fatalf("placeholder delivery count = %d, want 1", sink.count())
 			}

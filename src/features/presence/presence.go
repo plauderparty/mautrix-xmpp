@@ -206,15 +206,40 @@ func NormalizeShow(show string) string {
 	}
 }
 
+// isXMLChar reports whether r can be safely emitted in an XML 1.0 text node.
+// In addition to characters forbidden by XML, invisible C1 controls and the
+// BMP noncharacters are excluded because they are not useful presence text.
+func isXMLChar(r rune) bool {
+	if r == '\t' || r == '\n' || r == '\r' {
+		return true
+	}
+	if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
+		return false
+	}
+	return r <= 0xD7FF || (r >= 0xE000 && r <= 0xFFFD) || (r >= 0x10000 && r <= 0x10FFFF)
+}
+
 // NormalizeStatus bounds a status string to valid UTF-8 and MaxStatusBytes.
+// Control characters that are not allowed in XML 1.0 are removed so a status
+// can never make a presence stanza unencodable. Truncation leaves the result
+// valid UTF-8, and replacement of invalid input cannot bypass the byte limit.
 func NormalizeStatus(status string) string {
+	status = strings.ToValidUTF8(status, "\uFFFD")
+	status = strings.Map(func(r rune) rune {
+		if isXMLChar(r) {
+			return r
+		}
+		return -1
+	}, status)
+	status = strings.TrimSpace(status)
 	if len(status) > MaxStatusBytes {
 		status = status[:MaxStatusBytes]
-		for !utf8.ValidString(status) && len(status) > 0 {
+		for !utf8.ValidString(status) {
 			status = status[:len(status)-1]
 		}
+		status = strings.TrimSpace(status)
 	}
-	return strings.TrimSpace(strings.ToValidUTF8(status, "\uFFFD"))
+	return status
 }
 
 func (t *Tracker) markKnown(bare string) {

@@ -69,12 +69,16 @@ type Outbox interface {
 	// ClaimDue claims queued jobs whose NextAttempt is due and sending jobs
 	// whose lease has expired. Claimed jobs count one attempt.
 	ClaimDue(ctx context.Context, account identity.JID, now time.Time, limit int) ([]Job, error)
-	// Complete marks a claimed job sent and records the protocol receipt.
-	Complete(ctx context.Context, id, receipt string) error
-	// Retry returns a claimed job to the queue for a later attempt.
-	Retry(ctx context.Context, id string, at time.Time, cause string) error
-	// DeadLetter stops retrying a job after a permanent failure.
-	DeadLetter(ctx context.Context, id, cause string) error
+	// Complete marks the claimed attempt sent and records the protocol receipt.
+	// Transitions are fenced by attempt so an expired worker cannot change a
+	// job reclaimed by another worker.
+	Complete(ctx context.Context, id string, attempt int, receipt string) error
+	// Retry returns the claimed attempt to the queue for a later try.
+	Retry(ctx context.Context, id string, attempt int, at time.Time, cause string) error
+	// DeadLetter stops retrying a claimed attempt after a permanent failure.
+	DeadLetter(ctx context.Context, id string, attempt int, cause string) error
+	// MarkUncertain terminates a send whose stream outcome is unknown.
+	MarkUncertain(ctx context.Context, id string, attempt int, cause string) error
 	Get(ctx context.Context, id string) (Job, error)
 }
 
@@ -92,12 +96,6 @@ type OutboxRecovery interface {
 // will still be sent after the caller reported failure.
 type EchoOutbox interface {
 	EnqueueWithEcho(ctx context.Context, job Job, account identity.JID, chat, originID string) error
-}
-
-// UncertainOutbox is implemented by stores that retain the terminal outcome of
-// a send that may have reached the server. Retrying it automatically is unsafe.
-type UncertainOutbox interface {
-	MarkUncertain(ctx context.Context, id, cause string) error
 }
 
 // Deduper implements a two-phase inbound claim. The runtime claims an event's

@@ -224,6 +224,8 @@ func (e *Engine) captureArchiveEvent(ctx context.Context, info *xmppwire.Message
 	case query.capture <- event:
 		return true
 	case <-ctx.Done():
-		return true
+		// The query disappeared or its caller was cancelled. Report that the
+		// event was not captured so the caller can fall back to delivery.
+		return false
 	}
 }

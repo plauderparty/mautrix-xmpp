@@ -220,6 +220,35 @@ func TestSQLOMEMOCleanupRemovesOrphanPrepared(t *testing.T) {
 	}
 }
 
+func TestSQLOMEMOCleanupPreservesPreparedForActiveJob(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	rec := omemo.StoredAccount{Account: acct.String(), Desired: omemo.DesiredEnabled, Status: omemo.StatusActive, UpdatedAt: now}
+	rev, err := s.CreateOMEMOAccount(ctx, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Revision = rev
+	job := testJob("prepared-active", acct, now.Add(8*24*time.Hour))
+	if err := s.Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveOMEMOAccountWithPrepared(ctx, rec, rev, job.ID, []byte("exact-stanza")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_omemo_prepared SET created_at = $1 WHERE job_id = $2`,
+		timeToDB(now.Add(-8*24*time.Hour)), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CleanupExpired(ctx, now.Add(8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := s.LoadOMEMOPrepared(ctx, job.ID); err != nil || string(raw) != "exact-stanza" {
+		t.Fatalf("active prepared stanza = %q, err=%v", raw, err)
+	}
+}
+
 func TestSQLDeferredInboundLifecycleAndCleanup(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newSQLStore(t)
@@ -263,14 +292,14 @@ func TestSQLDeferredInboundLifecycleAndCleanup(t *testing.T) {
 	}
 	old := item
 	old.ID = "old"
-	old.CreatedAt = now.Add(-reliability.DeferredInboundRetention - time.Hour)
+	old.CreatedAt = now.Add(-31 * 24 * time.Hour)
 	if inserted, err := s.PutDeferredInbound(ctx, old); err != nil || !inserted {
 		t.Fatalf("put expired deferred: inserted=%v err=%v", inserted, err)
 	}
 	if err := s.CleanupExpired(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 0 {
-		t.Fatalf("expired deferred item survived cleanup: %+v", items)
+	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 1 || items[0].ID != "old" {
+		t.Fatalf("active deferred item was removed by age cleanup: %+v", items)
 	}
 }

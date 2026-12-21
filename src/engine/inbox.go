@@ -89,10 +89,26 @@ func (e *Engine) deliverEvent(ctx context.Context, event *messaging.Event) error
 		}
 		return fmt.Errorf("hand event to Matrix side: %w", err)
 	}
-	if scoped, ok := e.store.(reliability.ScopedDeduper); ok {
-		err = scoped.CommitScoped(ctx, event.Account, event.Chat.PortalID(), keys)
-	} else {
-		err = e.store.Commit(ctx, keys)
+	commit := func(commitCtx context.Context) error {
+		if scoped, ok := e.store.(reliability.ScopedDeduper); ok {
+			return scoped.CommitScoped(commitCtx, event.Account, event.Chat.PortalID(), keys)
+		}
+		return e.store.Commit(commitCtx, keys)
+	}
+	err = commit(ctx)
+	if err != nil {
+		// The sink already accepted the event. Retrying the claim would hand a
+		// duplicate to Matrix, so retry only the idempotent commit transition
+		// before giving up.
+		retryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		for delay := 50 * time.Millisecond; err != nil && retryCtx.Err() == nil; delay *= 2 {
+			select {
+			case <-retryCtx.Done():
+			case <-time.After(delay):
+				err = commit(retryCtx)
+			}
+		}
+		cancel()
 	}
 	if err != nil {
 		return fmt.Errorf("commit inbound identifiers: %w", err)

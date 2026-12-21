@@ -36,8 +36,8 @@ type Record struct {
 
 // Validate rejects malformed persistent records.
 func (r Record) Validate() error {
-	if r.JID.IsZero() || r.JID.Domain == "" {
-		return errors.New("contact requires a JID")
+	if r.JID.IsZero() || r.JID.Domain == "" || !r.JID.IsBare() {
+		return errors.New("contact requires a bare JID")
 	}
 	if r.NeedsAccept && !r.Accepted {
 		return errors.New("unaccepted contact cannot have a pending subscription acceptance")

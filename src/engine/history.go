@@ -81,7 +81,11 @@ func (e *Engine) syncHistorySession(ctx context.Context) {
 // imports a bounded tail for any of them that has no archive cursor yet. It
 // reports whether the account archive position was established.
 func (e *Engine) seedRecentChats(ctx context.Context) bool {
-	recent, newestID := e.discoverRecentChats(ctx)
+	recent, newestID, err := e.discoverRecentChats(ctx)
+	if err != nil {
+		e.log.Debug().Err(err).Msg("Failed to discover recent conversations in archive")
+		return false
+	}
 	for _, candidate := range recent {
 		if ctx.Err() != nil {
 			return false
@@ -119,9 +123,9 @@ func (e *Engine) hasChatCursor(ctx context.Context, chat messaging.Chat) (bool, 
 // with at least one message sent by the account. Roster entries alone are not
 // enough: "contacted" means an actual conversation in the archive. It also
 // returns the newest archive ID observed, which is the initial catch-up tail.
-func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string) {
+func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string, error) {
 	if e.cfg.HistoryRecentUsers <= 0 || e.cfg.HistoryInitialMessages <= 0 {
-		return nil, ""
+		return nil, "", nil
 	}
 	before := ""
 	newestID := ""
@@ -134,7 +138,7 @@ func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string)
 			if ctx.Err() == nil {
 				e.log.Debug().Err(err).Msg("Global archive discovery failed")
 			}
-			return nil, newestID
+			return nil, "", err
 		}
 		if newestID == "" {
 			newestID = result.Last
@@ -155,7 +159,7 @@ func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string)
 			// automatic portal candidates.
 			blocked, blockErr := e.IsBlocked(ctx, event.Chat.Peer)
 			if blockErr != nil {
-				return nil, newestID
+				return nil, "", blockErr
 			}
 			if blocked {
 				continue
@@ -193,7 +197,7 @@ func (e *Engine) discoverRecentChats(ctx context.Context) ([]recentChat, string)
 			}
 		}
 	}
-	return eligible, newestID
+	return eligible, newestID, nil
 }
 
 func (e *Engine) archiveChatKnown(ctx context.Context, chat messaging.Chat) (bool, error) {
@@ -294,6 +298,10 @@ func (e *Engine) acceptArchiveEvent(ctx context.Context, event *messaging.Event)
 	if err := e.deliverEvent(ctx, event); err != nil {
 		e.log.Warn().Err(err).Str("portal", event.Chat.PortalID()).Msg("Archived event delivery deferred")
 		e.scheduleInboxRetry(inboxID(event), 1, err)
+		// Do not advance the archive cursor past an event that has not reached
+		// Matrix. The retry worker delivers this row; the next sync pass then
+		// sees the durable row and can continue in order.
+		return err
 	}
 	return nil
 }

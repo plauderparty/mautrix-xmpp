@@ -383,6 +383,7 @@ func (e *Engine) syncBlocks(ctx context.Context) {
 			e.notifyBlockChanges(ctx, changes)
 		}
 		e.blockNotifyMu.Unlock()
+		e.clearBlockedRosterPresence(ctx, changes)
 		e.log.Debug().Int("server_entries", len(serverJIDs)).Int("local_changes", len(changes)).Bool("to_block", len(toBlock) > 0).Bool("to_unblock", len(toUnblock) > 0).Msg("Reconciled XMPP block list with server")
 		if reconcileErr != nil {
 			e.log.Warn().Err(reconcileErr).Msg("Failed to reconcile XMPP block list")
@@ -519,6 +520,37 @@ func (e *Engine) confirmBlockChanges(ctx context.Context, block bool, jids []ide
 	}
 }
 
+// clearBlockedRosterPresence removes cached availability for cached bare JIDs
+// that a newly imported block now covers. Exact, bare, resource and domain
+// block entries are all evaluated through the same effective block check.
+func (e *Engine) clearBlockedRosterPresence(ctx context.Context, changes []BlockChange) {
+	blockedAdded := false
+	for _, change := range changes {
+		if change.Blocked {
+			blockedAdded = true
+			break
+		}
+	}
+	if !blockedAdded {
+		return
+	}
+	e.presenceMu.Lock()
+	entries := e.presence.Snapshot()
+	e.presenceMu.Unlock()
+	for _, entry := range entries {
+		jid, err := identity.ParseJID(entry.Bare)
+		if err != nil {
+			continue
+		}
+		e.blockMu.Lock()
+		blocked := e.isBlockedLocked(jid)
+		e.blockMu.Unlock()
+		if blocked {
+			e.forgetPresence(ctx, jid)
+		}
+	}
+}
+
 // notifyBlockChanges delivers state changes in mutation order. The caller
 // holds blockNotifyMu; callbacks are expected to enqueue their work rather
 // than perform network I/O, so the receive loop never waits on Matrix.
@@ -608,6 +640,7 @@ func (e *Engine) handleBlockingIQ(ctx context.Context, conn Connection, stanza *
 		e.notifyBlockChanges(ctx, changes)
 	}
 	e.blockNotifyMu.Unlock()
+	e.clearBlockedRosterPresence(ctx, changes)
 	if conflict {
 		// A push raced a still-pending local operation. Wake reconciliation so
 		// the final server state is applied after the pending operation settles.

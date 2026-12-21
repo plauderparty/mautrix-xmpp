@@ -73,15 +73,46 @@ func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid 
 	}
 	var result *contacts.Record
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
-		rec, err := s.scanContact(s.QueryRow(ctx, `SELECT `+contactColumns+` FROM mautrix_xmpp_contacts WHERE account = $1 AND jid = $2`,
-			account.String(), jid.String()))
+		selectQuery := `SELECT ` + contactColumns + ` FROM mautrix_xmpp_contacts WHERE account = $1 AND jid = $2`
+		if s.Dialect == dbutil.Postgres {
+			selectQuery += ` FOR UPDATE`
+		}
+		rec, err := s.scanContact(s.QueryRow(ctx, selectQuery, account.String(), jid.String()))
 		if err != nil {
 			return fmt.Errorf("read contact: %w", err)
 		}
 		existed := rec != nil
 		if rec == nil {
-			rec = &contacts.Record{JID: jid}
+			// Lock a concrete row even when the contact does not exist yet.
+			// Two first-contact mutations would otherwise both read an empty
+			// snapshot and the later upsert would silently discard the first
+			// transition. A conflicting insert waits for the winning
+			// transaction; the following locked select observes its committed
+			// state.
+			res, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_contacts (`+contactColumns+`, updated_at)
+				VALUES ($1, $2, 0, 0, 0, 0, 0, 0, 0, 0, $3)
+				ON CONFLICT (account, jid) DO NOTHING`,
+				account.String(), jid.String(), timeToDB(time.Now()))
+			if err != nil {
+				return fmt.Errorf("reserve contact row: %w", err)
+			}
+			inserted, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("check contact row reservation: %w", err)
+			}
+			existed = inserted == 0
+			rec, err = s.scanContact(s.QueryRow(ctx, selectQuery, account.String(), jid.String()))
+			if err != nil {
+				return fmt.Errorf("read reserved contact: %w", err)
+			}
+			if rec == nil {
+				return errors.New("reserved contact row disappeared")
+			}
 		}
+		// A reservation row written by this mutation is not an existing
+		// contact: callbacks must still observe whether this mutation created
+		// the record.
+		rec.Exists = existed
 		before := *rec
 		mutate(rec)
 		rec.JID = rec.JID.Bare()
@@ -176,23 +207,30 @@ func (s *SQLStore) EnsureSpace(ctx context.Context, loginID, roomID string) erro
 	return nil
 }
 
-func (s *SQLStore) GetSpace(ctx context.Context, loginID string) (*SpaceState, error) {
+func scanSpace(row rowScanner) (*SpaceState, error) {
 	var st SpaceState
 	var ever, invite, rejoin, rejected int
 	var next int64
-	err := s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
-		generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
-		Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
+	err := row.Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read personal space state: %w", err)
+		return nil, err
 	}
 	st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
 	st.InviteRejected = rejected != 0
 	st.NextAttempt = timeFromDB(next)
 	return &st, nil
+}
+
+func (s *SQLStore) GetSpace(ctx context.Context, loginID string) (*SpaceState, error) {
+	st, err := scanSpace(s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
+		generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID))
+	if err != nil {
+		return nil, fmt.Errorf("read personal space state: %w", err)
+	}
+	return st, nil
 }
 
 func spaceStateEqual(a, b SpaceState) bool {
@@ -211,34 +249,50 @@ func (s *SQLStore) MutateSpace(ctx context.Context, loginID, roomID string, muta
 	}
 	var result SpaceState
 	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
-		var st SpaceState
-		var ever, invite, rejoin, rejected int
-		var next int64
-		var before SpaceState
-		err := s.QueryRow(ctx, `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
-			generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`, loginID).
-			Scan(&st.LoginID, &st.RoomID, &ever, &invite, &rejoin, &st.Generation, &rejected, &st.Attempts, &next, &st.LastError)
-		existed := true
-		if errors.Is(err, sql.ErrNoRows) {
-			existed = false
-			st = SpaceState{LoginID: loginID, RoomID: roomID}
-		} else if err != nil {
+		selectQuery := `SELECT login_id, space_room, ever_joined, invite_pending, rejoin_pending,
+			generation, invite_rejected, attempts, next_attempt, last_error FROM mautrix_xmpp_spaces WHERE login_id = $1`
+		if s.Dialect == dbutil.Postgres {
+			selectQuery += ` FOR UPDATE`
+		}
+		st, err := scanSpace(s.QueryRow(ctx, selectQuery, loginID))
+		if err != nil {
 			return err
-		} else {
-			st.EverJoined, st.InviteSent, st.Rejoin = ever != 0, invite != 0, rejoin != 0
-			st.InviteRejected = rejected != 0
-			st.NextAttempt = timeFromDB(next)
-			before = st
-			if roomID != "" {
-				st.RoomID = roomID
+		}
+		existed := st != nil
+		if st == nil {
+			// Reserve a row so concurrent first mutations serialize on it.
+			res, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_spaces
+				(login_id, space_room, updated_at) VALUES ($1, $2, $3)
+				ON CONFLICT (login_id) DO NOTHING`, loginID, roomID, timeToDB(time.Now()))
+			if err != nil {
+				return fmt.Errorf("reserve personal space state: %w", err)
 			}
+			inserted, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("check personal space reservation: %w", err)
+			}
+			existed = inserted == 0
+			st, err = scanSpace(s.QueryRow(ctx, selectQuery, loginID))
+			if err != nil {
+				return err
+			}
+			if st == nil {
+				return errors.New("reserved personal space row disappeared")
+			}
+		}
+		var before SpaceState
+		if existed {
+			before = *st
+		}
+		if roomID != "" {
+			st.RoomID = roomID
 		}
 		if st.RoomID == "" {
 			return errors.New("personal space state requires a room ID")
 		}
-		mutate(&st)
-		if existed && spaceStateEqual(before, st) {
-			result = st
+		mutate(st)
+		if existed && spaceStateEqual(before, *st) {
+			result = *st
 			return nil
 		}
 		_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_spaces
@@ -254,7 +308,7 @@ func (s *SQLStore) MutateSpace(ctx context.Context, loginID, roomID string, muta
 		if err != nil {
 			return err
 		}
-		result = st
+		result = *st
 		return nil
 	})
 	if err != nil {

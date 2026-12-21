@@ -108,7 +108,11 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 	}
 	if event.Chat.Kind == messaging.ChatPM {
 		if !e.isRoomJoined(event.Chat.Peer) {
-			e.finishJob(job, &event, reliability.JobDead, ErrRoomNotJoined)
+			// A reconnect may still be waiting for the room join to be
+			// confirmed. Keep the private message queued like a group message
+			// instead of permanently discarding it before the join completes.
+			e.requestJoin(ctx, conn, event.Chat.Peer)
+			e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")
 			return
 		}
 		blocked, err := e.PrivateChatBlocked(ctx, event.Chat)
@@ -152,9 +156,10 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		}
 	}
 	if err := conn.Send(ctx, stanza); err != nil {
-		// A write without an acknowledgement is ambiguous. Retrying it can
-		// duplicate a message if the server did process the first copy.
-		if errors.Is(err, xmppconn.ErrAmbiguousSend) || ctx.Err() != nil {
+		// Only a write whose stream outcome is unknown is ambiguous. A clear
+		// pre-write failure can be retried even when shutdown cancelled the
+		// session context at the same time.
+		if errors.Is(err, xmppconn.ErrAmbiguousSend) {
 			e.finishJob(job, &event, reliability.JobUncertain, fmt.Errorf("send outcome unknown: %w", err))
 			return
 		}
@@ -172,17 +177,27 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 	// still be recorded before reconnect or shutdown continues.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var err error
-	switch state {
-	case reliability.JobSent:
-		err = e.store.Complete(ctx, job.ID, event.OriginID)
-	case reliability.JobDead:
-		err = e.store.DeadLetter(ctx, job.ID, cause.Error())
-	case reliability.JobUncertain:
-		if uncertain, ok := e.store.(reliability.UncertainOutbox); ok {
-			err = uncertain.MarkUncertain(ctx, job.ID, cause.Error())
-		} else {
-			err = e.store.DeadLetter(ctx, job.ID, cause.Error())
+	record := func() error {
+		switch state {
+		case reliability.JobSent:
+			return e.store.Complete(ctx, job.ID, job.Attempts, event.OriginID)
+		case reliability.JobDead:
+			return e.store.DeadLetter(ctx, job.ID, job.Attempts, cause.Error())
+		case reliability.JobUncertain:
+			return e.store.MarkUncertain(ctx, job.ID, job.Attempts, cause.Error())
+		}
+		return nil
+	}
+	err := record()
+	for delay := 100 * time.Millisecond; err != nil && ctx.Err() == nil &&
+		!errors.Is(err, reliability.ErrJobFinished) && !errors.Is(err, reliability.ErrJobNotFound); delay *= 2 {
+		if delay > 2*time.Second {
+			delay = 2 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+			err = record()
 		}
 	}
 	if err != nil {
@@ -199,17 +214,20 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 	} else {
 		e.log.Warn().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send ended without acceptance")
 	}
-	// The next queued job for this portal can now be claimed immediately.
-	e.signal()
+	// The next queued job for this portal can now be claimed once its result
+	// has been handed to the connector's serialized callback path.
 	if sink, ok := e.sink.(ResultSink); ok {
+		e.resultMu.Lock()
 		sink.HandleSendResult(ctx, event, state, cause)
+		e.resultMu.Unlock()
 	}
+	e.signal()
 }
 
 func (e *Engine) retryJob(job reliability.Job, delay time.Duration, cause string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := e.store.Retry(ctx, job.ID, e.cfg.Now().Add(delay), cause); err != nil {
+	if err := e.store.Retry(ctx, job.ID, job.Attempts, e.cfg.Now().Add(delay), cause); err != nil {
 		e.log.Error().Err(err).Str("job_id", job.ID).Msg("Failed to reschedule XMPP send")
 		return
 	}

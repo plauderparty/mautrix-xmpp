@@ -37,10 +37,10 @@ func TestOutboxClaimCompleteIsIdempotent(t *testing.T) {
 	if again, _ := s.ClaimDue(ctx, testAccount, now, 10); len(again) != 0 {
 		t.Fatalf("active claim was stolen: %#v", again)
 	}
-	if err := s.Complete(ctx, "a", "archive-1"); err != nil {
+	if err := s.Complete(ctx, "a", claimed[0].Attempts, "archive-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Complete(ctx, "a", "archive-1"); err != nil {
+	if err := s.Complete(ctx, "a", claimed[0].Attempts, "archive-1"); err != nil {
 		t.Fatalf("idempotent complete failed: %v", err)
 	}
 	job, _ := s.Get(ctx, "a")
@@ -61,7 +61,7 @@ func TestExpiredClaimIsRecovered(t *testing.T) {
 	if err != nil || len(claimed) != 1 || claimed[0].Attempts != 2 {
 		t.Fatalf("expired claim not recovered: %#v, %v", claimed, err)
 	}
-	if err := s.Retry(ctx, "a", now.Add(10*time.Minute), "temporary"); err != nil {
+	if err := s.Retry(ctx, "a", claimed[0].Attempts, now.Add(10*time.Minute), "temporary"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.ClaimDue(ctx, testAccount, now.Add(time.Minute), 10); len(got) != 0 {
@@ -78,14 +78,15 @@ func TestTerminalJobsCannotBeReopened(t *testing.T) {
 	s := NewMemoryStore()
 	now := time.Unix(1000, 0)
 	_ = s.Enqueue(ctx, newJob("a", now))
-	_, _ = s.ClaimDue(ctx, testAccount, now, 1)
-	if err := s.DeadLetter(ctx, "a", "forbidden"); err != nil {
+	claimed, _ := s.ClaimDue(ctx, testAccount, now, 1)
+	attempt := claimed[0].Attempts
+	if err := s.DeadLetter(ctx, "a", attempt, "forbidden"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Retry(ctx, "a", now, "later"); !errors.Is(err, ErrJobFinished) {
+	if err := s.Retry(ctx, "a", attempt, now, "later"); !errors.Is(err, ErrJobFinished) {
 		t.Fatalf("retry of dead job = %v, want ErrJobFinished", err)
 	}
-	if err := s.DeadLetter(ctx, "missing", "x"); !errors.Is(err, ErrJobNotFound) {
+	if err := s.DeadLetter(ctx, "missing", 1, "x"); !errors.Is(err, ErrJobNotFound) {
 		t.Fatalf("missing job = %v", err)
 	}
 }
@@ -114,6 +115,7 @@ func TestEnqueueWithEchoIsAtomic(t *testing.T) {
 	s := NewMemoryStore()
 	now := time.Unix(100, 0)
 	job := newJob("with-echo", now)
+	job.Portal = "portal-with-echo"
 	if err := s.EnqueueWithEcho(ctx, job, testAccount, "portal-with-echo", "origin-with-echo"); err != nil {
 		t.Fatal(err)
 	}

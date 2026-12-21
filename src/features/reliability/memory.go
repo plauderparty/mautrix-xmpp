@@ -54,7 +54,6 @@ var (
 	_ CursorStore          = (*MemoryStore)(nil)
 	_ InboxStore           = (*MemoryStore)(nil)
 	_ DeferredInboundStore = (*MemoryStore)(nil)
-	_ UncertainOutbox      = (*MemoryStore)(nil)
 	_ EchoOutbox           = (*MemoryStore)(nil)
 )
 
@@ -89,6 +88,9 @@ func (m *MemoryStore) EnqueueWithEcho(_ context.Context, job Job, account identi
 	}
 	if account.IsZero() || chat == "" || originID == "" {
 		return errors.New("outbox echo requires account, chat and origin ID")
+	}
+	if !account.Bare().EqualBare(job.Account) || chat != job.Portal {
+		return errors.New("outbox echo marker does not match job account and portal")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -144,62 +146,6 @@ func (m *MemoryStore) ClaimDue(_ context.Context, account identity.JID, now time
 		claimed[i] = job
 	}
 	return claimed, nil
-}
-
-func (m *MemoryStore) Complete(_ context.Context, id, receipt string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	job, ok := m.jobs[id]
-	if !ok {
-		return ErrJobNotFound
-	}
-	if job.State == JobSent {
-		return nil
-	}
-	if job.State != JobSending {
-		return ErrJobFinished
-	}
-	job.State, job.Receipt, job.LastError = JobSent, receipt, ""
-	job.UpdatedAt = time.Now().UTC()
-	m.jobs[id] = job
-	return nil
-}
-
-func (m *MemoryStore) Retry(_ context.Context, id string, at time.Time, cause string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	job, ok := m.jobs[id]
-	if !ok {
-		return ErrJobNotFound
-	}
-	if job.State != JobSending {
-		return ErrJobFinished
-	}
-	job.State, job.NextAttempt, job.LastError = JobQueued, at, cause
-	job.LeaseUntil = time.Time{}
-	job.UpdatedAt = time.Now().UTC()
-	m.jobs[id] = job
-	return nil
-}
-
-func (m *MemoryStore) DeadLetter(_ context.Context, id, cause string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	job, ok := m.jobs[id]
-	if !ok {
-		return ErrJobNotFound
-	}
-	if job.State == JobDead {
-		return nil
-	}
-	if job.State != JobSending && job.State != JobQueued {
-		return ErrJobFinished
-	}
-	job.State, job.LastError = JobDead, cause
-	job.LeaseUntil = time.Time{}
-	job.UpdatedAt = time.Now().UTC()
-	m.jobs[id] = job
-	return nil
 }
 
 func (m *MemoryStore) Get(_ context.Context, id string) (Job, error) {
@@ -339,6 +285,9 @@ func (m *MemoryStore) ListCursors(_ context.Context, account identity.JID) ([]Cu
 }
 
 func (m *MemoryStore) PutInbox(_ context.Context, item InboxItem) (bool, error) {
+	if err := item.Validate(); err != nil {
+		return false, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.inbox[item.ID]; exists {
@@ -437,20 +386,93 @@ func (m *MemoryStore) DeleteDeferredInbound(_ context.Context, id string) error 
 	return nil
 }
 
-func (m *MemoryStore) MarkUncertain(_ context.Context, id, cause string) error {
+func (m *MemoryStore) Complete(_ context.Context, id string, attempt int, receipt string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
 	if !ok {
 		return ErrJobNotFound
 	}
+	if job.Attempts != attempt {
+		return ErrJobFinished
+	}
+	if job.State == JobSent {
+		return nil
+	}
 	if job.State != JobSending {
 		return ErrJobFinished
 	}
-	job.State = JobUncertain
-	job.LastError = cause
+	job.State, job.Receipt, job.LastError = JobSent, receipt, ""
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
+func (m *MemoryStore) Retry(_ context.Context, id string, attempt int, at time.Time, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.Attempts != attempt {
+		return ErrJobFinished
+	}
+	if job.State == JobQueued {
+		return nil
+	}
+	if job.State != JobSending {
+		return ErrJobFinished
+	}
+	job.State, job.NextAttempt, job.LastError = JobQueued, at, cause
 	job.LeaseUntil = time.Time{}
-	job.UpdatedAt = time.Now()
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
+func (m *MemoryStore) DeadLetter(_ context.Context, id string, attempt int, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.Attempts != attempt {
+		return ErrJobFinished
+	}
+	if job.State == JobDead {
+		return nil
+	}
+	if job.State != JobSending && job.State != JobQueued {
+		return ErrJobFinished
+	}
+	job.State, job.LastError = JobDead, cause
+	job.LeaseUntil = time.Time{}
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
+func (m *MemoryStore) MarkUncertain(_ context.Context, id string, attempt int, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.Attempts != attempt {
+		return ErrJobFinished
+	}
+	if job.State == JobUncertain {
+		return nil
+	}
+	if job.State != JobSending {
+		return ErrJobFinished
+	}
+	job.State, job.LastError = JobUncertain, cause
+	job.LeaseUntil = time.Time{}
+	job.UpdatedAt = time.Now().UTC()
 	m.jobs[id] = job
 	return nil
 }

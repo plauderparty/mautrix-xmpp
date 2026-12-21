@@ -867,8 +867,12 @@ func TestArchiveCatchUpRunsOnConnectFromStoredCursor(t *testing.T) {
 		}()
 	}
 	e, _, sink, store := newTestEngine(conn)
+	e.cfg.HistorySync = true
 	chat := messaging.DirectChat(peer)
 	if err := store.SetCursor(context.Background(), account, MAMCursorScope(chat), "arc-0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetCursor(context.Background(), account, accountArchiveCursor, "arc-0"); err != nil {
 		t.Fatal(err)
 	}
 	startEngine(t, e)

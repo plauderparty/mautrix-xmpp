@@ -38,6 +38,24 @@ func TestContactMutationPreservesRemovalAgainstRosterSnapshot(t *testing.T) {
 	}
 }
 
+func TestContactMutationExposesWhetherRecordExisted(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	peer := identity.MustParseJID("peer@example.org")
+	var seen []bool
+	for i := 0; i < 2; i++ {
+		if _, err := s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+			seen = append(seen, rec.Exists)
+			rec.Accept()
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 2 || seen[0] || !seen[1] {
+		t.Fatalf("exists observations = %v, want [false true]", seen)
+	}
+}
+
 func TestSpaceMutationIsAtomicAcrossOverlappingTransitions(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newSQLStore(t)

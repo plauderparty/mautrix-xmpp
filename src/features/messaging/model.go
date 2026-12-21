@@ -277,7 +277,7 @@ func (e *Event) Validate() error {
 			return errors.New("too many reactions")
 		}
 		for _, r := range e.Reactions {
-			if r == "" || utf8.RuneCountInString(r) > 64 {
+			if r == "" || !utf8.ValidString(r) || utf8.RuneCountInString(r) > 64 {
 				return errors.New("invalid reaction")
 			}
 		}

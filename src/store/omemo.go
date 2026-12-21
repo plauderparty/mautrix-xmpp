@@ -139,8 +139,8 @@ func (s *SQLStore) SaveOMEMOAccountWithPrepared(ctx context.Context, rec omemo.S
 // SaveOMEMOAccountWithInbox atomically commits the advanced ratchet state and
 // inserts the decoded inbound event into the durable inbox.
 func (s *SQLStore) SaveOMEMOAccountWithInbox(ctx context.Context, rec omemo.StoredAccount, expected uint64, item reliability.InboxItem) (uint64, bool, error) {
-	if item.ID == "" || len(item.Payload) == 0 {
-		return 0, false, errors.New("OMEMO inbound persistence requires inbox id and payload")
+	if err := item.Validate(); err != nil {
+		return 0, false, fmt.Errorf("OMEMO inbound persistence: %w", err)
 	}
 	var rev uint64
 	inserted := false

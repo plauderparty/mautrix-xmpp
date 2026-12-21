@@ -453,6 +453,7 @@ func (e *Engine) omemoDisable(ctx context.Context, reason, detail string, notify
 		rec = existing
 	}
 	e.omemoMu.Unlock()
+	signalChannel(e.deferredWake)
 	if rec != nil && rec.Notice == omemo.NoticePending {
 		e.omemoDeliverNotice(ctx, rec)
 	}
@@ -743,6 +744,7 @@ func (e *Engine) bootstrapOMEMOLocked(ctx context.Context, notify bool) error {
 		return err
 	}
 	rec.Revision = rev
+	signalChannel(e.deferredWake)
 	e.log.Info().Str("account", accountJID.String()).Uint32("device_id", acct.DeviceID).Msg("OMEMO enabled")
 	return nil
 }

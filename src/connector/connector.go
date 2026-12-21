@@ -149,7 +149,6 @@ func (c *Connector) Start(ctx context.Context) error {
 	go c.contactAvatarLoop(ctx)
 	go c.profileAvatarLoop(ctx)
 	go c.directRepairLoop(ctx)
-	c.queueDirectPortalRepair()
 	if c.br != nil {
 		for _, login := range c.br.GetAllCachedUserLogins() {
 			if login != nil && login.User != nil {

@@ -18,16 +18,8 @@ import (
 // invites members supplied by the connector and does not add the source login
 // automatically when a member list is present.
 func (c *XMPPClient) ownerChatMember() bridgev2.ChatMember {
-	member := bridgev2.ChatMember{
-		EventSender: bridgev2.EventSender{
-			IsFromMe: true,
-			Sender:   c.GetUserID(),
-		},
-		Membership: event.MembershipJoin,
-	}
-	if c.UserLogin != nil {
-		member.SenderLogin = c.UserLogin.ID
-	}
+	member := c.ownerMemberBase()
+	member.Sender = c.GetUserID()
 	return member
 }
 
@@ -36,6 +28,10 @@ func (c *XMPPClient) ownerChatMember() bridgev2.ChatMember {
 // Matrix owner (directly or through double-puppeting) and never invites the
 // owner's XMPP self-ghost as a third room member.
 func (c *XMPPClient) ownerDirectChatMember() bridgev2.ChatMember {
+	return c.ownerMemberBase()
+}
+
+func (c *XMPPClient) ownerMemberBase() bridgev2.ChatMember {
 	member := bridgev2.ChatMember{
 		EventSender: bridgev2.EventSender{IsFromMe: true},
 		Membership:  event.MembershipJoin,

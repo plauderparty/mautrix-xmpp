@@ -197,10 +197,6 @@ func (c *Connector) notifyDirectPortalAvatars(ctx context.Context, jid identity.
 	if c == nil || c.br == nil || jid.IsZero() || avatar == nil {
 		return
 	}
-	info := &bridgev2.ChatInfo{
-		Avatar:       avatar,
-		ExtraUpdates: c.directPortalExtraUpdates(true),
-	}
 	chat := messaging.DirectChat(jid.Bare())
 	for _, login := range c.br.GetAllCachedUserLogins() {
 		if login == nil || login.User == nil {
@@ -210,14 +206,26 @@ func (c *Connector) notifyDirectPortalAvatars(ctx context.Context, jid identity.
 		if !ok || client == nil || client.purging.Load() {
 			continue
 		}
-		key := portalKey(login.ID, chat)
-		portal, err := c.br.DB.Portal.GetByKey(ctx, key)
-		if err != nil || portal == nil || portal.MXID == "" ||
-			(portal.RoomType != database.RoomTypeDM && portal.RoomType != "") {
-			continue
-		}
-		client.queueChatInfoChange(key, info, "contact_avatar_update")
+		c.queueDirectPortalAvatarUpdate(ctx, client, chat, avatar, "contact_avatar_update")
 	}
+}
+
+func (c *Connector) queueDirectPortalAvatarUpdate(
+	ctx context.Context, client *XMPPClient, chat messaging.Chat, avatar *bridgev2.Avatar, action string,
+) {
+	if c == nil || c.br == nil || client == nil || client.UserLogin == nil || avatar == nil {
+		return
+	}
+	key := portalKey(client.UserLogin.ID, chat)
+	portal, err := c.br.DB.Portal.GetByKey(ctx, key)
+	if err != nil || portal == nil || portal.MXID == "" ||
+		(portal.RoomType != database.RoomTypeDM && portal.RoomType != "") {
+		return
+	}
+	client.queueChatInfoChange(key, &bridgev2.ChatInfo{
+		Avatar:       avatar,
+		ExtraUpdates: c.directPortalExtraUpdates(true),
+	}, action)
 }
 
 func avatarContentID(data []byte) string {
@@ -641,16 +649,7 @@ func (c *Connector) applyMatrixProfileAvatarToLogins(ctx context.Context, mxid i
 		} else {
 			ownAvatar = bridgeUserAvatar(state.ContentID, state.Data)
 		}
-		if ownAvatar != nil {
-			selfKey := portalKey(login.ID, messaging.DirectChat(client.Account))
-			if portal, err := c.br.DB.Portal.GetByKey(ctx, selfKey); err == nil && portal != nil && portal.MXID != "" &&
-				(portal.RoomType == database.RoomTypeDM || portal.RoomType == "") {
-				client.queueChatInfoChange(selfKey, &bridgev2.ChatInfo{
-					Avatar:       ownAvatar,
-					ExtraUpdates: c.directPortalExtraUpdates(true),
-				}, "own_avatar_update")
-			}
-		}
+		c.queueDirectPortalAvatarUpdate(ctx, client, messaging.DirectChat(client.Account), ownAvatar, "own_avatar_update")
 	}
 }
 

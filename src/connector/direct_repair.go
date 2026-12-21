@@ -135,17 +135,18 @@ func (c *XMPPClient) directPortalRepairInfo(ctx context.Context, portal *bridgev
 // portal updates. It repairs cached avatar state drift and guarantees the
 // bridge bot is listed as a functional member.
 func (c *Connector) directPortalExtraUpdates(reconcileAvatar bool) bridgev2.ExtraUpdater[*bridgev2.Portal] {
-	updaters := make([]bridgev2.ExtraUpdater[*bridgev2.Portal], 0, 2)
-	if reconcileAvatar {
-		updaters = append(updaters, c.reconcileDirectRoomAvatar)
+	return func(ctx context.Context, portal *bridgev2.Portal) bool {
+		changed := false
+		if reconcileAvatar {
+			changed = c.reconcileDirectRoomAvatar(ctx, portal)
+		}
+		return c.ensureDirectFunctionalMember(ctx, portal) || changed
 	}
-	updaters = append(updaters, c.ensureDirectFunctionalMember)
-	return bridgev2.MergeExtraUpdaters(updaters...)
 }
 
 var errMatrixRoomStateUnsupported = errors.New("matrix connector cannot read arbitrary room state")
 
-func (c *Connector) matrixRoomState(ctx context.Context, roomID id.RoomID, eventType event.Type, stateKey string) (*event.Event, error) {
+func (c *Connector) matrixRoomState(ctx context.Context, roomID id.RoomID, eventType event.Type) (*event.Event, error) {
 	if c == nil || c.br == nil || c.br.Matrix == nil || roomID == "" {
 		return nil, errors.New("matrix connector is unavailable")
 	}
@@ -153,24 +154,21 @@ func (c *Connector) matrixRoomState(ctx context.Context, roomID id.RoomID, event
 	if !ok {
 		return nil, errMatrixRoomStateUnsupported
 	}
-	return getter.GetStateEvent(ctx, roomID, eventType, stateKey)
+	return getter.GetStateEvent(ctx, roomID, eventType, "")
 }
 
-func roomAvatarURL(evt *event.Event) (id.ContentURIString, bool) {
+func parseRoomState[T any](evt *event.Event, eventType event.Type) (*T, bool) {
 	if evt == nil {
-		return "", true
+		return new(T), true
 	}
-	content, ok := evt.Content.Parsed.(*event.RoomAvatarEventContent)
-	if !ok {
-		if err := evt.Content.ParseRaw(event.StateRoomAvatar); err != nil {
-			return "", false
-		}
-		content, ok = evt.Content.Parsed.(*event.RoomAvatarEventContent)
+	if parsed, ok := evt.Content.Parsed.(*T); ok && parsed != nil {
+		return parsed, true
 	}
-	if !ok || content == nil {
-		return "", false
+	if err := evt.Content.ParseRaw(eventType); err != nil {
+		return nil, false
 	}
-	return content.URL, true
+	parsed, ok := evt.Content.Parsed.(*T)
+	return parsed, ok && parsed != nil
 }
 
 // reconcileDirectRoomAvatar checks the actual Matrix room state rather than
@@ -181,7 +179,7 @@ func (c *Connector) reconcileDirectRoomAvatar(ctx context.Context, portal *bridg
 	if c == nil || c.br == nil || portal == nil || portal.MXID == "" {
 		return false
 	}
-	evt, err := c.matrixRoomState(ctx, portal.MXID, event.StateRoomAvatar, "")
+	evt, err := c.matrixRoomState(ctx, portal.MXID, event.StateRoomAvatar)
 	if err != nil {
 		if errors.Is(err, errMatrixRoomStateUnsupported) {
 			return false
@@ -194,7 +192,7 @@ func (c *Connector) reconcileDirectRoomAvatar(ctx context.Context, portal *bridg
 		}
 		evt = nil
 	}
-	current, ok := roomAvatarURL(evt)
+	avatarContent, ok := parseRoomState[event.RoomAvatarEventContent](evt, event.StateRoomAvatar)
 	if !ok {
 		c.br.Log.Warn().
 			Stringer("portal_room_id", portal.MXID).
@@ -202,7 +200,7 @@ func (c *Connector) reconcileDirectRoomAvatar(ctx context.Context, portal *bridg
 		return false
 	}
 	desired := portal.AvatarMXC
-	if current == desired {
+	if avatarContent.URL == desired {
 		if !portal.AvatarSet {
 			portal.AvatarSet = true
 			return true
@@ -235,7 +233,7 @@ func (c *Connector) ensureDirectFunctionalMember(ctx context.Context, portal *br
 	if c == nil || c.br == nil || c.br.Bot == nil || portal == nil || portal.MXID == "" {
 		return false
 	}
-	evt, err := c.matrixRoomState(ctx, portal.MXID, event.StateElementFunctionalMembers, "")
+	evt, err := c.matrixRoomState(ctx, portal.MXID, event.StateElementFunctionalMembers)
 	if err != nil {
 		if !errors.Is(err, mautrix.MNotFound) {
 			if !errors.Is(err, errMatrixRoomStateUnsupported) {
@@ -247,25 +245,15 @@ func (c *Connector) ensureDirectFunctionalMember(ctx context.Context, portal *br
 		}
 		evt = nil
 	}
-	content := &event.ElementFunctionalMembersContent{}
-	if evt != nil {
-		parsed, ok := evt.Content.Parsed.(*event.ElementFunctionalMembersContent)
-		if !ok {
-			if err := evt.Content.ParseRaw(event.StateElementFunctionalMembers); err != nil {
-				c.br.Log.Warn().Err(err).
-					Stringer("portal_room_id", portal.MXID).
-					Msg("Ignoring malformed direct room functional members state")
-				return false
-			}
-			parsed, ok = evt.Content.Parsed.(*event.ElementFunctionalMembersContent)
-		}
-		if !ok || parsed == nil {
-			c.br.Log.Warn().
-				Stringer("portal_room_id", portal.MXID).
-				Msg("Ignoring malformed direct room functional members state")
-			return false
-		}
-		content.ServiceMembers = append([]id.UserID(nil), parsed.ServiceMembers...)
+	parsed, ok := parseRoomState[event.ElementFunctionalMembersContent](evt, event.StateElementFunctionalMembers)
+	if !ok {
+		c.br.Log.Warn().
+			Stringer("portal_room_id", portal.MXID).
+			Msg("Ignoring malformed direct room functional members state")
+		return false
+	}
+	content := &event.ElementFunctionalMembersContent{
+		ServiceMembers: append([]id.UserID(nil), parsed.ServiceMembers...),
 	}
 	if !content.Add(c.br.Bot.GetMXID()) {
 		return false

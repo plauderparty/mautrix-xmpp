@@ -519,6 +519,9 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 		}
 		portal.UpdateBridgeInfo(ctx)
 	}
+	if portal.MXID != "" {
+		c.Main.repairExistingDirectPortal(ctx, portal)
+	}
 	return resp, nil
 }
 

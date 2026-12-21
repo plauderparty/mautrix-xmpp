@@ -16,6 +16,14 @@ type UserLoginMetadata struct {
 	MUCNick string `json:"muc_nick,omitempty"`
 }
 
+// PortalMetadata records connector-owned portal state that bridgev2 does not
+// model itself.
+type PortalMetadata struct {
+	// CustomName is set when the Matrix user explicitly renamed a direct chat.
+	// Automatic contact-name updates leave the custom name untouched.
+	CustomName bool `json:"custom_name,omitempty"`
+}
+
 // MessageMetadata remembers the XMPP stanza ID used to address a bridged
 // message for replies, edits, reactions and retractions.
 type MessageMetadata struct {
@@ -36,6 +44,7 @@ func (m *MessageMetadata) CopyFrom(other any) {
 
 func (c *Connector) GetDBMetaTypes() database.MetaTypes {
 	return database.MetaTypes{
+		Portal:    func() any { return &PortalMetadata{} },
 		Message:   func() any { return &MessageMetadata{} },
 		UserLogin: func() any { return &UserLoginMetadata{} },
 	}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -126,4 +127,67 @@ func directChatRoomMeta(tb *testBridge, roomID id.RoomID) (name, topic string) {
 		}
 	}
 	return name, topic
+}
+
+func TestDirectChatCustomNameSurvivesContactUpdates(t *testing.T) {
+	client := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
+	update := contactNameUpdate{jid: identity.MustParseJID("peer@example.com"), rosterName: "Peer Roster"}
+	info := contactNameChatInfo(client, true, update)
+	if info.Name != nil {
+		t.Fatalf("custom direct chat was renamed to %q", *info.Name)
+	}
+	if info.Topic == nil || *info.Topic != "XMPP private chat with peer@example.com" {
+		t.Fatalf("custom direct chat topic = %v", info.Topic)
+	}
+	info = contactNameChatInfo(client, false, update)
+	if info.Name == nil || *info.Name != "Peer Roster" {
+		t.Fatalf("automatic direct chat name = %v", info.Name)
+	}
+}
+
+func TestBridgeDirectChatCustomNameCanBeSetAndCleared(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.com")
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account,
+		Chat: messaging.DirectChat(peer), Sender: peer,
+		RemoteID: "remote-1", RawID: "raw-1", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := portalKey(client.UserLogin.ID, messaging.DirectChat(peer))
+	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
+	if err != nil || portal == nil {
+		t.Fatalf("portal = %#v, %v", portal, err)
+	}
+	rename := func(name string) {
+		t.Helper()
+		handled, err := client.HandleMatrixRoomName(tb.ctx, &bridgev2.MatrixRoomName{
+			MatrixEventBase: bridgev2.MatrixEventBase[*event.RoomNameEventContent]{
+				Portal: portal, Content: &event.RoomNameEventContent{Name: name},
+			},
+		})
+		if err != nil || !handled {
+			t.Fatalf("HandleMatrixRoomName(%q) = %v, %v", name, handled, err)
+		}
+	}
+	rename("My Custom Chat")
+	if !portalMetadata(portal).CustomName || portal.Name != "My Custom Chat" || !portal.NameSet {
+		t.Fatalf("custom name state = %#v, %q", portal.Metadata, portal.Name)
+	}
+	if err := portal.Save(tb.ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, key)
+	if err != nil || stored == nil {
+		t.Fatalf("stored portal = %#v, %v", stored, err)
+	}
+	if meta, ok := stored.Metadata.(*PortalMetadata); !ok || meta == nil || !meta.CustomName {
+		t.Fatalf("stored custom name metadata = %#v", stored.Metadata)
+	}
+	rename("")
+	if portalMetadata(portal).CustomName || portal.Name != "peer" || !portal.NameSet {
+		t.Fatalf("cleared custom name state = %#v, %q", portal.Metadata, portal.Name)
+	}
 }

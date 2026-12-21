@@ -49,6 +49,25 @@ func (c *XMPPClient) directChatDisplay(ctx context.Context, peer identity.JID) (
 	return directChatName(c.Account, peer, rosterName, advertisedNick), directChatTopic(peer), nil
 }
 
+func contactNameChatInfo(client *XMPPClient, customName bool, update contactNameUpdate) *bridgev2.ChatInfo {
+	topic := directChatTopic(update.jid)
+	info := &bridgev2.ChatInfo{Topic: &topic}
+	if !customName {
+		name := directChatName(client.Account, update.jid, update.rosterName, update.advertisedNick)
+		info.Name = &name
+	}
+	return info
+}
+
+func portalMetadata(portal *bridgev2.Portal) *PortalMetadata {
+	if meta, ok := portal.Metadata.(*PortalMetadata); ok && meta != nil {
+		return meta
+	}
+	meta := &PortalMetadata{}
+	portal.Metadata = meta
+	return meta
+}
+
 type contactNameUpdate struct {
 	client         *XMPPClient
 	jid            identity.JID
@@ -110,8 +129,19 @@ func (c *Connector) flushContactNames(ctx context.Context) {
 		if client == nil || client.UserLogin == nil || client.UserLogin.Client != client || client.purging.Load() {
 			continue
 		}
-		name := directChatName(client.Account, update.jid, update.rosterName, update.advertisedNick)
-		topic := directChatTopic(update.jid)
-		client.queueChatInfoChange(key, &bridgev2.ChatInfo{Name: &name, Topic: &topic}, "contact_name_update")
+		portal, err := c.br.DB.Portal.GetByKey(ctx, key)
+		if err != nil {
+			c.br.Log.Warn().Err(err).Str("portal", string(key.ID)).Msg("Failed to load direct chat for contact name update")
+			continue
+		}
+		if portal == nil {
+			continue
+		}
+		customName := false
+		if meta, ok := portal.Metadata.(*PortalMetadata); ok && meta != nil {
+			customName = meta.CustomName
+		}
+		info := contactNameChatInfo(client, customName, update)
+		client.queueChatInfoChange(key, info, "contact_name_update")
 	}
 }

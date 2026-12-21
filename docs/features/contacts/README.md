@@ -21,7 +21,9 @@ accept a message request on the user's behalf.
 - Roster names and XEP-0172 nicknames are kept as display hints. Direct chat
   rooms prefer the roster name, then the contact's last advertised nickname,
   then the JID local part for contacts on the same XMPP server, and otherwise
-  the full bare JID. The room topic always keeps the full address.
+  the full bare JID. The room topic always keeps the full address. A name
+  explicitly set from Matrix is kept as a custom name while later contact
+  changes continue to update the topic; clearing it restores automatic naming.
 - Server connectivity failures do not discard desired operations. The account
   engine retries persisted intent after reconnecting.
 

@@ -368,12 +368,35 @@ func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.Ma
 // HandleMatrixRoomName updates the MUC's configured name. The portal remains
 // keyed by the immutable room JID, so renaming never changes the mapping.
 func (c *XMPPClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
-	chat, err := c.readyForSend(ctx, msg.Portal)
+	if msg == nil || msg.Portal == nil || msg.Content == nil {
+		return false, nil
+	}
+	chat, err := parsePortalID(msg.Portal.ID)
 	if err != nil {
 		return false, err
 	}
-	if chat.Kind != messaging.ChatGroup || msg.Content == nil {
+	if chat.Kind == messaging.ChatDirect {
+		portal := msg.Portal
+		meta := portalMetadata(portal)
+		if msg.Content.Name == "" {
+			meta.CustomName = false
+			name, _, err := c.directChatDisplay(ctx, chat.Peer)
+			if err != nil {
+				return false, err
+			}
+			portal.Name, portal.NameSet = name, true
+			return true, nil
+		}
+		meta.CustomName = true
+		portal.Name, portal.NameSet = msg.Content.Name, true
+		return true, nil
+	}
+	if chat.Kind != messaging.ChatGroup {
 		return false, nil
+	}
+	chat, err = c.readyForSend(ctx, msg.Portal)
+	if err != nil {
+		return false, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()

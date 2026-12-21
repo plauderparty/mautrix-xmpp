@@ -2199,10 +2199,13 @@ func TestBridgeMatrixMediaAndAvatarErrorPaths(t *testing.T) {
 	}
 	if handled, err := client.HandleMatrixRoomName(tb.ctx, &bridgev2.MatrixRoomName{
 		MatrixEventBase: bridgev2.MatrixEventBase[*event.RoomNameEventContent]{
-			Portal: portal, Content: &event.RoomNameEventContent{Name: "ignored"},
+			Portal: portal, Content: &event.RoomNameEventContent{Name: "Custom DM name"},
 		},
-	}); err != nil || handled {
-		t.Fatalf("DM room name = %v, %v; want ignored", handled, err)
+	}); err != nil || !handled {
+		t.Fatalf("DM room name = %v, %v; want custom name recorded", handled, err)
+	}
+	if !portalMetadata(portal).CustomName || portal.Name != "Custom DM name" {
+		t.Fatalf("custom DM room name state = %#v, %q", portal.Metadata, portal.Name)
 	}
 	tb.matrix.mu.Lock()
 	tb.matrix.downloads["mxc://test/not-image"] = []byte("plain text")

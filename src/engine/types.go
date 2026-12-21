@@ -158,7 +158,7 @@ func ClassifySendFailure(err error) SendFailureKind {
 // of a send. It is called exactly once for sent, dead, uncertain and abandoned
 // jobs, from a single engine worker rather than a goroutine per message.
 type ResultSink interface {
-	HandleSendResult(ctx context.Context, event *messaging.Event, state reliability.JobState, err error)
+	HandleSendResult(ctx context.Context, jobID string, event *messaging.Event, state reliability.JobState, err error)
 }
 
 // EchoRefAliaser is optionally implemented by stores that can add stanza-ID

@@ -82,18 +82,35 @@ removed from the published bundle after successful decryption.
 
 ## Trust and verification
 
-Devices are pinned on first sight but outbound content requires an explicit
-decision. All unknown devices blocking one conversation are shown together as
-a numbered list; answers select all devices, specific numbers, or reject all.
-The engine validates every selected fingerprint before changing any of them,
-and unselected devices remain pending for the next send. Incoming messages from a newly seen device may be
-decrypted (so the user sees them) while the device remains untrusted. Identity
-changes and messages from rejected devices are blocked. Enabling OMEMO or
-auto-recovering an account after inbox OMEMO never auto-trusts a peer device.
-Other devices of the same XMPP account are trusted automatically on first sight
-so multi-client delivery works without asking the user to approve their own
-client; explicit rejection is still honored, and an identity change is still a
-hard error.
+Devices are pinned on first sight but outbound content only uses explicitly
+trusted devices. Unknown peer devices are skipped when at least one trusted
+peer device is usable; own trusted devices never satisfy the peer requirement.
+If no trusted peer device is usable, the send is parked instead of being
+discarded, and all unknown devices blocking that conversation are shown
+together as a numbered list. Answers select all devices, specific numbers, or
+reject all. The engine validates every selected fingerprint before changing any
+of them, and unselected devices remain pending for the next send; approving at
+least one device lets queued messages proceed while unselected devices stay
+unused.
+
+When a replayable Matrix message is parked for approval, the bridge removes the
+original Matrix event (as the owner through double-puppeting, with the bridge
+bot as fallback and a deterministic transaction ID), keeps its content in
+`mautrix_xmpp_blocked_sends`, and asks for the decision without marking the
+event as a failed send. After approval the preserved outbound job is requeued;
+when the XMPP send succeeds, the saved content is posted again as a new Matrix
+message at the newest position and the snapshot is deleted. Redaction is
+retried on reconnect if the Matrix request failed. Rejecting the devices
+discards the parked job and its snapshot; non-replayable control events such as
+edits or reactions fall back to the normal failure notice and status.
+
+Incoming messages from a newly seen device may be decrypted (so the user sees
+them) while the device remains untrusted. Identity changes and messages from
+rejected devices are blocked. Enabling OMEMO or auto-recovering an account after
+inbox OMEMO never auto-trusts a peer device. Other devices of the same XMPP
+account are trusted automatically on first sight so multi-client delivery
+works without asking the user to approve their own client; explicit rejection
+is still honored, and an identity change is still a hard error.
 
 ```text
 !xmpp omemo devices [account-jid]
@@ -132,7 +149,9 @@ a pin and session so a reinstalled device can be pinned again.
 ## Storage
 
 State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared`,
-`mautrix_xmpp_omemo_chats` and `mautrix_xmpp_deferred_inbound`. Identity keys,
+`mautrix_xmpp_omemo_chats`, `mautrix_xmpp_deferred_inbound` and
+`mautrix_xmpp_blocked_sends`. Blocked outbox jobs retain their payload until
+approved, rejected or expired by retention cleanup. Identity keys,
 legacy keys, ratchet sessions and skipped keys are sealed as one account blob
 under a key derived from `encryption_key_file`; AAD binds the ciphertext to the
 account JID. Prepared

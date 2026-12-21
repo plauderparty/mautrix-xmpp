@@ -460,7 +460,7 @@ func (e *Engine) abandonPreviousProcess(ctx context.Context) {
 			continue
 		}
 		if sink != nil {
-			sink.HandleSendResult(ctx, &event, reliability.JobAbandoned, errors.New("send was not confirmed before the bridge restarted"))
+			sink.HandleSendResult(ctx, jobs[i].ID, &event, reliability.JobAbandoned, errors.New("send was not confirmed before the bridge restarted"))
 		}
 	}
 }

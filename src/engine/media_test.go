@@ -115,7 +115,7 @@ func TestPrepareOutboundMediaOMEMOEncryptsBeforeUploadAndRoundTrips(t *testing.T
 	}
 	waitFor(t, 2*time.Second, "untrusted send fails closed", func() bool {
 		j, err := engA.store.(*testOMEMOStore).Get(context.Background(), job)
-		return err == nil && j.State == reliability.JobDead
+		return err == nil && j.State == reliability.JobBlocked
 	})
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), bobStatus.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestPrepareOutboundMediaLegacyOMEMORoundTrips(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, "legacy untrusted send fails closed", func() bool {
 		j, err := engA.store.(*testOMEMOStore).Get(context.Background(), job)
-		return err == nil && j.State == reliability.JobDead
+		return err == nil && j.State == reliability.JobBlocked
 	})
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), bobStatus.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)

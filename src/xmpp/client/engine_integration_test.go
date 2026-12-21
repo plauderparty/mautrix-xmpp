@@ -25,6 +25,7 @@ type engineTestSink struct {
 }
 
 type engineTestResult struct {
+	jobID string
 	event *messaging.Event
 	state reliability.JobState
 	err   error
@@ -43,8 +44,8 @@ func (s *engineTestSink) HandleEvent(_ context.Context, ev *messaging.Event) err
 	return nil
 }
 
-func (s *engineTestSink) HandleSendResult(_ context.Context, ev *messaging.Event, state reliability.JobState, err error) {
-	s.results <- engineTestResult{event: ev, state: state, err: err}
+func (s *engineTestSink) HandleSendResult(_ context.Context, jobID string, ev *messaging.Event, state reliability.JobState, err error) {
+	s.results <- engineTestResult{jobID: jobID, event: ev, state: state, err: err}
 }
 
 func (s *engineTestSink) HandleConnectionState(_ context.Context, state engine.State, _ error) {

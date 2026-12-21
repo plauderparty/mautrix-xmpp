@@ -306,30 +306,17 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	sort.Slice(recipients, func(i, j int) bool { return recipients[i].key() < recipients[j].key() })
 
 	var needBundle []omemoRecipient
-	var blocked []omemoRecipient
 	for i := range recipients {
 		r := &recipients[i]
 		key := omemo.Protocol2 + "\x00" + r.key()
 		session := acct.Sessions[key]
 		peer := acct.Peer(omemo.Protocol2, r.JID.Bare().String(), r.Device)
-		if peer != nil {
-			switch peer.State {
-			case omemo.TrustRejected:
-				r.Bundle = nil // marked skipped below by empty bundle and rejected check
-				continue
-			case omemo.TrustUnknown, "":
-				if !r.JID.Bare().EqualBare(e.cfg.Account) {
-					blocked = append(blocked, *r)
-					continue
-				}
-			}
+		if peer != nil && peer.State == omemo.TrustRejected {
+			continue
 		}
 		if session == nil {
 			needBundle = append(needBundle, *r)
 		}
-	}
-	if len(blocked) > 0 {
-		return nil, true, omemoUntrustedError(blocked)
 	}
 	// Fetch bundles for devices without an established session.
 	for i := range needBundle {
@@ -380,6 +367,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	now := e.cfg.Now()
 	usable := make([]omemoRecipient, 0, len(recipients))
 	newUnknown := make([]omemoRecipient, 0)
+	usablePeer := 0
 	for _, r := range recipients {
 		key := omemo.Protocol2 + "\x00" + r.key()
 		peer := acct.Peer(omemo.Protocol2, r.JID.Bare().String(), r.Device)
@@ -398,9 +386,6 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 				return nil, true, recErr
 			}
 			peer = recorded
-			if peer.State == omemo.TrustUnknown && !r.JID.Bare().EqualBare(e.cfg.Account) {
-				newUnknown = append(newUnknown, r)
-			}
 		}
 		if err := e.trustOwnOMEMODevice(acct, omemo.Protocol2, r.JID, r.Device, now); err != nil {
 			e.omemoMu.Unlock()
@@ -411,7 +396,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 			continue
 		case omemo.TrustTrusted, omemo.TrustVerified:
 		default:
-			if acct.Sessions[key] != nil || bundle == nil {
+			if acct.Sessions[key] != nil || bundle != nil {
 				newUnknown = append(newUnknown, r)
 			}
 			continue
@@ -426,29 +411,35 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 			}
 		}
 		usable = append(usable, r)
+		if !r.JID.Bare().EqualBare(e.cfg.Account) {
+			usablePeer++
+		}
 	}
-	if len(newUnknown) > 0 {
-		// Persist newly pinned identities so the user's trust command can
-		// address them, then fail closed without sending content.
-		sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
-		if sealErr != nil {
+	if usablePeer == 0 {
+		if len(newUnknown) > 0 {
+			// Persist newly pinned identities so the user's trust command and
+			// decision prompt can address them, then fail closed without sending.
+			sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
+			if sealErr != nil {
+				e.omemoMu.Unlock()
+				return nil, true, sealErr
+			}
+			rec.Sealed = sealed
+			rec.UpdatedAt = now
+			_, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
 			e.omemoMu.Unlock()
-			return nil, true, sealErr
+			if saveErr != nil {
+				return nil, true, saveErr
+			}
+			return nil, true, omemoUntrustedError(newUnknown)
 		}
-		rec.Sealed = sealed
-		rec.UpdatedAt = now
-		rev, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
-		e.omemoMu.Unlock()
-		if saveErr != nil {
-			return nil, true, saveErr
-		}
-		_ = rev
-		return nil, true, omemoUntrustedError(newUnknown)
-	}
-	if len(usable) == 0 {
 		e.omemoMu.Unlock()
 		return nil, true, ErrOMEMONoDevices
 	}
+	// Unknown devices are excluded from the recipient set. If at least one
+	// trusted device is usable, send to it; otherwise the block above asked
+	// for approval. Any newly pinned identity is persisted atomically with the
+	// prepared stanza below.
 
 	contentEl, err := xmppwire.BuildMessageContent(event)
 	if err != nil {

@@ -518,7 +518,20 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 	}
 	c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOUpdated, i18n.Params{"jid": jid, "device": device, "state": localizedOMEMOTrustState(c.effectiveLanguageForUser(ce.Ctx, ce.User), state), "count": applied}))
 	for _, client := range changed {
-		chat := messaging.DirectChat(identity.MustParseJID(jid))
+		peer, parseErr := identity.ParseJID(jid)
+		if parseErr != nil {
+			continue
+		}
+		chat := messaging.DirectChat(peer.Bare())
+		if state == omemo.TrustRejected {
+			if client.peerHasTrustedOMEMODevice(ctx, chat.Peer.Bare().String()) {
+				_, _ = client.requeueBlockedSends(ctx, chat)
+			} else {
+				_, _ = client.discardBlockedSends(ctx, chat, "OMEMO device rejected")
+			}
+		} else {
+			_, _ = client.requeueBlockedSends(ctx, chat)
+		}
 		c.decisions.reconcileScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat))
 	}
 }
@@ -607,6 +620,9 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 				chat := messaging.DirectChat(peer.Bare())
 				c.decisions.clearScopes(ctx, ce.User, c.decisions.scopesForChat(client.Account.Bare().String(), chat),
 					i18n.KeyDecisionRetiredPlaintext)
+				if _, requeueErr := client.requeueBlockedSends(ctx, chat); requeueErr != nil {
+					client.UserLogin.Log.Warn().Err(requeueErr).Str("portal", chat.PortalID()).Msg("Failed to requeue blocked sends for plaintext chat")
+				}
 			}
 		}
 		current, err := client.Engine.OMEMOChatMode(ctx, chat)

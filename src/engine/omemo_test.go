@@ -936,7 +936,7 @@ func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, "first send dead-lettered for untrusted device", func() bool {
 		job, err := engA.store.(*testOMEMOStore).Get(context.Background(), job1)
-		return err == nil && job.State == reliability.JobDead && strings.Contains(job.LastError, "trust")
+		return err == nil && job.State == reliability.JobBlocked && strings.Contains(job.LastError, "trust")
 	})
 	if sinkB.count() != 0 || sinkA.count() != 0 {
 		t.Fatalf("message bridged before trust: bob=%d alice=%d", sinkB.count(), sinkA.count())
@@ -1098,7 +1098,7 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, "legacy first send fails for untrusted device", func() bool {
 		j, _ := engA.store.(*testOMEMOStore).Get(context.Background(), job)
-		return j.State == reliability.JobDead
+		return j.State == reliability.JobBlocked
 	})
 	devicesA, err := engA.OMEMODevices(context.Background())
 	if err != nil || len(devicesA) != 1 || devicesA[0].Protocol != omemo.ProtocolLegacy || devicesA[0].JID != peer.String() || devicesA[0].DeviceID != stB.DeviceID || devicesA[0].State != omemo.TrustUnknown {
@@ -1197,7 +1197,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 	firstJob := send("legacy-duplicate-1", "first legacy message")
 	waitFor(t, 2*time.Second, "untrusted legacy device blocks first send", func() bool {
 		j, err := storeA.Get(context.Background(), firstJob)
-		return err == nil && j.State == reliability.JobDead
+		return err == nil && j.State == reliability.JobBlocked
 	})
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)
@@ -1316,7 +1316,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	firstJob := send("legacy-rekey-1", "first legacy message")
 	waitFor(t, 2*time.Second, "untrusted legacy device blocks first send", func() bool {
 		j, err := storeA.Get(context.Background(), firstJob)
-		return err == nil && j.State == reliability.JobDead
+		return err == nil && j.State == reliability.JobBlocked
 	})
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)
@@ -1341,7 +1341,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	replacementJob := send("legacy-rekey-3", "replacement legacy message")
 	waitFor(t, 2*time.Second, "replacement session blocks until trusted again", func() bool {
 		j, err := storeA.Get(context.Background(), replacementJob)
-		return err == nil && j.State == reliability.JobDead
+		return err == nil && j.State == reliability.JobBlocked
 	})
 	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)
@@ -1785,7 +1785,7 @@ func TestOMEMOOwnOtherDevicesAreAutoTrusted(t *testing.T) {
 	first := send("own-device-1")
 	waitFor(t, 2*time.Second, "peer device blocks first send", func() bool {
 		job, err := engA.store.(*testOMEMOStore).Get(ctx, first)
-		return err == nil && job.State == reliability.JobDead
+		return err == nil && job.State == reliability.JobBlocked
 	})
 	firstJob, _ := engA.store.(*testOMEMOStore).Get(ctx, first)
 	if !strings.Contains(firstJob.LastError, peer.String()) || strings.Contains(firstJob.LastError, account.String()) {
@@ -1890,7 +1890,7 @@ func TestOMEMOLegacyOwnOtherDeviceIsAutoTrusted(t *testing.T) {
 	first := send("legacy-own-1")
 	waitFor(t, 2*time.Second, "peer legacy device blocks first send", func() bool {
 		job, err := engA.store.(*testOMEMOStore).Get(ctx, first)
-		return err == nil && job.State == reliability.JobDead
+		return err == nil && job.State == reliability.JobBlocked
 	})
 	firstJob, _ := engA.store.(*testOMEMOStore).Get(ctx, first)
 	if !strings.Contains(firstJob.LastError, peer.String()) || strings.Contains(firstJob.LastError, account.String()) {
@@ -2055,5 +2055,194 @@ func TestOMEMODeviceListCacheAvoidsRepeatedPEPFetches(t *testing.T) {
 	}
 	if _, ok := eng.cachedLegacyDevices(peer); !ok {
 		t.Fatal("legacy cache was invalidated by OMEMO 2 device event")
+	}
+}
+
+func addPeerSecondOMEMO2Device(t *testing.T, server *omemoTestServer, peerJID string, known, second uint32) {
+	t.Helper()
+	other, err := omemo.NewAccount(second, time.Now().UTC(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := other.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.nodes[peerJID] == nil {
+		server.nodes[peerJID] = make(map[string]map[string]*xmppwire.Element)
+	}
+	if server.nodes[peerJID][xmppwire.OMEMONodeBundles] == nil {
+		server.nodes[peerJID][xmppwire.OMEMONodeBundles] = make(map[string]*xmppwire.Element)
+	}
+	server.nodes[peerJID][xmppwire.OMEMONodeBundles][xmppwire.DeviceIDString(second)] = xmppwire.BuildOMEMOBundle(bundle)
+	server.nodes[peerJID][xmppwire.OMEMONodeDevices] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildOMEMODeviceList([]xmppwire.OMEMODevice{{ID: known}, {ID: second}}),
+	}
+}
+
+func addPeerSecondLegacyOMEMODevice(t *testing.T, server *omemoTestServer, peerJID string, known, second uint32) {
+	t.Helper()
+	other, err := omemo.NewAccount(second, time.Now().UTC(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.EnsureLegacy(time.Now().Unix(), 30*24*time.Hour, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := other.LegacyBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.nodes[peerJID] == nil {
+		server.nodes[peerJID] = make(map[string]map[string]*xmppwire.Element)
+	}
+	server.nodes[peerJID][xmppwire.LegacyBundleNode(second)] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildLegacyBundle(bundle),
+	}
+	server.nodes[peerJID][xmppwire.LegacyNodeDevices] = map[string]*xmppwire.Element{
+		"current": xmppwire.BuildLegacyDeviceList([]uint32{known, second}),
+	}
+}
+
+func TestOMEMOPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stB OMEMOStatus
+	waitFor(t, 3*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ := engA.OMEMOStatus(ctx)
+		stB, _ = engB.OMEMOStatus(ctx)
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	const secondPeerDevice = 525252
+	addPeerSecondOMEMO2Device(t, server, peer.String(), stB.DeviceID, secondPeerDevice)
+	engA.clearOMEMODeviceCache()
+
+	send := func(origin string) string {
+		t.Helper()
+		job, err := engA.Enqueue(ctx, &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: "partial trust", Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	first := send("partial-1")
+	waitFor(t, 2*time.Second, "two unknown peer devices block send", func() bool {
+		job, err := storeA.Get(ctx, first)
+		return err == nil && job.State == reliability.JobBlocked
+	})
+	firstJob, _ := storeA.Get(ctx, first)
+	for _, want := range []string{peer.String() + "/" + fmt.Sprint(stB.DeviceID), peer.String() + "/" + fmt.Sprint(secondPeerDevice)} {
+		if !strings.Contains(firstJob.LastError, want) {
+			t.Fatalf("blocked send error %q does not mention %s", firstJob.LastError, want)
+		}
+	}
+	// Approving one device must let messages through to that device while the
+	// other unknown device remains untrusted and is skipped.
+	if err := engA.SetOMEMOTrust(ctx, peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	second := send("partial-2")
+	waitFor(t, 3*time.Second, "trusted peer device receives message", func() bool {
+		job, err := storeA.Get(ctx, second)
+		return err == nil && job.State == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "bob decrypts message encrypted only for trusted device", func() bool { return sinkB.count() == 1 })
+	if sinkA.count() != 0 {
+		t.Fatalf("own send echoed unexpectedly: %d", sinkA.count())
+	}
+	devices, err := engA.OMEMODevices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundSecond bool
+	for _, device := range devices {
+		if device.JID == peer.String() && device.DeviceID == secondPeerDevice && device.Protocol == omemo.Protocol2 {
+			foundSecond = true
+			if device.State != omemo.TrustUnknown {
+				t.Fatalf("unapproved peer device state changed to %q", device.State)
+			}
+		}
+	}
+	if !foundSecond {
+		t.Fatalf("second peer device was not pinned: %+v", devices)
+	}
+}
+
+func TestOMEMOLegacyPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stB OMEMOStatus
+	waitFor(t, 3*time.Second, "both legacy OMEMO accounts active", func() bool {
+		stA, _ := engA.OMEMOStatus(ctx)
+		stB, _ = engB.OMEMOStatus(ctx)
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	clearOMEMO2DeviceLists(server, peer)
+	const secondPeerDevice = 525253
+	addPeerSecondLegacyOMEMODevice(t, server, peer.String(), stB.DeviceID, secondPeerDevice)
+	engA.clearOMEMODeviceCache()
+
+	send := func(origin string) string {
+		t.Helper()
+		job, err := engA.Enqueue(ctx, &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: "legacy partial trust", Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	first := send("legacy-partial-1")
+	waitFor(t, 2*time.Second, "two unknown legacy devices block send", func() bool {
+		job, err := storeA.Get(ctx, first)
+		return err == nil && job.State == reliability.JobBlocked
+	})
+	if err := engA.SetOMEMOTrust(ctx, peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	second := send("legacy-partial-2")
+	waitFor(t, 3*time.Second, "trusted legacy peer device receives message", func() bool {
+		job, err := storeA.Get(ctx, second)
+		return err == nil && job.State == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "bob decrypts legacy message", func() bool { return sinkB.count() == 1 })
+	if sinkA.count() != 0 {
+		t.Fatalf("own legacy send echoed unexpectedly: %d", sinkA.count())
+	}
+	devices, err := engA.OMEMODevices(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundSecond bool
+	for _, device := range devices {
+		if device.JID == peer.String() && device.DeviceID == secondPeerDevice && device.Protocol == omemo.ProtocolLegacy {
+			foundSecond = true
+			if device.State != omemo.TrustUnknown {
+				t.Fatalf("unapproved legacy peer device state changed to %q", device.State)
+			}
+		}
+	}
+	if !foundSecond {
+		t.Fatalf("second legacy peer device was not pinned: %+v", devices)
 	}
 }

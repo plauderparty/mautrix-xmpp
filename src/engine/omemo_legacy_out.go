@@ -118,26 +118,15 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	}
 	sort.Slice(recipients, func(i, j int) bool { return recipients[i].key() < recipients[j].key() })
 
-	var blocked, needBundle []legacyRecipient
+	var needBundle []legacyRecipient
 	for _, r := range recipients {
 		peer := acct.Peer(omemo.ProtocolLegacy, r.JID.Bare().String(), r.Device)
-		if peer != nil {
-			switch peer.State {
-			case omemo.TrustRejected:
-				continue
-			case omemo.TrustUnknown, "":
-				if !r.JID.Bare().EqualBare(e.cfg.Account) {
-					blocked = append(blocked, r)
-					continue
-				}
-			}
+		if peer != nil && peer.State == omemo.TrustRejected {
+			continue
 		}
 		if !acct.LegacyHasSession(r.JID.Bare().String(), r.Device) {
 			needBundle = append(needBundle, r)
 		}
-	}
-	if len(blocked) > 0 {
-		return nil, true, omemoLegacyUntrustedError(blocked)
 	}
 	bundles := make(map[string]*omemo.LegacyBundle, len(needBundle))
 	for _, r := range needBundle {
@@ -175,6 +164,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	now := e.cfg.Now()
 	var usable []legacyRecipient
 	var newUnknown []legacyRecipient
+	usablePeer := 0
 	for _, r := range recipients {
 		peer := acct.Peer(omemo.ProtocolLegacy, r.JID.Bare().String(), r.Device)
 		bundle := bundles[r.key()]
@@ -190,9 +180,6 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 					return nil, true, recErr
 				}
 				peer = recorded
-				if !r.JID.Bare().EqualBare(e.cfg.Account) {
-					newUnknown = append(newUnknown, r)
-				}
 			}
 		}
 		if peer == nil {
@@ -207,7 +194,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 			continue
 		case omemo.TrustTrusted, omemo.TrustVerified:
 		default:
-			if acct.LegacyHasSession(r.JID.Bare().String(), r.Device) || bundle == nil {
+			if acct.LegacyHasSession(r.JID.Bare().String(), r.Device) || bundle != nil {
 				newUnknown = append(newUnknown, r)
 			}
 			continue
@@ -222,26 +209,31 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 			}
 		}
 		usable = append(usable, r)
+		if !r.JID.Bare().EqualBare(e.cfg.Account) {
+			usablePeer++
+		}
 	}
-	if len(newUnknown) > 0 {
-		sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
-		if sealErr != nil {
+	if usablePeer == 0 {
+		if len(newUnknown) > 0 {
+			sealed, sealErr := e.sealOMEMOAccount(e.cfg.Account, acct)
+			if sealErr != nil {
+				e.omemoMu.Unlock()
+				return nil, true, sealErr
+			}
+			rec.Sealed = sealed
+			rec.UpdatedAt = now
+			_, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
 			e.omemoMu.Unlock()
-			return nil, true, sealErr
+			if saveErr != nil {
+				return nil, true, saveErr
+			}
+			return nil, true, omemoLegacyUntrustedError(newUnknown)
 		}
-		rec.Sealed = sealed
-		rec.UpdatedAt = now
-		_, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
-		e.omemoMu.Unlock()
-		if saveErr != nil {
-			return nil, true, saveErr
-		}
-		return nil, true, omemoLegacyUntrustedError(newUnknown)
-	}
-	if len(usable) == 0 {
 		e.omemoMu.Unlock()
 		return nil, true, fmt.Errorf("%w: no usable legacy OMEMO recipient devices", ErrOMEMONoDevices)
 	}
+	// Unknown devices are skipped; trusted devices can still receive the
+	// message. Newly pinned identities are persisted with the prepared stanza.
 
 	key := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {

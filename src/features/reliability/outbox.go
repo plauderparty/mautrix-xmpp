@@ -17,6 +17,7 @@ const (
 	JobSending   JobState = "sending"
 	JobSent      JobState = "sent"
 	JobDead      JobState = "dead"
+	JobBlocked   JobState = "blocked"
 	JobUncertain JobState = "uncertain"
 	JobAbandoned JobState = "abandoned"
 )
@@ -40,10 +41,14 @@ type Job struct {
 	Attempts    int          `json:"attempts"`
 	NextAttempt time.Time    `json:"next_attempt"`
 	LeaseUntil  time.Time    `json:"lease_until,omitempty"`
-	LastError   string       `json:"last_error,omitempty"`
-	Receipt     string       `json:"receipt,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
+	// RequeuedAt records when a parked job was released by a user decision.
+	// The outbound expiry window restarts from this time so an approval that
+	// arrives after the initial pending timeout still sends.
+	RequeuedAt time.Time `json:"requeued_at,omitempty"`
+	LastError  string    `json:"last_error,omitempty"`
+	Receipt    string    `json:"receipt,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func (j Job) Validate() error {
@@ -77,6 +82,15 @@ type Outbox interface {
 	Retry(ctx context.Context, id string, attempt int, at time.Time, cause string) error
 	// DeadLetter stops retrying a claimed attempt after a permanent failure.
 	DeadLetter(ctx context.Context, id string, attempt int, cause string) error
+	// Blocked parks a claimed attempt that needs an explicit user decision.
+	// The payload is retained until RequeueBlocked or DiscardBlocked.
+	Block(ctx context.Context, id string, attempt int, cause string) error
+	// ListBlocked returns parked jobs for one portal in creation order.
+	ListBlocked(ctx context.Context, account identity.JID, portal string) ([]Job, error)
+	// RequeueBlocked makes a parked job claimable again, preserving its payload.
+	RequeueBlocked(ctx context.Context, id string, at time.Time) error
+	// DiscardBlocked terminates a parked job and clears its payload.
+	DiscardBlocked(ctx context.Context, id string, cause string) error
 	// MarkUncertain terminates a send whose stream outcome is unknown.
 	MarkUncertain(ctx context.Context, id string, attempt int, cause string) error
 	Get(ctx context.Context, id string) (Job, error)

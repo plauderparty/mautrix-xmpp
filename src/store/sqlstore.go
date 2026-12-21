@@ -22,7 +22,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 )
 
-//go:embed schema.sql schema_v2.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().
@@ -133,14 +133,14 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-const outboxColumns = `id, account, kind, dedup_key, portal, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at`
+const outboxColumns = `id, account, kind, dedup_key, portal, payload, state, attempts, next_attempt, lease_until, last_error, receipt, created_at, updated_at, requeued_at`
 
 func scanJob(row rowScanner) (reliability.Job, error) {
 	var job reliability.Job
 	var account, payload, state, portal string
-	var next, lease, created, updated int64
+	var next, lease, created, updated, requeued int64
 	err := row.Scan(&job.ID, &account, &job.Kind, &job.DedupKey, &portal, &payload, &state, &job.Attempts,
-		&next, &lease, &job.LastError, &job.Receipt, &created, &updated)
+		&next, &lease, &job.LastError, &job.Receipt, &created, &updated, &requeued)
 	if err != nil {
 		return job, err
 	}
@@ -153,6 +153,7 @@ func scanJob(row rowScanner) (reliability.Job, error) {
 	job.State = reliability.JobState(state)
 	job.NextAttempt, job.LeaseUntil = timeFromDB(next), timeFromDB(lease)
 	job.CreatedAt, job.UpdatedAt = timeFromDB(created), timeFromDB(updated)
+	job.RequeuedAt = timeFromDB(requeued)
 	return job, nil
 }
 
@@ -367,6 +368,101 @@ func (s *SQLStore) DeadLetter(ctx context.Context, id string, attempt int, cause
 		return err
 	}
 	if job.State == reliability.JobDead && job.Attempts == attempt {
+		return nil
+	}
+	return reliability.ErrJobFinished
+}
+
+// Block parks a claimed job awaiting an explicit user decision while keeping
+// its payload durable for a later replay.
+func (s *SQLStore) Block(ctx context.Context, id string, attempt int, cause string) error {
+	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+		SET state = 'blocked', last_error = $1, lease_until = 0, updated_at = $2
+		WHERE id = $3 AND state IN ('queued', 'sending') AND attempts = $4`,
+		cause, timeToDB(time.Now()), id, attempt)
+	if err != nil {
+		return fmt.Errorf("block outbox job: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check blocked outbox job: %w", err)
+	} else if n == 1 {
+		return nil
+	}
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.State == reliability.JobBlocked && job.Attempts == attempt {
+		return nil
+	}
+	return reliability.ErrJobFinished
+}
+
+// ListBlocked returns blocked jobs for one portal in creation order.
+func (s *SQLStore) ListBlocked(ctx context.Context, account identity.JID, portal string) ([]reliability.Job, error) {
+	rows, err := s.Query(ctx, `SELECT `+outboxColumns+` FROM mautrix_xmpp_outbox
+		WHERE account = $1 AND portal = $2 AND state = 'blocked' ORDER BY created_at, id`,
+		account.Bare().String(), portal)
+	if err != nil {
+		return nil, fmt.Errorf("list blocked outbox jobs: %w", err)
+	}
+	defer rows.Close()
+	var out []reliability.Job
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan blocked outbox job: %w", err)
+		}
+		out = append(out, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate blocked outbox jobs: %w", err)
+	}
+	return out, nil
+}
+
+// RequeueBlocked makes a parked job claimable while preserving its payload.
+func (s *SQLStore) RequeueBlocked(ctx context.Context, id string, at time.Time) error {
+	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+		SET state = 'queued', attempts = 0, next_attempt = $1, last_error = '', lease_until = 0,
+			requeued_at = $1, updated_at = $2
+		WHERE id = $3 AND state = 'blocked'`, timeToDB(at), timeToDB(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("requeue blocked outbox job: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check requeued outbox job: %w", err)
+	} else if n == 1 {
+		return nil
+	}
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.State == reliability.JobQueued {
+		return nil
+	}
+	return reliability.ErrJobFinished
+}
+
+// DiscardBlocked terminates a parked job and clears its payload.
+func (s *SQLStore) DiscardBlocked(ctx context.Context, id string, cause string) error {
+	res, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+		SET state = 'dead', payload = '', last_error = $1, lease_until = 0, updated_at = $2
+		WHERE id = $3 AND state = 'blocked'`, cause, timeToDB(time.Now()), id)
+	if err != nil {
+		return fmt.Errorf("discard blocked outbox job: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("check discarded outbox job: %w", err)
+	} else if n == 1 {
+		return nil
+	}
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.State == reliability.JobDead {
 		return nil
 	}
 	return reliability.ErrJobFinished
@@ -1069,6 +1165,7 @@ func (s *SQLStore) DeletePortalData(ctx context.Context, account identity.JID, p
 			{`DELETE FROM mautrix_xmpp_seen WHERE account = $1 AND portal = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_bridge_origins WHERE account = $1 AND chat = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_refs WHERE login = $1 AND chat = $2`, []any{accountID, portal}},
+			{`DELETE FROM mautrix_xmpp_blocked_sends WHERE login = $1 AND portal = $2`, []any{accountID, portal}},
 			{`DELETE FROM mautrix_xmpp_cursors WHERE account = $1 AND scope = $2`, []any{accountID, "mam:" + portal}},
 			{`DELETE FROM mautrix_xmpp_channels WHERE login_id = $1 AND portal_id = $2`, []any{accountID, portal}},
 		}
@@ -1120,6 +1217,7 @@ func (s *SQLStore) DeleteAccountData(ctx context.Context, account identity.JID) 
 			`DELETE FROM mautrix_xmpp_spaces WHERE login_id = $1`,
 			`DELETE FROM mautrix_xmpp_channels WHERE login_id = $1`,
 			`DELETE FROM mautrix_xmpp_decision_request WHERE account = $1`,
+			`DELETE FROM mautrix_xmpp_blocked_sends WHERE login = $1`,
 		} {
 			if _, err := s.Exec(ctx, query, accountID); err != nil {
 				return err
@@ -1151,9 +1249,16 @@ func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
 			WHERE state = 'sending' AND lease_until < $2`, nowNanos, cutoff(reliability.StaleSendingRetention)); err != nil {
 			return err
 		}
+		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
+			SET state = 'dead', payload = '', lease_until = 0, updated_at = $1,
+				last_error = CASE WHEN last_error = '' THEN 'blocked message expired' ELSE last_error END
+			WHERE state = 'blocked' AND created_at < $2`, nowNanos, cutoff(reliability.QueuedOutboxRetention)); err != nil {
+			return err
+		}
 		statements := []cleanupStatement{
-			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
-			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE job_id NOT IN (SELECT id FROM mautrix_xmpp_outbox WHERE state IN ('queued', 'sending'))`, nil},
+			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending', 'blocked') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
+			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE job_id NOT IN (SELECT id FROM mautrix_xmpp_outbox WHERE state IN ('queued', 'sending', 'blocked'))`, nil},
+			{`DELETE FROM mautrix_xmpp_blocked_sends WHERE created_at < $1`, []any{cutoff(reliability.QueuedOutboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_invites WHERE updated_at < $1`, []any{cutoff(reliability.InviteRetention)}},
 			{`DELETE FROM mautrix_xmpp_caps WHERE expires_at <= $1`, []any{nowNanos}},
 			{`DELETE FROM mautrix_xmpp_stream_sessions WHERE expires_at <= $1`, []any{nowNanos}},
@@ -1166,7 +1271,7 @@ func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
 				SELECT 1 FROM mautrix_xmpp_outbox o
 				WHERE o.account = mautrix_xmpp_bridge_origins.account
 				  AND o.portal = mautrix_xmpp_bridge_origins.chat
-				  AND o.state IN ('queued', 'sending'))`, []any{cutoff(reliability.BridgeOriginRetention)}},
+				  AND o.state IN ('queued', 'sending', 'blocked'))`, []any{cutoff(reliability.BridgeOriginRetention)}},
 		}
 		for _, item := range statements {
 			if _, err := s.Exec(ctx, item.query, item.args...); err != nil {

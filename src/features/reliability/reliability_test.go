@@ -208,3 +208,80 @@ func TestCursorRoundsRoundTrip(t *testing.T) {
 		t.Fatalf("cursor = %q, %v, %v", value, ok, err)
 	}
 }
+
+func TestOutboxBlockedStateRetainsPayloadAndOrdering(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	now := time.Unix(1000, 0)
+	for _, id := range []string{"b1", "b2"} {
+		job := newJob(id, now)
+		job.Portal = "portal-shared"
+		job.Payload = []byte(`{"body":"` + id + `"}`)
+		if err := s.Enqueue(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A second portal remains independent.
+	otherJob := newJob("other", now.Add(time.Hour))
+	otherJob.Portal = "portal-other"
+	if err := s.Enqueue(ctx, otherJob); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimDue(ctx, testAccount, now, 1)
+	if err != nil || len(claimed) != 1 || claimed[0].ID != "b1" {
+		t.Fatalf("first claim = %#v, %v", claimed, err)
+	}
+	if err := s.Block(ctx, "b1", claimed[0].Attempts, "approval needed"); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := s.Get(ctx, "b1")
+	if job.State != JobBlocked || job.LastError != "approval needed" || string(job.Payload) != `{"body":"b1"}` {
+		t.Fatalf("blocked job = %#v", job)
+	}
+	// Blocked jobs are not claimable and do not hide the next job.
+	next, err := s.ClaimDue(ctx, testAccount, now, 1)
+	if err != nil || len(next) != 1 || next[0].ID != "b2" {
+		t.Fatalf("claim after block = %#v, %v", next, err)
+	}
+	if err := s.Block(ctx, "b2", next[0].Attempts, "approval needed"); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := s.ListBlocked(ctx, testAccount, "portal-shared")
+	if err != nil || len(blocked) != 2 || blocked[0].ID != "b1" || blocked[1].ID != "b2" {
+		t.Fatalf("blocked list = %#v, %v", blocked, err)
+	}
+	if otherBlocked, _ := s.ListBlocked(ctx, testAccount, "portal-other"); len(otherBlocked) != 0 {
+		t.Fatalf("blocked list leaked across portals: %#v", otherBlocked)
+	}
+	// Requeue preserves payload and clears attempts.
+	if err := s.RequeueBlocked(ctx, "b1", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RequeueBlocked(ctx, "b1", now); err != nil {
+		t.Fatalf("requeue is not idempotent: %v", err)
+	}
+	requeued, _ := s.Get(ctx, "b1")
+	if requeued.State != JobQueued || requeued.Attempts != 0 || string(requeued.Payload) != `{"body":"b1"}` {
+		t.Fatalf("requeued job = %#v", requeued)
+	}
+	if !requeued.RequeuedAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("requeued_at = %v, want %v", requeued.RequeuedAt, now.Add(time.Minute))
+	}
+	// Discard clears the payload and makes the job terminal.
+	if err := s.DiscardBlocked(ctx, "b2", "rejected"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DiscardBlocked(ctx, "b2", "again"); err != nil {
+		t.Fatalf("discard is not idempotent: %v", err)
+	}
+	discarded, _ := s.Get(ctx, "b2")
+	if discarded.State != JobDead || len(discarded.Payload) != 0 || discarded.LastError != "rejected" {
+		t.Fatalf("discarded job = %#v", discarded)
+	}
+	if err := s.RequeueBlocked(ctx, "b2", now); !errors.Is(err, ErrJobFinished) {
+		t.Fatalf("requeue of discarded job = %v, want ErrJobFinished", err)
+	}
+	if err := s.DiscardBlocked(ctx, "missing", "x"); !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("discard missing job = %v", err)
+	}
+}

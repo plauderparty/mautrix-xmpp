@@ -28,9 +28,17 @@ type pendingSend struct {
 }
 
 type sendResult struct {
+	jobID string
 	event *messaging.Event
 	state reliability.JobState
 	err   error
+}
+
+func (r sendResult) errString() string {
+	if r.err == nil {
+		return "OMEMO send blocked"
+	}
+	return r.err.Error()
 }
 
 func pendingKey(account string, chat messaging.Chat, originID string) string {
@@ -41,11 +49,11 @@ func pendingKey(account string, chat messaging.Chat, originID string) string {
 // not create a goroutine per message, and it never emits a remote event unless
 // the pending entry belongs to this process. A result from another process or
 // after framework expiry is reported as a Matrix message status instead.
-func (c *XMPPClient) HandleSendResult(_ context.Context, ev *messaging.Event, state reliability.JobState, cause error) {
+func (c *XMPPClient) HandleSendResult(_ context.Context, jobID string, ev *messaging.Event, state reliability.JobState, cause error) {
 	if ev == nil {
 		return
 	}
-	result := sendResult{event: ev, state: state, err: cause}
+	result := sendResult{jobID: jobID, event: ev, state: state, err: cause}
 	// The engine keeps the channel alive until all send workers return, so this
 	// cannot race with Close. Blocking here provides backpressure instead of
 	// silently losing a terminal result when many portals complete together.
@@ -72,7 +80,19 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if result.state == reliability.JobBlocked {
+		if c.handleBlockedSendResult(ctx, result, pending) {
+			return
+		}
+		// Edits, reactions and other control events cannot be replayed as a
+		// fresh Matrix message. Discard their parked payload and use the old
+		// failure path so the user still sees a decision and a failure notice.
+		c.discardBlockedJob(ctx, result.jobID, result.errString())
+	}
 	if result.state != reliability.JobSent {
+		// A requeued blocked job that later fails terminally has no replayable
+		// snapshot anymore; retry redaction before removing it.
+		c.removeBlockedSend(ctx, ev.OriginID)
 		human := c.text(ctx, i18n.KeyPendingNotSent, nil)
 		status := event.MessageStatusFail
 		if result.state == reliability.JobUncertain || result.state == reliability.JobAbandoned {
@@ -94,6 +114,30 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 		return
 	}
 	if pending == nil {
+		// A successfully requeued blocked send has no original pending entry;
+		// replay it as a new Matrix message at the newest position.
+		if c.Main == nil || c.Main.Store == nil {
+			return
+		}
+		rec, err := c.Main.Store.GetBlockedSend(ctx, ev.OriginID)
+		if err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("origin_id", ev.OriginID).Msg("Failed to load blocked send for replay")
+			return
+		}
+		if rec != nil {
+			if !rec.Redacted {
+				if redactErr := c.redactBlockedSend(ctx, rec); redactErr != nil {
+					c.UserLogin.Log.Warn().Err(redactErr).Str("origin_id", ev.OriginID).Msg("Failed to redact original message before replay")
+					return
+				}
+			}
+			if replayErr := c.replayBlockedSend(ctx, rec); replayErr != nil {
+				c.UserLogin.Log.Warn().Err(replayErr).Str("origin_id", ev.OriginID).Msg("Failed to replay blocked message to Matrix")
+				return
+			}
+			c.deleteBlockedSend(ctx, ev.OriginID)
+			return
+		}
 		// This can happen after a framework timeout. Do not synthesize a remote
 		// message without a pending entry: bridgev2 would post a second Matrix
 		// event. Updating the existing event's status is safe.

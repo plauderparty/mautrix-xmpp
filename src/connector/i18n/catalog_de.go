@@ -41,45 +41,45 @@ var germanCatalog = Catalog{
 
 	KeyDecisionPromptBot: Plural("count",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
-			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
+			"Die letzte Nachricht für das XMPP-Konto {account} wurde entfernt, weil {count} Gerät von {target} freigegeben werden muss. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
-			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
+			"Die letzte Nachricht für das XMPP-Konto {account} wurde entfernt, weil {count} Geräte von {target} freigegeben werden müssen. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
 	KeyDecisionPromptBotRepeat: Plural("count",
-		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
-			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
+		"**Warte weiter auf deine Antwort – deine Nachricht wartet auf die erneute Zustellung**\n\n"+
+			"Die letzte Nachricht für das XMPP-Konto {account} wurde entfernt, weil {count} Gerät von {target} freigegeben werden muss. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin.",
-		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
-			"Die letzte Nachricht für das XMPP-Konto {account} wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
+		"**Warte weiter auf deine Antwort – deine Nachricht wartet auf die erneute Zustellung**\n\n"+
+			"Die letzte Nachricht für das XMPP-Konto {account} wurde entfernt, weil {count} Geräte von {target} freigegeben werden müssen. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Bridge-Befehle funktionieren weiterhin."),
 	KeyDecisionPromptPortal: Plural("count",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
-			"Deine Nachricht wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
+			"Deine Nachricht wurde entfernt, weil {count} Gerät von {target} freigegeben werden muss. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
 		"**OMEMO-Gerätefreigabe erforderlich**\n\n"+
-			"Deine Nachricht wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
+			"Deine Nachricht wurde entfernt, weil {count} Geräte von {target} freigegeben werden müssen. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
 	KeyDecisionPromptPortalRepeat: Plural("count",
-		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
-			"Deine Nachricht wurde nicht gesendet, weil {count} Gerät von {target} freigegeben werden muss.\n\n"+
+		"**Warte weiter auf deine Antwort – deine Nachricht wartet auf die erneute Zustellung**\n\n"+
+			"Deine Nachricht wurde entfernt, weil {count} Gerät von {target} freigegeben werden muss. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um das aufgeführte Gerät freizugeben, mit seiner Nummer ({example}), um nur dieses Gerät freizugeben, oder mit {no}, um es abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt.",
-		"**Warte weiter auf deine Antwort – deine Nachricht wurde nicht gesendet**\n\n"+
-			"Deine Nachricht wurde nicht gesendet, weil {count} Geräte von {target} freigegeben werden müssen.\n\n"+
+		"**Warte weiter auf deine Antwort – deine Nachricht wartet auf die erneute Zustellung**\n\n"+
+			"Deine Nachricht wurde entfernt, weil {count} Geräte von {target} freigegeben werden müssen. Nach der Freigabe eines Geräts wird sie erneut gesendet.\n\n"+
 			"{devices}\n\n"+
 			"Nur die ausgewählten Geräte werden freigegeben. Durch die Freigabe können sie verschlüsselte OMEMO-Nachrichten mit diesem Kontakt austauschen.\n\n"+
 			"Antworte mit {all}, um alle aufgeführten Geräte freizugeben, mit ihren Nummern (zum Beispiel {example}), um nur diese freizugeben, oder mit {no}, um alle abzulehnen. Bis dahin kann hier nichts anderes gesendet werden. Jede andere Nachricht wird nicht gesendet und diese Aufforderung wird wiederholt."),
@@ -96,9 +96,21 @@ var germanCatalog = Catalog{
 	KeyDecisionApprovedPartial: Plural("count",
 		"{count} ausgewähltes Gerät wurde für {target} freigegeben. Nachrichten können es jetzt verwenden. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigabe später zu widerrufen, verwende:\n\n{commands}",
 		"{count} ausgewählte Geräte wurden für {target} freigegeben. Nachrichten können sie jetzt verwenden. Nicht freigegeben: {remaining_count}. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigaben später zu widerrufen, verwende:\n\n{commands}"),
+	KeyDecisionApprovedReplay: Plural("count",
+		"{count} unten aufgeführtes Gerät wurde für {target} freigegeben. Nachrichten können es jetzt verwenden. Deine frühere Nachricht wurde entfernt und wird automatisch erneut gesendet.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigabe später zu widerrufen, verwende:\n\n{commands}",
+		"{count} unten aufgeführte Geräte wurden für {target} freigegeben. Nachrichten können sie jetzt verwenden. Deine frühere Nachricht wurde entfernt und wird automatisch erneut gesendet.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigaben später zu widerrufen, verwende:\n\n{commands}"),
+	KeyDecisionApprovedPartialReplay: Plural("count",
+		"{count} ausgewähltes Gerät wurde für {target} freigegeben. Nachrichten können es jetzt verwenden. Nicht freigegeben: {remaining_count}. Deine frühere Nachricht wurde entfernt und wird automatisch erneut an die freigegebenen Geräte gesendet. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigabe später zu widerrufen, verwende:\n\n{commands}",
+		"{count} ausgewählte Geräte wurden für {target} freigegeben. Nachrichten können sie jetzt verwenden. Nicht freigegeben: {remaining_count}. Deine frühere Nachricht wurde entfernt und wird automatisch erneut an die freigegebenen Geräte gesendet. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}\n\nUm die Freigaben später zu widerrufen, verwende:\n\n{commands}"),
+	KeyDecisionAlreadyApprovedReplay: Plural("count",
+		"{count} unten aufgeführtes Gerät ist für {target} bereits freigegeben. Deine frühere Nachricht wurde entfernt und wird automatisch erneut gesendet.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}",
+		"{count} unten aufgeführte Geräte sind für {target} bereits freigegeben. Deine frühere Nachricht wurde entfernt und wird automatisch erneut gesendet.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}"),
+	KeyDecisionAlreadyApprovedPartialReplay: Plural("count",
+		"{count} ausgewähltes Gerät ist für {target} bereits freigegeben. Nicht freigegeben: {remaining_count}. Deine frühere Nachricht wurde entfernt und wird automatisch erneut an die freigegebenen Geräte gesendet. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}",
+		"{count} ausgewählte Geräte sind für {target} bereits freigegeben. Nicht freigegeben: {remaining_count}. Deine frühere Nachricht wurde entfernt und wird automatisch erneut an die freigegebenen Geräte gesendet. Sende erneut eine Nachricht, um die übrigen Geräte zu prüfen.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}"),
 	KeyDecisionRejected: Plural("count",
-		"{count} unten aufgeführtes Gerät wurde für {target} abgelehnt. Es wurde nicht hinzugefügt: Nur für dieses Gerät verschlüsselte Nachrichten werden nicht entschlüsselt und es wird nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde nicht gesendet.\n\n{devices}\n\nUm es später freizugeben, verwende:\n\n{commands}",
-		"{count} unten aufgeführte Geräte wurden für {target} abgelehnt. Sie wurden nicht hinzugefügt: Nur für diese Geräte verschlüsselte Nachrichten werden nicht entschlüsselt und sie werden nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde nicht gesendet.\n\n{devices}\n\nUm sie später freizugeben, verwende:\n\n{commands}"),
+		"{count} unten aufgeführtes Gerät wurde für {target} abgelehnt. Es wurde nicht hinzugefügt: Nur für dieses Gerät verschlüsselte Nachrichten werden nicht entschlüsselt und es wird nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde entfernt und wird nicht gesendet.\n\n{devices}\n\nUm es später freizugeben, verwende:\n\n{commands}",
+		"{count} unten aufgeführte Geräte wurden für {target} abgelehnt. Sie wurden nicht hinzugefügt: Nur für diese Geräte verschlüsselte Nachrichten werden nicht entschlüsselt und sie werden nicht für Nachrichten an {target} verwendet. Deine frühere Nachricht wurde entfernt und wird nicht gesendet.\n\n{devices}\n\nUm sie später freizugeben, verwende:\n\n{commands}"),
 	KeyDecisionAlreadyApproved: Plural("count",
 		"{count} unten aufgeführtes Gerät ist für {target} bereits freigegeben. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}",
 		"{count} unten aufgeführte Geräte sind für {target} bereits freigegeben. Deine frühere Nachricht wurde nicht gesendet; sende sie bei Bedarf erneut.\n\nUnverschlüsselte Nachrichten in einem verschlüsselten Chat werden weiterhin zugestellt und mit 🔓 markiert.\n\n{devices}"),
@@ -232,20 +244,21 @@ var germanCatalog = Catalog{
 	KeyBlockCheckFailed:        Text("Die XMPP-Blockliste konnte nicht geprüft werden"),
 	KeyBlockRecipientBlocked:   Text("Du hast diesen XMPP-Nutzer blockiert. Hebe die Blockierung auf, bevor du Nachrichten sendest."),
 
-	KeySendUncertain:           Text("Es konnte nicht bestätigt werden, ob die Nachricht gesendet wurde. Prüfe diesen Chat, bevor du sie erneut sendest."),
-	KeySendBlocked:             Text("Die Nachricht konnte nicht gesendet werden, weil du diesen Kontakt blockiert hast."),
-	KeySendOMEMOTrust:          Text("Die Nachricht konnte nicht gesendet werden, weil für diesen Kontakt eine OMEMO-Freigabe erforderlich ist. Prüfe die Anweisungen im Chat mit dem Bridge-Bot."),
-	KeySendOMEMOIdentity:       Text("Die Nachricht konnte nicht gesendet werden, weil sich der OMEMO-Schlüssel dieses Kontakts geändert hat. Die Nachricht wurde nicht gesendet."),
-	KeySendOMEMOUnavailable:    Text("Die Nachricht konnte nicht gesendet werden, weil die OMEMO-Verschlüsselung noch nicht bereit ist. Bitte versuche es später erneut."),
-	KeySendOMEMONoDevices:      Text("Die Nachricht konnte nicht gesendet werden, weil für diesen Kontakt kein freigegebenes OMEMO-Gerät verfügbar ist. Prüfe die OMEMO-Entscheidungen im Chat mit dem Bridge-Bot."),
-	KeySendOMEMOUnsupported:    Text("Die Nachricht konnte nicht gesendet werden, weil dieser Nachrichtentyp nicht mit OMEMO-Verschlüsselung gesendet werden kann."),
-	KeySendRoomUnavailable:     Text("Die Nachricht konnte nicht gesendet werden, weil der XMPP-Raum nicht mehr verfügbar ist."),
-	KeySendOccupantUnavailable: Text("Die Nachricht konnte nicht gesendet werden, weil diese Person nicht mehr im Raum ist."),
-	KeySendExpired:             Text("Die Nachricht konnte nicht gesendet werden, weil das Senden zu lange gedauert hat."),
-	KeySendGeneric:             Text("Die Nachricht konnte wegen eines Problems mit der XMPP-Verbindung oder dem Server nicht gesendet werden. Bitte versuche es später erneut."),
-	KeySendOMEMOPortalPointer:  Text("Deine Nachricht wurde nicht gesendet. Eine OMEMO-Entscheidung erfordert deine Antwort in deinem privaten Chat mit dem Bridge-Bot."),
-	KeySendCleartextMarker:     Text("🔓"),
-	KeySinkUnsupportedContent:  Text("[Nicht unterstützter XMPP-Inhalt: {types}]"),
+	KeySendUncertain:                Text("Es konnte nicht bestätigt werden, ob die Nachricht gesendet wurde. Prüfe diesen Chat, bevor du sie erneut sendest."),
+	KeySendBlocked:                  Text("Die Nachricht konnte nicht gesendet werden, weil du diesen Kontakt blockiert hast."),
+	KeySendOMEMOTrust:               Text("Die Nachricht konnte nicht gesendet werden, weil für diesen Kontakt eine OMEMO-Freigabe erforderlich ist. Prüfe die Anweisungen im Chat mit dem Bridge-Bot."),
+	KeySendOMEMOIdentity:            Text("Die Nachricht konnte nicht gesendet werden, weil sich der OMEMO-Schlüssel dieses Kontakts geändert hat. Die Nachricht wurde nicht gesendet."),
+	KeySendOMEMOUnavailable:         Text("Die Nachricht konnte nicht gesendet werden, weil die OMEMO-Verschlüsselung noch nicht bereit ist. Bitte versuche es später erneut."),
+	KeySendOMEMONoDevices:           Text("Die Nachricht konnte nicht gesendet werden, weil für diesen Kontakt kein freigegebenes OMEMO-Gerät verfügbar ist. Prüfe die OMEMO-Entscheidungen im Chat mit dem Bridge-Bot."),
+	KeySendOMEMOUnsupported:         Text("Die Nachricht konnte nicht gesendet werden, weil dieser Nachrichtentyp nicht mit OMEMO-Verschlüsselung gesendet werden kann."),
+	KeySendRoomUnavailable:          Text("Die Nachricht konnte nicht gesendet werden, weil der XMPP-Raum nicht mehr verfügbar ist."),
+	KeySendOccupantUnavailable:      Text("Die Nachricht konnte nicht gesendet werden, weil diese Person nicht mehr im Raum ist."),
+	KeySendExpired:                  Text("Die Nachricht konnte nicht gesendet werden, weil das Senden zu lange gedauert hat."),
+	KeySendGeneric:                  Text("Die Nachricht konnte wegen eines Problems mit der XMPP-Verbindung oder dem Server nicht gesendet werden. Bitte versuche es später erneut."),
+	KeySendOMEMOPortalPointer:       Text("Deine Nachricht wurde nicht gesendet. Eine OMEMO-Entscheidung erfordert deine Antwort in deinem privaten Chat mit dem Bridge-Bot."),
+	KeySendOMEMOReplayPortalPointer: Text("Deine Nachricht wurde entfernt, weil eine OMEMO-Entscheidung deine Antwort in deinem privaten Chat mit dem Bridge-Bot erfordert. Nach der Freigabe eines Geräts wird sie erneut gesendet."),
+	KeySendCleartextMarker:          Text("🔓"),
+	KeySinkUnsupportedContent:       Text("[Nicht unterstützter XMPP-Inhalt: {types}]"),
 
 	KeyPendingNotSent:   Text("Die Nachricht konnte nicht an XMPP gesendet werden."),
 	KeyPendingUncertain: Text("Der XMPP-Server hat die Nachricht nicht bestätigt. Prüfe den Chat, bevor du es erneut versuchst."),

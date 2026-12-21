@@ -35,6 +35,9 @@ type omemoDecisionDevice struct {
 
 type omemoDecisionPayload struct {
 	Devices []omemoDecisionDevice `json:"devices"`
+	// Replay indicates the prompt came from a redacted message whose saved
+	// content will be replayed automatically after approval.
+	Replay bool `json:"replay,omitempty"`
 }
 
 type omemoDecisionHandler struct {
@@ -87,7 +90,12 @@ func (h *omemoDecisionHandler) CaptureFailure(ctx context.Context, client *XMPPC
 	if len(devices) > maxOMEMODecisionDevices {
 		devices = devices[:maxOMEMODecisionDevices]
 	}
-	payload, err := json.Marshal(omemoDecisionPayload{Devices: devices})
+	replay := false
+	if client.Main != nil && client.Main.Store != nil && client.UserLogin != nil {
+		rows, rowsErr := client.Main.Store.ListBlockedSendsForPortal(ctx, string(client.UserLogin.ID), chat.PortalID())
+		replay = rowsErr == nil && len(rows) > 0
+	}
+	payload, err := json.Marshal(omemoDecisionPayload{Devices: devices, Replay: replay})
 	if err != nil {
 		return nil
 	}
@@ -164,7 +172,7 @@ func decodeOMEMODecision(req *decisions.Request) (*omemoDecisionPayload, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &omemoDecisionPayload{Devices: normalized}, nil
+	return &omemoDecisionPayload{Devices: normalized, Replay: payload.Replay}, nil
 }
 
 func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.User, req *decisions.Request) (decisionUpdate, error) {
@@ -232,7 +240,7 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 		}
 		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, key, nil)}, nil
 	}
-	raw, err := json.Marshal(omemoDecisionPayload{Devices: kept})
+	raw, err := json.Marshal(omemoDecisionPayload{Devices: kept, Replay: payload.Replay})
 	if err != nil {
 		return decisionUpdate{}, err
 	}
@@ -309,6 +317,19 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 	result, err := client.Engine.ApplyOMEMOTrustDecisions(ctx, targets, state)
 	if err != nil {
 		return decisionFailed, err
+	}
+	chat := messaging.DirectChat(identity.MustParseJID(payload.Devices[0].JID).Bare())
+	switch result {
+	case engine.OMEMOTrustDecisionApplied, engine.OMEMOTrustDecisionAlreadyDecided:
+		if selection.Reject {
+			if _, err := client.discardBlockedSends(ctx, chat, "OMEMO device rejected"); err != nil {
+				client.UserLogin.Log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to discard blocked sends after rejection")
+			}
+		} else {
+			if _, err := client.requeueBlockedSends(ctx, chat); err != nil {
+				client.UserLogin.Log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to requeue blocked sends after approval")
+			}
+		}
 	}
 	switch result {
 	case engine.OMEMOTrustDecisionApplied:
@@ -453,6 +474,7 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 	}
 	key := i18n.KeyDecisionSaveFailed
 	commandVerb := ""
+	replayPending := payload.Replay
 	switch outcome {
 	case decisionApplied:
 		if selection.Reject {
@@ -460,9 +482,15 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 			commandVerb = "trust"
 		} else if remaining > 0 {
 			key = i18n.KeyDecisionApprovedPartial
+			if replayPending {
+				key = i18n.KeyDecisionApprovedPartialReplay
+			}
 			commandVerb = "reject"
 		} else {
 			key = i18n.KeyDecisionApproved
+			if replayPending {
+				key = i18n.KeyDecisionApprovedReplay
+			}
 			commandVerb = "reject"
 		}
 	case decisionAlready:
@@ -470,8 +498,14 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 			key = i18n.KeyDecisionAlreadyRejected
 		} else if remaining > 0 {
 			key = i18n.KeyDecisionAlreadyApprovedPartial
+			if replayPending {
+				key = i18n.KeyDecisionAlreadyApprovedPartialReplay
+			}
 		} else {
 			key = i18n.KeyDecisionAlreadyApproved
+			if replayPending {
+				key = i18n.KeyDecisionAlreadyApprovedReplay
+			}
 		}
 	case decisionSuperseded:
 		key = i18n.KeyDecisionSuperseded

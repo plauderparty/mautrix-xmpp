@@ -180,6 +180,7 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 			c.resultLoop(results)
 			close(resultDone)
 		}()
+		go c.reconcileBlockedSends(runCtx)
 		c.Engine.Run(runCtx)
 		// Engine.Run does not return until its send workers have finished, so no
 		// sender can enqueue another result once the channel is closed.

@@ -84,7 +84,13 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		e.retryJob(job, 0, "session ended before send")
 		return
 	}
-	if e.cfg.OutboundTimeout > 0 && e.cfg.Now().Sub(job.CreatedAt) > e.cfg.OutboundTimeout {
+	started := job.CreatedAt
+	if job.RequeuedAt.After(started) {
+		// A message parked for a user decision gets a fresh delivery window
+		// after approval instead of expiring while the prompt was unanswered.
+		started = job.RequeuedAt
+	}
+	if e.cfg.OutboundTimeout > 0 && e.cfg.Now().Sub(started) > e.cfg.OutboundTimeout {
 		e.finishJob(job, &event, reliability.JobDead, ErrMessageExpired)
 		return
 	}
@@ -142,6 +148,11 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 			e.retryJob(job, 0, "session ended before OMEMO send")
 			return
 		}
+		var untrusted *OMEMOUntrustedError
+		if errors.As(prepErr, &untrusted) {
+			e.finishJob(job, &event, reliability.JobBlocked, prepErr)
+			return
+		}
 		if omemoTransientError(prepErr) {
 			delay := e.cfg.Reconnect.Delay(job.Attempts, e.cfg.RandomFloat)
 			e.log.Debug().Err(prepErr).Str("job_id", job.ID).Dur("retry_in", delay).Msg("OMEMO send preparation failed; retrying")
@@ -187,6 +198,8 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 			return e.store.Complete(ctx, job.ID, job.Attempts, event.OriginID)
 		case reliability.JobDead:
 			return e.store.DeadLetter(ctx, job.ID, job.Attempts, cause.Error())
+		case reliability.JobBlocked:
+			return e.store.Block(ctx, job.ID, job.Attempts, cause.Error())
 		case reliability.JobUncertain:
 			return e.store.MarkUncertain(ctx, job.ID, job.Attempts, cause.Error())
 		}
@@ -213,16 +226,19 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 			e.log.Warn().Err(delErr).Str("job_id", job.ID).Msg("Failed to clear prepared OMEMO send")
 		}
 	}
-	if state == reliability.JobSent {
+	switch state {
+	case reliability.JobSent:
 		e.log.Debug().Str("job_id", job.ID).Str("origin_id", event.OriginID).Msg("XMPP send accepted by the server")
-	} else {
+	case reliability.JobBlocked:
+		e.log.Debug().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send blocked awaiting decision")
+	default:
 		e.log.Warn().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send ended without acceptance")
 	}
 	// The next queued job for this portal can now be claimed once its result
 	// has been handed to the connector's serialized callback path.
 	if sink, ok := e.sink.(ResultSink); ok {
 		e.resultMu.Lock()
-		sink.HandleSendResult(ctx, event, state, cause)
+		sink.HandleSendResult(ctx, job.ID, event, state, cause)
 		e.resultMu.Unlock()
 	}
 	e.signal()

@@ -70,6 +70,8 @@ type fakeMatrix struct {
 	members        map[id.RoomID]map[id.UserID]*event.MemberEventContent
 	createdRooms   []mautrix.ReqCreateRoom
 	createRoomErr  error
+	redactFailures int
+	userIntentErr  error
 
 	userPresence  map[id.UserID]*mautrix.RespPresence
 	ghostPresence map[id.UserID]mautrix.ReqPresence
@@ -82,6 +84,18 @@ func newFakeMatrix() *fakeMatrix {
 		userPresence:  make(map[id.UserID]*mautrix.RespPresence),
 		ghostPresence: make(map[id.UserID]mautrix.ReqPresence),
 	}
+}
+
+func (m *fakeMatrix) setRedactFailures(count int) {
+	m.mu.Lock()
+	m.redactFailures = count
+	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) setUserIntentError(err error) {
+	m.mu.Lock()
+	m.userIntentErr = err
+	m.mu.Unlock()
 }
 
 func (m *fakeMatrix) setUserPresence(userID id.UserID, presence event.Presence, status string) {
@@ -133,6 +147,12 @@ func (m *fakeMatrix) GhostIntent(userID networkid.UserID) bridgev2.MatrixAPI {
 }
 
 func (m *fakeMatrix) NewUserIntent(_ context.Context, userID id.UserID, token string) (bridgev2.MatrixAPI, string, error) {
+	m.mu.Lock()
+	userErr := m.userIntentErr
+	m.mu.Unlock()
+	if userErr != nil {
+		return nil, "", userErr
+	}
 	return &fakeIntent{matrix: m, mxid: userID}, token, nil
 }
 
@@ -300,6 +320,15 @@ func (i *fakeIntent) nextEventID() id.EventID {
 }
 
 func (i *fakeIntent) SendMessage(_ context.Context, roomID id.RoomID, eventType event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
+	if eventType == event.EventRedaction {
+		i.matrix.mu.Lock()
+		if i.matrix.redactFailures > 0 {
+			i.matrix.redactFailures--
+			i.matrix.mu.Unlock()
+			return nil, errors.New("injected redaction failure")
+		}
+		i.matrix.mu.Unlock()
+	}
 	id := i.nextEventID()
 	rec := recordedMatrixEvent{RoomID: roomID, Sender: i.mxid, Type: eventType, Content: i.matrix.contentJSON(content)}
 	if extra != nil {

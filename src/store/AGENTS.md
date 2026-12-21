@@ -11,7 +11,7 @@ SQLite transactions without making protocol or Matrix policy decisions.
 - `sqlstore.go`: outbox jobs, inbound claims, deferred inbound work, echo markers, references, cursors,
   capabilities, invitations, sessions and account cleanup queries.
 - `preferences.go`: generic per-Matrix-user connector preferences such as the language override.
-- `lifecycle.go`, `omemo.go`: deletion/cleanup and OMEMO row persistence.
+- `lifecycle.go`, `omemo.go`, `blocked.go`: deletion/cleanup, OMEMO row persistence and blocked-send replay snapshots.
 - `schema.sql`: the complete v1 baseline schema managed through `dbutil`.
   Future changes use numbered migrations (`schema_v2.sql`, ...).
 - SQLite and concurrency tests, including real-file race tests.
@@ -63,6 +63,7 @@ Retention calls remove only rows permitted by the reliability contracts.
   `bridgev2`.
 - Use `PutRef`/`ResolveRef` instead of scanning bridge message JSON for XMPP
   stanza IDs.
+- Blocked outbox jobs keep their payload until requeued or discarded. Expiry cleanup may retire blocked jobs and replay snapshots only after the 30-day queued retention window; portal/account cleanup and rejection discard snapshots with their job. SaveBlockedSend never clears an existing redaction flag.
 - Run `go test -race ./src/store/...`; tests use a real SQLite file, including
   concurrent claims.
 - Do not import the engine into production store files to assert interface

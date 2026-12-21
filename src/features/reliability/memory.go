@@ -454,6 +454,90 @@ func (m *MemoryStore) DeadLetter(_ context.Context, id string, attempt int, caus
 	return nil
 }
 
+func (m *MemoryStore) Block(_ context.Context, id string, attempt int, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.Attempts != attempt {
+		return ErrJobFinished
+	}
+	if job.State == JobBlocked {
+		return nil
+	}
+	if job.State != JobSending && job.State != JobQueued {
+		return ErrJobFinished
+	}
+	job.State, job.LastError = JobBlocked, cause
+	job.LeaseUntil = time.Time{}
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
+func (m *MemoryStore) ListBlocked(_ context.Context, account identity.JID, portal string) ([]Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Job, 0)
+	for _, job := range m.jobs {
+		if job.Account.Bare().EqualBare(account.Bare()) && job.Portal == portal && job.State == JobBlocked {
+			job.Payload = append([]byte(nil), job.Payload...)
+			out = append(out, job)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) RequeueBlocked(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.State == JobQueued {
+		return nil
+	}
+	if job.State != JobBlocked {
+		return ErrJobFinished
+	}
+	job.State, job.NextAttempt, job.LastError = JobQueued, at, ""
+	job.Attempts = 0
+	job.LeaseUntil = time.Time{}
+	job.RequeuedAt = at
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
+func (m *MemoryStore) DiscardBlocked(_ context.Context, id string, cause string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[id]
+	if !ok {
+		return ErrJobNotFound
+	}
+	if job.State == JobDead {
+		return nil
+	}
+	if job.State != JobBlocked {
+		return ErrJobFinished
+	}
+	job.State, job.LastError, job.Payload = JobDead, cause, nil
+	job.LeaseUntil = time.Time{}
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[id] = job
+	return nil
+}
+
 func (m *MemoryStore) MarkUncertain(_ context.Context, id string, attempt int, cause string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

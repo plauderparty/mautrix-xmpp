@@ -41,7 +41,7 @@ func TestOMEMOAutoRecoveryDecryptsDeferredFirstMessage(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, "peer pins bridge OMEMO device", func() bool {
 		job, err := engB.store.(*testOMEMOStore).Get(context.Background(), pinJob)
-		return err == nil && job.State == reliability.JobDead && strings.Contains(job.LastError, "trust")
+		return err == nil && job.State == reliability.JobBlocked && strings.Contains(job.LastError, "trust")
 	})
 	if err := engB.SetOMEMOTrustProtocol(context.Background(), account.String(), stA.DeviceID, omemo.Protocol2, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestOMEMOPendingSetupDecryptsDeferredMessage(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, "peer pins bridge OMEMO device", func() bool {
 		job, err := engB.store.(*testOMEMOStore).Get(context.Background(), pinJob)
-		return err == nil && job.State == reliability.JobDead && strings.Contains(job.LastError, "trust")
+		return err == nil && job.State == reliability.JobBlocked && strings.Contains(job.LastError, "trust")
 	})
 	if err := engB.SetOMEMOTrustProtocol(context.Background(), account.String(), stA.DeviceID, omemo.Protocol2, omemo.TrustTrusted); err != nil {
 		t.Fatal(err)

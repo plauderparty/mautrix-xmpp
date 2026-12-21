@@ -130,18 +130,7 @@ func (c *XMPPClient) handleBlockedSendResult(ctx context.Context, result sendRes
 }
 
 func (c *XMPPClient) queueBlockedSendPresentation(rec store.BlockedSend, ev *messaging.Event, cause error) {
-	done := make(chan struct{})
-	c.sendNoticeMu.Lock()
-	previous := c.sendNoticeTail
-	c.sendNoticeTail = done
-	c.sendNoticeMu.Unlock()
-	go func() {
-		defer close(done)
-		if previous != nil {
-			<-previous
-		}
-		c.deliverBlockedSendPresentation(rec, ev, cause)
-	}()
+	c.enqueueSendTask(func() { c.deliverBlockedSendPresentation(rec, ev, cause) })
 }
 
 func (c *XMPPClient) deliverBlockedSendPresentation(rec store.BlockedSend, ev *messaging.Event, cause error) {
@@ -186,10 +175,7 @@ func (c *XMPPClient) presentBlockedDecision(ctx context.Context, ev *messaging.E
 	if err == nil && portal != nil && portal.MXID != "" && portal.MXID != room {
 		body := c.text(ctx, i18n.KeySendOMEMOReplayPortalPointer, nil)
 		txnID := blockedPortalPointerTransactionID(c.Account, ev.Chat, ev.OriginID)
-		_, sendErr := c.Main.br.Bot.SendMessage(ctx, portal.MXID, event.EventMessage,
-			&event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}},
-			&bridgev2.MatrixSendExtra{TransactionID: txnID})
-		if sendErr != nil {
+		if sendErr := c.sendPortalNotice(ctx, ev.Chat, body, txnID); sendErr != nil {
 			c.UserLogin.Log.Warn().Err(sendErr).Str("portal", ev.Chat.PortalID()).Msg("Failed to deliver blocked-send decision pointer")
 		}
 	}
@@ -500,6 +486,19 @@ func (c *XMPPClient) replayBlockedSend(ctx context.Context, rec *store.BlockedSe
 	return nil
 }
 
+func (c *XMPPClient) replayAndConsumeBlockedSend(ctx context.Context, rec *store.BlockedSend) error {
+	if !rec.Redacted {
+		if err := c.redactBlockedSend(ctx, rec); err != nil {
+			return err
+		}
+	}
+	if err := c.replayBlockedSend(ctx, rec); err != nil {
+		return err
+	}
+	c.deleteBlockedSend(ctx, rec.OriginID)
+	return nil
+}
+
 // reconcileBlockedSends repairs durable blocked-send state after a restart:
 // it retries redaction, restores missing prompts, requeues jobs that are now
 // deliverable, replays sends that completed before their Matrix message was
@@ -567,14 +566,9 @@ func (c *XMPPClient) reconcileBlockedSends(ctx context.Context) {
 		case reliability.JobQueued, reliability.JobSending:
 			redactOrKeep()
 		case reliability.JobSent:
-			if !redactOrKeep() {
-				continue
-			}
-			if err := c.replayBlockedSend(ctx, &rec); err != nil {
+			if err := c.replayAndConsumeBlockedSend(ctx, &rec); err != nil {
 				c.UserLogin.Log.Warn().Err(err).Str("origin_id", rec.OriginID).Msg("Failed to replay blocked send during reconciliation")
-				continue
 			}
-			c.deleteBlockedSend(ctx, rec.OriginID)
 		default:
 			if redactOrKeep() {
 				c.deleteBlockedSend(ctx, rec.OriginID)

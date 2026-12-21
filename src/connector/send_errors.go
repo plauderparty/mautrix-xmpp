@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -56,14 +57,9 @@ func sendFailureNoticeTransactionID(account identity.JID, chat messaging.Chat, o
 	return "xmpp-send-fail-" + identity.StableID("send-failure-notice", account.Bare().String(), chat.PortalID(), originID, string(state))
 }
 
-// queueSendFailureNotice posts a local bridge-bot notice in the portal room.
-// Delivery is asynchronous and ordered per client so the engine result loop is
-// never blocked by Matrix I/O. The deterministic transaction ID makes retries
-// idempotent.
-func (c *XMPPClient) queueSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
-	if ev == nil || !ev.Chat.Valid() {
-		return
-	}
+// enqueueSendTask serializes send-related Matrix work off the engine result
+// loop while preserving order per client.
+func (c *XMPPClient) enqueueSendTask(run func()) {
 	done := make(chan struct{})
 	c.sendNoticeMu.Lock()
 	previous := c.sendNoticeTail
@@ -74,8 +70,54 @@ func (c *XMPPClient) queueSendFailureNotice(ev *messaging.Event, state reliabili
 		if previous != nil {
 			<-previous
 		}
-		c.deliverSendFailureNotice(ev, state, cause)
+		run()
 	}()
+}
+
+// queueSendFailureNotice posts a local bridge-bot notice in the portal room.
+// Delivery is asynchronous and ordered per client so the engine result loop is
+// never blocked by Matrix I/O. The deterministic transaction ID makes retries
+// idempotent.
+func (c *XMPPClient) queueSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
+	if ev == nil || !ev.Chat.Valid() {
+		return
+	}
+	c.enqueueSendTask(func() { c.deliverSendFailureNotice(ev, state, cause) })
+}
+
+// sendPortalNotice delivers one local bot notice with bounded retries. The
+// caller supplies a deterministic transaction ID so retries are idempotent.
+func (c *XMPPClient) sendPortalNotice(ctx context.Context, chat messaging.Chat, body, txnID string) error {
+	if c == nil || c.Main == nil || c.Main.br == nil || !chat.Valid() {
+		return errors.New("portal notice requires a valid chat")
+	}
+	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, chat))
+	if err != nil {
+		return err
+	}
+	if portal == nil || portal.MXID == "" {
+		return bridgev2.ErrNotLoggedIn
+	}
+	var lastErr error
+	for attempt := 1; attempt <= sendFailureNoticeRetries; attempt++ {
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
+		_, sendErr := c.Main.br.Bot.SendMessage(sendCtx, portal.MXID, event.EventMessage, &event.Content{Parsed: content},
+			&bridgev2.MatrixSendExtra{TransactionID: txnID})
+		cancel()
+		if sendErr == nil {
+			return nil
+		}
+		lastErr = sendErr
+		if attempt < sendFailureNoticeRetries {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			}
+		}
+	}
+	return lastErr
 }
 
 func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
@@ -90,36 +132,20 @@ func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliabi
 			if err == nil && portal != nil && portal.MXID != "" && portal.MXID != room {
 				body := c.text(ctx, i18n.KeySendOMEMOPortalPointer, nil)
 				txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
-				_, _ = c.Main.br.Bot.SendMessage(ctx, portal.MXID, event.EventMessage,
-					&event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}},
-					&bridgev2.MatrixSendExtra{TransactionID: txnID})
+				if sendErr := c.sendPortalNotice(ctx, ev.Chat, body, txnID); sendErr != nil {
+					c.UserLogin.Log.Warn().Err(sendErr).Str("portal", ev.Chat.PortalID()).Msg("Failed to deliver XMPP send failure pointer")
+				}
 			}
 			return
 		}
 	}
 	body := sendFailureNoticeBodyForLanguage(c.effectiveLanguage(ctx), state, cause)
 	txnID := sendFailureNoticeTransactionID(c.Account, ev.Chat, ev.OriginID, state)
-	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
-	if err != nil || portal == nil || portal.MXID == "" {
-		if err != nil {
-			c.UserLogin.Log.Debug().Err(err).Str("portal", ev.Chat.PortalID()).Msg("Cannot deliver XMPP send failure notice: portal unavailable")
-		}
-		return
-	}
-	var lastErr error
-	for attempt := 1; attempt <= sendFailureNoticeRetries; attempt++ {
-		sendCtx, sendCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		content := &event.MessageEventContent{MsgType: event.MsgNotice, Body: body}
-		_, err := c.Main.br.Bot.SendMessage(sendCtx, portal.MXID, event.EventMessage, &event.Content{Parsed: content},
-			&bridgev2.MatrixSendExtra{TransactionID: txnID})
-		sendCancel()
-		if err == nil {
+	if err := c.sendPortalNotice(ctx, ev.Chat, body, txnID); err != nil {
+		if err == bridgev2.ErrNotLoggedIn {
+			c.UserLogin.Log.Debug().Str("portal", ev.Chat.PortalID()).Msg("Cannot deliver XMPP send failure notice: portal unavailable")
 			return
 		}
-		lastErr = err
-		if attempt < sendFailureNoticeRetries {
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
-		}
+		c.UserLogin.Log.Warn().Err(err).Int("attempts", sendFailureNoticeRetries).Str("portal", ev.Chat.PortalID()).Msg("Failed to deliver XMPP send failure notice")
 	}
-	c.UserLogin.Log.Warn().Err(lastErr).Int("attempts", sendFailureNoticeRetries).Str("portal", ev.Chat.PortalID()).Msg("Failed to deliver XMPP send failure notice")
 }

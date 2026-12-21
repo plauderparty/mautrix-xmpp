@@ -125,17 +125,9 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 			return
 		}
 		if rec != nil {
-			if !rec.Redacted {
-				if redactErr := c.redactBlockedSend(ctx, rec); redactErr != nil {
-					c.UserLogin.Log.Warn().Err(redactErr).Str("origin_id", ev.OriginID).Msg("Failed to redact original message before replay")
-					return
-				}
-			}
-			if replayErr := c.replayBlockedSend(ctx, rec); replayErr != nil {
+			if replayErr := c.replayAndConsumeBlockedSend(ctx, rec); replayErr != nil {
 				c.UserLogin.Log.Warn().Err(replayErr).Str("origin_id", ev.OriginID).Msg("Failed to replay blocked message to Matrix")
-				return
 			}
-			c.deleteBlockedSend(ctx, ev.OriginID)
 			return
 		}
 		// This can happen after a framework timeout. Do not synthesize a remote

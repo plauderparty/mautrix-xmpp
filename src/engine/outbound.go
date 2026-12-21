@@ -132,7 +132,11 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		}
 		event.DeliveryTarget = target
 	}
+	prepStart := time.Now()
 	stanza, handled, prepErr := e.prepareOMEMOSend(ctx, conn, job, &event)
+	if prepErr == nil {
+		e.log.Debug().Dur("duration", time.Since(prepStart)).Bool("handled", handled).Msg("Prepared outbound XMPP message")
+	}
 	if prepErr != nil {
 		if ctx.Err() != nil {
 			e.retryJob(job, 0, "session ended before OMEMO send")

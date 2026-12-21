@@ -89,10 +89,12 @@ func (e *Engine) omemoPublishOwnLegacy(ctx context.Context, acct *omemo.Account)
 	if !found {
 		return errors.New("published legacy OMEMO device list does not contain this device")
 	}
+	e.storeCachedLegacyDevices(accountJID, listed)
 	return nil
 }
 
 func (e *Engine) omemoUnpublishLegacy(ctx context.Context, acct *omemo.Account) {
+	defer e.invalidateCachedLegacyDevices(e.cfg.Account.Bare())
 	accountJID := e.cfg.Account.Bare()
 	devices, err := e.omemoFetchLegacyDevices(ctx, accountJID)
 	if err == nil {

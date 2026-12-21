@@ -247,20 +247,28 @@ type omemoTestServer struct {
 	uploadGetURL string
 	messages     []*xmppwire.Element
 	closed       map[string]bool
+	listFetches  map[string]int
 }
 
 func newOMEMOTestServer() *omemoTestServer {
 	s := &omemoTestServer{
-		conns:    make(map[string]*omemoTestConn),
-		nodes:    make(map[string]map[string]map[string]*xmppwire.Element),
-		features: make(map[string]map[string]bool),
-		omitFrom: make(map[string]bool),
-		closed:   make(map[string]bool),
+		conns:       make(map[string]*omemoTestConn),
+		nodes:       make(map[string]map[string]map[string]*xmppwire.Element),
+		features:    make(map[string]map[string]bool),
+		omitFrom:    make(map[string]bool),
+		closed:      make(map[string]bool),
+		listFetches: make(map[string]int),
 	}
 	for _, f := range omemoRequiredPEPFeatures {
 		_ = f
 	}
 	return s
+}
+
+func (s *omemoTestServer) listFetchCount(account, node string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listFetches[account+"\x00"+node]
 }
 
 func (s *omemoTestServer) setOmitFrom(account string, omit bool) {
@@ -406,6 +414,9 @@ func (s *omemoTestServer) handlePubSubLocked(account, id string, pubsub *xmppwir
 	}
 	if items := pubsub.Child(xmppwire.NSPubSub, "items"); items != nil {
 		node := items.Attr("node")
+		if node == xmppwire.OMEMONodeDevices || node == xmppwire.LegacyNodeDevices {
+			s.listFetches[account+"\x00"+node]++
+		}
 		stored := s.nodes[account][node]
 		if len(stored) == 0 {
 			return iqErrorResponse(id, "item-not-found")
@@ -1755,6 +1766,8 @@ func TestOMEMOOwnOtherDevicesAreAutoTrusted(t *testing.T) {
 		"current": xmppwire.BuildOMEMODeviceList([]xmppwire.OMEMODevice{{ID: stA.DeviceID}, {ID: ownOtherDevice}}),
 	}
 	server.mu.Unlock()
+	// Simulate a PEP change notification for the externally added own device.
+	engA.clearOMEMODeviceCache()
 
 	send := func(origin string) string {
 		t.Helper()
@@ -1860,6 +1873,8 @@ func TestOMEMOLegacyOwnOtherDeviceIsAutoTrusted(t *testing.T) {
 		"current": xmppwire.BuildLegacyDeviceList([]uint32{stA.DeviceID, ownOtherDevice}),
 	}
 	server.mu.Unlock()
+	// Simulate a PEP change notification for the externally added own device.
+	engA.clearOMEMODeviceCache()
 
 	send := func(origin string) string {
 		t.Helper()
@@ -2002,5 +2017,43 @@ func TestApplyOMEMOTrustDecisionsIsAtomic(t *testing.T) {
 	}
 	if _, err := eng.ApplyOMEMOTrustDecisions(ctx, nil, omemo.TrustTrusted); err == nil {
 		t.Fatal("empty batch was accepted")
+	}
+}
+
+func TestOMEMODeviceListCacheAvoidsRepeatedPEPFetches(t *testing.T) {
+	ctx := context.Background()
+	server := newOMEMOTestServer()
+	server.setSupported(account.String(), true)
+	server.setSupported(peer.String(), true)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, _, _, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	waitFor(t, 2*time.Second, "OMEMO active", func() bool {
+		st, _ := eng.OMEMOStatus(ctx)
+		return st.Status == omemo.StatusActive
+	})
+	eng.clearOMEMODeviceCache()
+	for i := 0; i < 3; i++ {
+		if devices, err := eng.omemoFetchDevicesCached(ctx, peer); err != nil || len(devices) != 0 {
+			t.Fatalf("cached peer OMEMO 2 devices = %v, %v", devices, err)
+		}
+		if devs, err := eng.omemoFetchLegacyDevicesCached(ctx, peer); err != nil || len(devs) != 0 {
+			t.Fatalf("cached peer legacy devices = %v, %v", devs, err)
+		}
+	}
+	if got := server.listFetchCount(peer.String(), xmppwire.OMEMONodeDevices); got != 1 {
+		t.Fatalf("OMEMO 2 device list fetches = %d, want 1", got)
+	}
+	if got := server.listFetchCount(peer.String(), xmppwire.LegacyNodeDevices); got != 1 {
+		t.Fatalf("legacy device list fetches = %d, want 1", got)
+	}
+	// An inbound authenticated message from an unknown device invalidates only
+	// that protocol's cached list so the next send refreshes it.
+	eng.invalidateOMEMODeviceIfUnknown(peer, false, 4242)
+	if _, ok := eng.cachedOMEMODevices(peer); ok {
+		t.Fatal("OMEMO 2 cache was not invalidated for unknown sender device")
+	}
+	if _, ok := eng.cachedLegacyDevices(peer); !ok {
+		t.Fatal("legacy cache was invalidated by OMEMO 2 device event")
 	}
 }

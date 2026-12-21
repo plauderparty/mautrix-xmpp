@@ -91,6 +91,11 @@ type Engine struct {
 	// omemoMu serializes local OMEMO state reads, ratchet changes and atomic
 	// saves for this account. It is never held across network I/O.
 	omemoMu sync.Mutex
+	// omemoDeviceMu protects the short-lived PEP device-list cache used on the
+	// outbound hot path so every message does not pay multiple IQ round trips.
+	omemoDeviceMu   sync.Mutex
+	omemoDevices    map[string]omemoDeviceListCacheEntry
+	omemoLegacyDevs map[string]omemoLegacyDeviceListCacheEntry
 	// omemoSetupMu serializes PEP setup, re-enable and unpublish operations,
 	// which do perform network requests.
 	omemoSetupMu sync.Mutex
@@ -142,6 +147,9 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	if cfg.OutboundTimeout <= 0 {
 		cfg.OutboundTimeout = 2 * time.Minute
 	}
+	if cfg.OMEMODeviceCacheTTL <= 0 {
+		cfg.OMEMODeviceCacheTTL = 5 * time.Minute
+	}
 	if cfg.MAMPageSize <= 0 {
 		cfg.MAMPageSize = 50
 	}
@@ -175,6 +183,8 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		joins:              make(map[string][]chan error),
 		queries:            make(map[string]*mamQuery),
 		requests:           make(map[string]chan iqResponse),
+		omemoDevices:       make(map[string]omemoDeviceListCacheEntry),
+		omemoLegacyDevs:    make(map[string]omemoLegacyDeviceListCacheEntry),
 		syncing:            make(map[string]struct{}),
 		inboxClaims:        make(map[string]struct{}),
 		blocks:             make(map[string]blocking.Entry),
@@ -315,6 +325,7 @@ func (e *Engine) Run(ctx context.Context) {
 		e.mu.Lock()
 		e.conn = conn
 		e.mu.Unlock()
+		e.clearOMEMODeviceCache()
 		e.setState(ctx, StateConnected, nil)
 		e.log.Info().Int("attempt", attempt+1).Msg("Connected XMPP account")
 

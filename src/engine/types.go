@@ -270,7 +270,10 @@ type Config struct {
 	StableSession    time.Duration
 	OutboundTimeout  time.Duration
 	ClaimInterval    time.Duration
-	MAMPageSize      int
+	// OMEMODeviceCacheTTL bounds how long outbound sends reuse a cached PEP
+	// device list before refreshing it. Zero uses the default.
+	OMEMODeviceCacheTTL time.Duration
+	MAMPageSize         int
 	// HistorySync enables automatic recent-conversation discovery and
 	// account-archive catch-up. The Connector defaults this to true.
 	HistorySync            bool

@@ -369,6 +369,7 @@ func (e *Engine) omemoPublishOwn(ctx context.Context, acct *omemo.Account, ownDe
 	if !found {
 		return errors.New("published OMEMO device list does not contain this device")
 	}
+	e.storeCachedOMEMODevices(accountJID, devices)
 	return nil
 }
 
@@ -1156,6 +1157,7 @@ func (e *Engine) DisableOMEMO(ctx context.Context) error {
 }
 
 func (e *Engine) omemoUnpublish(ctx context.Context, acct *omemo.Account) {
+	defer e.invalidateCachedOMEMODevices(e.cfg.Account.Bare())
 	accountJID := e.cfg.Account.Bare()
 	devices, err := e.omemoFetchDevices(ctx, accountJID)
 	if err == nil {

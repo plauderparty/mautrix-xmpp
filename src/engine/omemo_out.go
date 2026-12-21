@@ -158,7 +158,7 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 		return nil, nil
 	}
 	peerJID := chat.Peer.Bare()
-	peerDevices, err := e.omemoFetchDevices(ctx, peerJID)
+	peerDevices, err := e.omemoFetchDevicesCached(ctx, peerJID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func (e *Engine) resolveOMEMOOutbound(ctx context.Context, store OMEMOStore, cha
 		return &omemoOutboundPlan{chatMode: chatMode, rec: rec, peerDevices: peerDevices}, nil
 	}
 	// No OMEMO 2 devices: try the legacy OMEMO 0.3 device list.
-	legacyDevices, err := e.omemoFetchLegacyDevices(ctx, peerJID)
+	legacyDevices, err := e.omemoFetchLegacyDevicesCached(ctx, peerJID)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +246,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 		}
 	}
 
-	ownDevices, err := e.omemoFetchDevices(ctx, e.cfg.Account.Bare())
+	ownDevices, err := e.omemoFetchDevicesCached(ctx, e.cfg.Account.Bare())
 	if err != nil {
 		return nil, true, err
 	}

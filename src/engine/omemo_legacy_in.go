@@ -144,6 +144,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: trust own legacy OMEMO device: %v", ErrStorage, err)
 	}
+	e.invalidateOMEMODeviceIfUnknown(senderBare, true, senderDevice)
 	var event *messaging.Event
 	if !enc.Legacy.HasPayload {
 		if len(keyMaterial) != 16 {

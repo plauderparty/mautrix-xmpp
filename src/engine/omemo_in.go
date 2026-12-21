@@ -140,6 +140,7 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: trust own OMEMO device: %v", ErrStorage, err)
 	}
+	e.invalidateOMEMODeviceIfUnknown(senderBare, false, enc.OMEMO2.SID)
 
 	// From this point the ratchet has advanced in memory and must be committed
 	// even if the decrypted content itself is malformed. Otherwise the message

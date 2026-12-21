@@ -65,7 +65,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		}
 	}
 
-	ownLegacyDevices, err := e.omemoFetchLegacyDevices(ctx, e.cfg.Account.Bare())
+	ownLegacyDevices, err := e.omemoFetchLegacyDevicesCached(ctx, e.cfg.Account.Bare())
 	if err != nil {
 		return nil, true, err
 	}

@@ -11,18 +11,18 @@ func TestTrackerAggregatesResourcesAndPriority(t *testing.T) {
 	if got := tr.Summary("alice@example.org"); got.Known || got.Online {
 		t.Fatalf("new tracker summary = %+v", got)
 	}
-	tr.Update("Alice@Example.org", "phone", true, "away", "walking", 5)
-	tr.Update("alice@example.org", "laptop", true, "", "working", 10)
+	tr.Update("Alice@Example.org", "phone", true, "away", "walking", "", 5)
+	tr.Update("alice@example.org", "laptop", true, "", "working", "", 10)
 	got := tr.Summary("alice@example.org")
 	if !got.Known || !got.Online || got.Status != "working" || got.Priority != 10 || got.ResourceCount != 2 {
 		t.Fatalf("aggregate = %+v", got)
 	}
-	tr.Update("alice@example.org", "laptop", false, "", "", 0)
+	tr.Update("alice@example.org", "laptop", false, "", "", "", 0)
 	got = tr.Summary("alice@example.org")
 	if !got.Online || got.Status != "walking" || got.Show != "away" || got.Priority != 5 || got.ResourceCount != 1 {
 		t.Fatalf("after one resource left = %+v", got)
 	}
-	tr.Update("alice@example.org", "", false, "", "", 0)
+	tr.Update("alice@example.org", "", false, "", "", "", 0)
 	got = tr.Summary("alice@example.org")
 	if !got.Known || got.Online || got.ResourceCount != 0 {
 		t.Fatalf("after bare unavailable = %+v", got)
@@ -31,13 +31,13 @@ func TestTrackerAggregatesResourcesAndPriority(t *testing.T) {
 
 func TestTrackerNormalizesAndBoundsInput(t *testing.T) {
 	tr := New()
-	tr.Update("alice@example.org", "desktop", true, "bogus", strings.Repeat("x", MaxStatusBytes+50), 999)
+	tr.Update("alice@example.org", "desktop", true, "bogus", strings.Repeat("x", MaxStatusBytes+50), "", 999)
 	got := tr.Summary("alice@example.org")
 	if got.Show != "" || got.Priority != 0 || len(got.Status) > MaxStatusBytes {
 		t.Fatalf("not normalized: %+v", got)
 	}
 	for i := 0; i < MaxBareJIDs+50; i++ {
-		tr.Update(string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+"@example.org", "r", true, "", "", 0)
+		tr.Update(string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+"@example.org", "r", true, "", "", "", 0)
 	}
 	if len(tr.resources) > MaxBareJIDs {
 		t.Fatalf("resources = %d, max %d", len(tr.resources), MaxBareJIDs)
@@ -65,12 +65,12 @@ func TestNormalizeStatusProducesBoundedXMLSafeUTF8(t *testing.T) {
 
 func TestResourcePartsRemainCaseSensitive(t *testing.T) {
 	tr := New()
-	tr.Update("alice@example.org", "Phone", true, "", "", 1)
-	tr.Update("alice@example.org", "phone", true, "", "", 2)
+	tr.Update("alice@example.org", "Phone", true, "", "", "", 1)
+	tr.Update("alice@example.org", "phone", true, "", "", "", 2)
 	if got := tr.Summary("alice@example.org"); got.ResourceCount != 2 || got.Priority != 2 {
 		t.Fatalf("resource parts were folded: %+v", got)
 	}
-	tr.Update("alice@example.org", "Phone", false, "", "", 0)
+	tr.Update("alice@example.org", "Phone", false, "", "", "", 0)
 	if got := tr.Summary("alice@example.org"); got.ResourceCount != 1 || got.Priority != 2 {
 		t.Fatalf("wrong resource removed: %+v", got)
 	}
@@ -78,7 +78,7 @@ func TestResourcePartsRemainCaseSensitive(t *testing.T) {
 
 func TestForgetRemovesKnownOfflineMarker(t *testing.T) {
 	tr := New()
-	tr.Update("alice@example.org", "phone", false, "", "", 0)
+	tr.Update("alice@example.org", "phone", false, "", "", "", 0)
 	if got := tr.Summary("alice@example.org"); !got.Known || got.Online {
 		t.Fatalf("unavailable summary = %+v", got)
 	}
@@ -144,5 +144,31 @@ func TestMatrixStateMapping(t *testing.T) {
 	}
 	if got := NormalizeMatrixPresence("bogus"); got != MatrixPresenceUnknown {
 		t.Fatalf("normalize bogus = %q", got)
+	}
+}
+
+func TestAdvertisedNicknameFollowsAvailableResources(t *testing.T) {
+	tracker := New()
+	tracker.Update("alice@example.org", "phone", true, "", "", "Alice Phone", 5)
+	tracker.Update("alice@example.org", "laptop", true, "", "", "", 10)
+	if got := tracker.AdvertisedNickname("alice@example.org"); got != "Alice Phone" {
+		t.Fatalf("aggregated nickname = %q", got)
+	}
+	tracker.Update("alice@example.org", "phone", true, "", "", "", 5)
+	if got := tracker.AdvertisedNickname("alice@example.org"); got != "" {
+		t.Fatalf("nickname after resource cleared = %q", got)
+	}
+	tracker.Update("alice@example.org", "b", true, "", "", "B", 5)
+	tracker.Update("alice@example.org", "a", true, "", "", "A", 5)
+	if got := tracker.AdvertisedNickname("alice@example.org"); got != "A" {
+		t.Fatalf("tie-break nickname = %q", got)
+	}
+	tracker.Update("alice@example.org", "b", true, "", "", "B", 6)
+	if got := tracker.AdvertisedNickname("alice@example.org"); got != "B" {
+		t.Fatalf("priority nickname = %q", got)
+	}
+	tracker.Update("alice@example.org", "b", false, "", "", "", 0)
+	if got := tracker.AdvertisedNickname("alice@example.org"); got != "A" {
+		t.Fatalf("nickname after unavailable = %q", got)
 	}
 }

@@ -54,6 +54,9 @@ func (r Record) Validate() error {
 	if r.NeedsSubscribe && !r.Accepted {
 		return errors.New("unaccepted contact cannot have a pending subscription request")
 	}
+	if r.Accepted && r.PendingIn {
+		return errors.New("accepted contact cannot have a pending inbound subscription")
+	}
 	if !isNormalizedDisplayName(r.RosterName) || !isNormalizedDisplayName(r.AdvertisedNick) {
 		return errors.New("contact display name is not normalized")
 	}
@@ -66,34 +69,21 @@ func (r Record) Validate() error {
 const MaxDisplayNameBytes = 256
 
 // NormalizeDisplayName converts untrusted roster or presence text into a
-// bounded, single-line display name. It collapses whitespace and control
-// characters, trims surrounding space and truncates on a UTF-8 boundary.
+// bounded, single-line display name. It replaces control characters with
+// spaces, collapses whitespace and truncates on a UTF-8 boundary.
 func NormalizeDisplayName(raw string) string {
-	var out strings.Builder
-	space := false
-	for _, r := range raw {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			space = out.Len() > 0
-			continue
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
 		}
-		size := utf8.RuneLen(r)
-		if size < 0 {
-			continue
-		}
-		extra := size
-		if space {
-			extra++
-		}
-		if out.Len()+extra > MaxDisplayNameBytes {
-			break
-		}
-		if space {
-			out.WriteByte(' ')
-			space = false
-		}
-		out.WriteRune(r)
+		return r
+	}, raw)
+	clean = strings.Join(strings.Fields(clean), " ")
+	for len(clean) > MaxDisplayNameBytes {
+		_, size := utf8.DecodeLastRuneInString(clean)
+		clean = clean[:len(clean)-size]
 	}
-	return strings.TrimSpace(out.String())
+	return strings.TrimSpace(clean)
 }
 
 func isNormalizedDisplayName(name string) bool {
@@ -210,6 +200,7 @@ func (r *Record) AppliedRosterItem(subscription, ask string, exists bool) {
 	}
 	if !r.NeedsRevoke {
 		r.Accepted = true
+		r.PendingIn = false
 	}
 }
 

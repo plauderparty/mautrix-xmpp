@@ -110,14 +110,6 @@ func (c *Connector) flushContactNames(ctx context.Context) {
 		if client == nil || client.UserLogin == nil || client.UserLogin.Client != client || client.purging.Load() {
 			continue
 		}
-		portal, err := c.br.GetExistingPortalByKey(ctx, key)
-		if err != nil {
-			c.br.Log.Warn().Err(err).Str("portal", string(key.ID)).Msg("Failed to load direct chat for contact name update")
-			continue
-		}
-		if portal == nil {
-			continue
-		}
 		name := directChatName(client.Account, update.jid, update.rosterName, update.advertisedNick)
 		topic := directChatTopic(update.jid)
 		client.queueChatInfoChange(key, &bridgev2.ChatInfo{Name: &name, Topic: &topic}, "contact_name_update")

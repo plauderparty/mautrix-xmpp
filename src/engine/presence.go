@@ -15,9 +15,6 @@ func (e *Engine) resetPresence(ctx context.Context) {
 	entries := e.presence.Snapshot()
 	e.presence.Reset()
 	e.presenceMu.Unlock()
-	e.advertisedNickMu.Lock()
-	e.advertisedNicks.Reset()
-	e.advertisedNickMu.Unlock()
 	for _, entry := range entries {
 		jid, err := identity.ParseJID(entry.Bare)
 		if err != nil {
@@ -101,16 +98,13 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	}
 	e.presenceMu.Lock()
 	before := e.presence.Summary(bare.String())
-	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, info.Priority)
+	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, advertised, info.Priority)
 	after := e.presence.Summary(bare.String())
-	e.presenceMu.Unlock()
-	e.advertisedNickMu.Lock()
-	e.advertisedNicks.Update(bare.String(), info.From.Resource, advertised, info.Priority, available)
 	observedNick := ""
 	if after.Online {
-		observedNick = e.advertisedNicks.Nickname(bare.String())
+		observedNick = e.presence.AdvertisedNickname(bare.String())
 	}
-	e.advertisedNickMu.Unlock()
+	e.presenceMu.Unlock()
 	if before != after {
 		e.notifyRosterPresence(ctx, bare, after)
 	}
@@ -128,9 +122,6 @@ func (e *Engine) forgetPresence(ctx context.Context, jid identity.JID) {
 	before := e.presence.Summary(bare.String())
 	e.presence.Forget(bare.String())
 	e.presenceMu.Unlock()
-	e.advertisedNickMu.Lock()
-	e.advertisedNicks.Forget(bare.String())
-	e.advertisedNickMu.Unlock()
 	if before.Known {
 		e.notifyRosterPresence(ctx, bare, presence.Summary{})
 	}

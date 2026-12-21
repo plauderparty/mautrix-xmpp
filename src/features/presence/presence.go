@@ -150,6 +150,7 @@ type Entry struct {
 type resourceState struct {
 	show     string
 	status   string
+	nickname string
 	priority int
 }
 
@@ -251,8 +252,9 @@ func (t *Tracker) markKnown(bare string) {
 // Update applies one presence transition. resource is the resourcepart (empty
 // for a bare-JID transition), available is true for available presence and
 // false for unavailable/error presence. Unknown show values degrade to the
-// default available state and invalid priorities become zero.
-func (t *Tracker) Update(bare, resource string, available bool, show, status string, priority int) {
+// default available state and invalid priorities become zero. Nickname is an
+// already-normalized XEP-0172 display hint.
+func (t *Tracker) Update(bare, resource string, available bool, show, status, nickname string, priority int) {
 	if t == nil || bare == "" {
 		return
 	}
@@ -283,6 +285,7 @@ func (t *Tracker) Update(bare, resource string, available bool, show, status str
 	byResource[resource] = resourceState{
 		show:     NormalizeShow(show),
 		status:   NormalizeStatus(status),
+		nickname: nickname,
 		priority: priority,
 	}
 }
@@ -336,6 +339,39 @@ func (t *Tracker) Summary(bare string) Summary {
 		}
 	}
 	return out
+}
+
+// AdvertisedNickname returns the nickname from the highest-priority available
+// resource that advertises one. Equal priorities prefer the lexicographically
+// smallest resourcepart. An empty result means no available resource currently
+// advertises a nickname; callers may keep a previously observed value.
+func (t *Tracker) AdvertisedNickname(bare string) string {
+	if t == nil || bare == "" {
+		return ""
+	}
+	byResource := t.resources[strings.ToLower(bare)]
+	if len(byResource) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(byResource))
+	for name, state := range byResource {
+		if state.nickname != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	bestName := names[0]
+	best := byResource[bestName]
+	for _, name := range names[1:] {
+		state := byResource[name]
+		if state.priority > best.priority {
+			bestName, best = name, state
+		}
+	}
+	return best.nickname
 }
 
 // Snapshot returns every known bare JID and its current aggregated summary.

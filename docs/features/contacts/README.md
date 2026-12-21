@@ -18,6 +18,10 @@ accept a message request on the user's behalf.
   unsubscribed and roster-removal operations. They are retried across reconnects
   until the server confirms them; a later explicit acceptance can queue fresh
   operations while the removal finishes.
+- Roster names and XEP-0172 nicknames are kept as display hints. Direct chat
+  rooms prefer the roster name, then the contact's last advertised nickname,
+  then the JID local part for contacts on the same XMPP server, and otherwise
+  the full bare JID. The room topic always keeps the full address.
 - Server connectivity failures do not discard desired operations. The account
   engine retries persisted intent after reconnecting.
 

@@ -155,7 +155,8 @@ func (e *Engine) contactLoop(ctx context.Context, conn Connection) {
 	}
 	// Roster synchronization is best effort. Pending local operations are still
 	// applied if the roster query fails, and the periodic pass retries the query.
-	if err := e.fetchRoster(ctx); err != nil && ctx.Err() == nil {
+	syncedNames := make(map[string]struct{})
+	if err := e.fetchRoster(ctx, syncedNames); err != nil && ctx.Err() == nil {
 		e.log.Warn().Err(err).Msg("Failed to fetch XMPP roster")
 	}
 	e.applyContacts(ctx, conn)
@@ -167,13 +168,13 @@ func (e *Engine) contactLoop(ctx context.Context, conn Connection) {
 			return
 		case <-e.contactWake:
 		case <-ticker.C:
-			_ = e.fetchRoster(ctx)
+			_ = e.fetchRoster(ctx, syncedNames)
 		}
 		e.applyContacts(ctx, conn)
 	}
 }
 
-func (e *Engine) fetchRoster(ctx context.Context) error {
+func (e *Engine) fetchRoster(ctx context.Context, syncedNames map[string]struct{}) error {
 	queryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	resp, err := e.RequestIQ(queryCtx, roster.BuildRosterGet(randomID("roster-get")))
@@ -202,7 +203,24 @@ func (e *Engine) fetchRoster(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("merge roster item: %w", err)
 		}
-		if changed && result != nil {
+		if result == nil {
+			continue
+		}
+		reconcileFallback := result.RosterName == "" && result.AdvertisedNick == "" &&
+			result.JID.Domain == e.cfg.Account.Domain
+		if reconcileFallback && syncedNames != nil {
+			key := result.JID.String()
+			if _, ok := syncedNames[key]; ok {
+				reconcileFallback = false
+			} else {
+				syncedNames[key] = struct{}{}
+			}
+		}
+		if changed || reconcileFallback {
+			// Same-server contacts without a name fall back to their local
+			// part. Notifying once per session repairs rooms created before
+			// display-name handling existed; the connector skips unchanged
+			// portals.
 			e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
 		}
 	}

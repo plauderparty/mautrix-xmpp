@@ -29,6 +29,11 @@ XMPP account connected when Matrix reports the owner as offline or away.
   XMPP status as status text, and no available resource becomes `offline`.
   Multiple XMPP logins for the same contact ghost are aggregated, preferring an
   online resource by priority.
+- **Advertised nicknames:** an XEP-0172 nickname in available presence is
+  remembered per resource and persisted as a display hint for accepted
+  contacts. Going offline or reconnecting keeps the last nickname, while an
+  online presence that stops advertising one clears it. It can name a direct
+  chat when the account owner has not set a roster name for the contact.
 - **Ghost updates are best-effort:** Matrix has no reliable appservice-ghost
   presence API on every homeserver, and many Matrix clients do not display
   presence for bridged users. Updates only apply to ghosts that already exist,

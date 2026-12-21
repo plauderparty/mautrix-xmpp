@@ -135,6 +135,11 @@ func TestRoomAvatarHashAndVCardValidation(t *testing.T) {
 	if err != nil || mime != "image/png" || !ValidRoomAvatarHash(photo, hash) {
 		t.Fatalf("vcard photo = %d %q %v", len(photo), mime, err)
 	}
+	untyped := parseXML(t, `<iq type="result"><vCard xmlns="vcard-temp"><PHOTO><BINVAL>`+
+		base64.StdEncoding.EncodeToString(data)+`</BINVAL></PHOTO></vCard></iq>`)
+	if photo, mime, err := DecodeVCardPhoto(untyped); err != nil || mime != "image/png" || len(photo) != len(data) {
+		t.Fatalf("untyped vcard photo = %d %q %v", len(photo), mime, err)
+	}
 	svg := parseXML(t, `<iq type="result"><vCard xmlns="vcard-temp"><PHOTO><TYPE>image/svg+xml</TYPE><BINVAL>`+
 		base64.StdEncoding.EncodeToString([]byte("<svg/>"))+`</BINVAL></PHOTO></vCard></iq>`)
 	if _, _, err := DecodeVCardPhoto(svg); err == nil {

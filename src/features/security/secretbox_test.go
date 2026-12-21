@@ -84,6 +84,20 @@ func TestLoadKeyRequiresPrivatePermissions(t *testing.T) {
 	if _, err := LoadKey(path); err != nil {
 		t.Fatalf("private key rejected: %v", err)
 	}
+	dir := filepath.Join(t.TempDir(), "keydir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKey(dir); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("directory accepted as key file: %v", err)
+	}
+	large := filepath.Join(t.TempDir(), "large")
+	if err := os.WriteFile(large, append([]byte(key), bytes.Repeat([]byte(" "), maxKeyFileSize)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKey(large); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("oversized key file accepted: %v", err)
+	}
 }
 
 func TestDeriveIsPurposeSeparatedAndDeterministic(t *testing.T) {

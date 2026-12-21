@@ -48,8 +48,11 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 			return saved != nil && saved.StreamID != "", nil, nil
 		},
 		Negotiate: func(ctx context.Context, session *xmpp.Session, _ interface{}) (xmpp.SessionState, io.ReadWriter, error) {
-			if saved == nil || saved.StreamID == "" || !saved.ExpiresAt.IsZero() && !time.Now().Before(saved.ExpiresAt) {
+			if saved == nil || saved.StreamID == "" {
 				return 0, nil, nil
+			}
+			if !saved.ExpiresAt.IsZero() && !time.Now().Before(saved.ExpiresAt) {
+				return 0, nil, fmt.Errorf("%w: stored stream session expired", errStreamResumeRejected)
 			}
 			w := session.TokenWriter()
 			req := xml.StartElement{
@@ -76,33 +79,40 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 			for {
 				tok, err := dec.Token()
 				if err != nil {
-					return 0, nil, fmt.Errorf("read stream resume response: %w", err)
+					return 0, nil, fmt.Errorf("%w: read stream resume response: %v", errStreamResumeRejected, err)
 				}
 				start, ok := tok.(xml.StartElement)
 				if !ok {
 					continue
 				}
 				if start.Name.Space != xmppwire.NSStreamManagement || (start.Name.Local != "resumed" && start.Name.Local != "failed") {
-					return 0, nil, fmt.Errorf("unexpected stream resume response %s", start.Name.Local)
+					return 0, nil, fmt.Errorf("%w: unexpected stream resume response %s", errStreamResumeRejected, start.Name.Local)
 				}
 				el, err := xmppwire.ParseElement(dec, start)
 				if err != nil {
-					return 0, nil, err
+					return 0, nil, fmt.Errorf("%w: invalid stream resume response: %v", errStreamResumeRejected, err)
 				}
 				if el.Name.Local == "failed" {
 					return 0, nil, errStreamResumeRejected
 				}
 				h, err := strconv.ParseUint(el.Attr("h"), 10, 64)
 				if err != nil {
-					return 0, nil, fmt.Errorf("stream resume response has invalid counter")
+					return 0, nil, fmt.Errorf("%w: stream resume response has invalid counter", errStreamResumeRejected)
 				}
 				ackedFloor := saved.Sent - uint64(len(saved.Unacked))
 				if h > saved.Sent || h < ackedFloor {
 					return 0, nil, fmt.Errorf("%w: stream resume response has an invalid acknowledgement count", errStreamResumeRejected)
 				}
+				id := el.Attr("id")
+				if id == "" {
+					return 0, nil, fmt.Errorf("%w: stream resume response has no id", errStreamResumeRejected)
+				}
+				if previd := el.Attr("previd"); previd != "" && previd != saved.StreamID {
+					return 0, nil, fmt.Errorf("%w: stream resume response has wrong previous id", errStreamResumeRejected)
+				}
 				outcome.resumed = true
 				outcome.serverH = h
-				outcome.streamID = el.Attr("id")
+				outcome.streamID = id
 				return xmpp.Ready, nil, nil
 			}
 		},
@@ -111,14 +121,27 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 
 func consumeElement(d *xml.Decoder, start xml.StartElement) error {
 	depth := 1
+	nodes := 0
+	remaining := xmppwire.MaxElementSize
+	remaining -= len(start.Name.Local) + len(start.Name.Space)
 	for depth > 0 {
 		tok, err := d.Token()
 		if err != nil {
 			return err
 		}
-		switch tok.(type) {
+		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
+			nodes++
+			remaining -= len(t.Name.Local) + len(t.Name.Space)
+			if depth > xmppwire.MaxDepth || nodes > xmppwire.MaxNodes || remaining < 0 {
+				return fmt.Errorf("%w: skipped element exceeds safety limits", xmppwire.ErrTooLarge)
+			}
+		case xml.CharData:
+			remaining -= len(t)
+			if remaining < 0 {
+				return fmt.Errorf("%w: skipped element exceeds size limit", xmppwire.ErrTooLarge)
+			}
 		case xml.EndElement:
 			depth--
 		}

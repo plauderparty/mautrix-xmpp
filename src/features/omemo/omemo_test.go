@@ -181,6 +181,37 @@ func TestSkippedKeysAndTamper(t *testing.T) {
 	}
 }
 
+func TestLegacyBundleRejectsInvalidSignatureAndLowOrderIdentity(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	alice, err := NewAccount(311, now, &repeatReader{seed: 81})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := NewAccount(312, now, &repeatReader{seed: 82})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.EnsureLegacy(now.Unix(), 30*24*time.Hour, &repeatReader{seed: 83}); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := bob.LegacyBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSig := *bundle
+	badSig.SignedPreKeySignature = append([]byte(nil), bundle.SignedPreKeySignature...)
+	badSig.SignedPreKeySignature[0] ^= 0xFF
+	if err := alice.LegacyBuildActiveSession("bob@example.org", bob.DeviceID, &badSig, now.Unix(), &repeatReader{seed: 84}); err == nil {
+		t.Fatal("legacy bundle with an invalid signed-prekey signature was accepted")
+	}
+	badKey := *bundle
+	badKey.IdentityKey = make([]byte, 33)
+	badKey.IdentityKey[0] = 0x05
+	if err := alice.LegacyBuildActiveSession("bob@example.org", bob.DeviceID, &badKey, now.Unix(), &repeatReader{seed: 85}); err == nil {
+		t.Fatal("legacy bundle with an all-zero identity key was accepted")
+	}
+}
+
 func TestLegacyRoundTrip(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	alice, err := NewAccount(301, now, &repeatReader{seed: 71})

@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	KeySize       = 32
-	cipherVersion = "v1"
+	KeySize        = 32
+	cipherVersion  = "v1"
+	maxKeyFileSize = 4096
 )
 
 var (
@@ -83,18 +84,31 @@ func (b *Box) Derive(purpose string) (*Box, error) {
 	return &Box{aead: aead, key: key}, nil
 }
 
-// LoadKey reads a base64 key file. It refuses group/world-readable files.
+// LoadKey reads a base64 key file. It refuses group/world-readable files and
+// checks the opened file descriptor so the permission check and read cannot be
+// separated by a path replacement.
 func LoadKey(path string) (*Box, error) {
-	info, err := os.Stat(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open encryption key: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat encryption key: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: encryption key %s must be a regular file", ErrInvalidKey, path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%w: key file %s must not be readable by group or others", ErrInvalidKey, path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(file, maxKeyFileSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read encryption key: %w", err)
+	}
+	if len(data) > maxKeyFileSize {
+		return nil, fmt.Errorf("%w: encryption key file %s is too large", ErrInvalidKey, path)
 	}
 	return ParseKey(string(data))
 }

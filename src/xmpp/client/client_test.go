@@ -35,13 +35,16 @@ func TestDialerRejectsUnsafeOrMismatchedConfigBeforeNetwork(t *testing.T) {
 }
 
 func TestPermanentAuthClassification(t *testing.T) {
-	for _, err := range []error{errors.New("not-authorized"), sasl.ErrAuthn} {
-		if !isPermanentAuthError(err) {
-			t.Fatalf("%v was not classified as permanent", err)
-		}
+	if !isPermanentAuthError(sasl.ErrAuthn) {
+		t.Fatal("structured SASL authentication failure was not classified as permanent")
 	}
-	if isPermanentAuthError(errors.New("connection reset by peer")) {
-		t.Fatal("transient network error was classified as permanent authentication failure")
+	for _, err := range []error{
+		errors.New("connection reset by peer"),
+		errors.New("stream error: not-authorized"),
+	} {
+		if isPermanentAuthError(err) {
+			t.Fatalf("non-SASL error %v was classified as a permanent authentication failure", err)
+		}
 	}
 }
 

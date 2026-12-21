@@ -55,6 +55,11 @@ func InspectMessage(root *Element, opts DecodeOptions) (*MessageInfo, error) {
 		From: from, Type: msgType, MAM: env.mam, MAMQueryID: env.queryID,
 		ChatState: chatState(env.inner),
 	}
+	if hasEncryptedContent(env.inner) {
+		// Chat state outside an encrypted envelope is unauthenticated and must
+		// not be allowed to drive Matrix typing behavior.
+		info.ChatState = ""
+	}
 	if to := env.inner.Attr("to"); to != "" {
 		info.To, err = identity.ParseJID(to)
 		if err != nil {
@@ -383,15 +388,17 @@ func trustedStanzaIDSender(raw string, opts DecodeOptions) (identity.JID, bool) 
 // decodeMessageContent fills content fields from an unwrapped message. The
 // element may be a synthetic message containing decrypted SCE content.
 func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOptions) (*messaging.Event, error) {
-	if reply := inner.Child(NSReply, "reply"); reply != nil {
-		event.ReplyTo = boundedID(reply.Attr("id"))
+	encrypted := hasEncryptedContent(inner)
+	if !encrypted {
+		if reply := inner.Child(NSReply, "reply"); reply != nil {
+			event.ReplyTo = boundedID(reply.Attr("id"))
+		}
+		event.Markable = inner.Child(NSMarkers, "markable") != nil
+		event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
 	}
-	event.Markable = inner.Child(NSMarkers, "markable") != nil
-	event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
 
 	body := bodyOf(inner)
 	fallback := inner.Child(NSFallback, "fallback")
-	encrypted := hasEncryptedContent(inner)
 
 	// Determine the event kind before considering fallback body text. A
 	// fallback body is intentionally human-readable, not a new message.

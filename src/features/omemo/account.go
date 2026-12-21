@@ -608,7 +608,7 @@ func (a *Account) decryptKeyMaterial(peer string, device uint32, raw []byte, kex
 			IdentityKey: parsed.IdentityKey, EphemeralKey: parsed.EphemeralKey,
 		}
 		existing := a.Sessions[key]
-		if existing != nil && existing.Kex != nil && existing.Kex.equal(header) {
+		if existing != nil && existing.Initiation == InitiationPassive && existing.Kex != nil && existing.Kex.equal(header) {
 			// A retransmission of the same key exchange: process the inner
 			// message with the existing session instead of replacing it.
 			plain, err := existing.Ratchet.decryptMessage(parsed.Message, existing.AssociatedData)

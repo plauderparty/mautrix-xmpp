@@ -74,7 +74,10 @@ func DecodeVCardPhoto(iq *Element) ([]byte, string, error) {
 	if err != nil || len(data) == 0 || len(data) > MaxAvatarBytes {
 		return nil, "", errors.New("invalid or oversized vCard photo")
 	}
-	mimeType := strings.ToLower(strings.TrimSpace(typeEl.Text))
+	mimeType := ""
+	if typeEl != nil {
+		mimeType = strings.ToLower(strings.TrimSpace(typeEl.Text))
+	}
 	if mimeType == "" {
 		mimeType = http.DetectContentType(data)
 	}

@@ -409,6 +409,11 @@ func (r *Ratchet) decryptMessage(authenticated, associatedData []byte) ([]byte, 
 	if message.N < next.Nr {
 		return nil, ErrDuplicate
 	}
+	if len(next.CKr) != chainKeySize {
+		// An active initiator has no receiving chain for its initial DHr
+		// until a header with a new DH public key triggers the DH step.
+		return nil, fmt.Errorf("%w: missing receiving chain", ErrMalformed)
+	}
 	gap := uint64(message.N - next.Nr)
 	if gap > MaxSkippedKeys {
 		return nil, ErrTooManySkipped

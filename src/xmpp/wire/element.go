@@ -96,12 +96,20 @@ func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, state *pa
 	if err := spend(&state.remaining, len(start.Name.Local)+len(start.Name.Space)); err != nil {
 		return nil, err
 	}
-	el := &Element{Name: start.Name, Attrs: append([]xml.Attr(nil), start.Attr...)}
+	var attrs []xml.Attr
 	for _, attr := range start.Attr {
 		if err := spend(&state.remaining, len(attr.Name.Local)+len(attr.Name.Space)+len(attr.Value)); err != nil {
 			return nil, err
 		}
+		// Namespace declarations are represented by Name.Space on elements and
+		// attributes. Retaining the raw declarations makes re-encoding emit
+		// duplicate or synthetic xmlns attributes.
+		if attr.Name.Local == "xmlns" || attr.Name.Space == "xmlns" {
+			continue
+		}
+		attrs = append(attrs, attr)
 	}
+	el := &Element{Name: start.Name, Attrs: attrs}
 	var text strings.Builder
 	for {
 		token, err := dec.Token()

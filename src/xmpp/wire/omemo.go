@@ -666,11 +666,14 @@ func DecodeOMEMODeviceList(iq *Element) ([]OMEMODevice, error) {
 	if list == nil {
 		return nil, fmt.Errorf("%w: missing devices element", omemo.ErrMalformed)
 	}
+	if len(list.Children) > omemo.MaxDevices {
+		return nil, fmt.Errorf("%w: too many devices", omemo.ErrMalformed)
+	}
 	var out []OMEMODevice
 	seen := make(map[uint32]struct{})
-	for _, dev := range list.ChildrenNamed(NSOMEMO2, "device") {
-		if len(list.Children) > omemo.MaxDevices {
-			return nil, fmt.Errorf("%w: too many devices", omemo.ErrMalformed)
+	for _, dev := range list.Children {
+		if dev.Name.Space != NSOMEMO2 || dev.Name.Local != "device" {
+			return nil, fmt.Errorf("%w: unexpected device list child", omemo.ErrMalformed)
 		}
 		id, err := parseUint32Attr(dev, "id")
 		if err != nil {

@@ -20,6 +20,7 @@ import (
 	"go.mau.fi/libsignal/session"
 	"go.mau.fi/libsignal/state/record"
 	"go.mau.fi/libsignal/util/optional"
+	"golang.org/x/crypto/curve25519"
 )
 
 var legacySerializer = serialize.NewProtoBufSerializer()
@@ -81,15 +82,37 @@ type LegacyBundlePreKey struct {
 	Public []byte
 }
 
+// validLegacyPublicKey validates a libsignal Curve25519 public key before it
+// reaches libsignal's permissive decoder. It requires the 0x05 type prefix and
+// rejects all-zero and low-order points that would make X25519 agree on zero.
+func validLegacyPublicKey(raw []byte) bool {
+	if len(raw) != 33 || raw[0] != ecc.DjbType {
+		return false
+	}
+	var scalar [32]byte
+	scalar[0] = 1
+	_, err := curve25519.X25519(scalar[:], raw[1:])
+	return err == nil
+}
+
 func (b *LegacyBundle) validate() error {
-	if len(b.IdentityKey) != 33 || b.IdentityKey[0] != ecc.DjbType ||
-		!ValidDeviceID(b.SignedPreKeyID) || len(b.SignedPreKey) != 33 || b.SignedPreKey[0] != ecc.DjbType ||
+	if !validLegacyPublicKey(b.IdentityKey) ||
+		!ValidDeviceID(b.SignedPreKeyID) || !validLegacyPublicKey(b.SignedPreKey) ||
 		len(b.SignedPreKeySignature) != 64 || len(b.PreKeys) > MaxPreKeys {
 		return fmt.Errorf("%w: legacy bundle", ErrMalformed)
 	}
+	signingKey, err := ecc.DecodePoint(b.IdentityKey, 0)
+	if err != nil {
+		return fmt.Errorf("%w: legacy identity key", ErrMalformed)
+	}
+	var signature [64]byte
+	copy(signature[:], b.SignedPreKeySignature)
+	if !ecc.VerifySignature(signingKey, b.SignedPreKey, signature) {
+		return fmt.Errorf("%w: legacy signed prekey signature", ErrMalformed)
+	}
 	seen := make(map[uint32]struct{}, len(b.PreKeys))
 	for _, pk := range b.PreKeys {
-		if !ValidDeviceID(pk.ID) || len(pk.Public) != 33 || pk.Public[0] != ecc.DjbType {
+		if !ValidDeviceID(pk.ID) || !validLegacyPublicKey(pk.Public) {
 			return fmt.Errorf("%w: legacy bundle prekey", ErrMalformed)
 		}
 		if _, ok := seen[pk.ID]; ok {
@@ -697,8 +720,11 @@ func LegacyPreKeyIdentity(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: legacy prekey message", ErrMalformed)
 	}
+	if msg.IdentityKey() == nil {
+		return nil, fmt.Errorf("%w: legacy identity", ErrMalformed)
+	}
 	serialized := msg.IdentityKey().Serialize()
-	if len(serialized) != 33 || serialized[0] != ecc.DjbType {
+	if !validLegacyPublicKey(serialized) {
 		return nil, fmt.Errorf("%w: legacy identity", ErrMalformed)
 	}
 	return append([]byte(nil), serialized[1:]...), nil
@@ -720,11 +746,20 @@ func (a *Account) LegacyDecryptKeyMaterial(peer string, device uint32, raw []byt
 		if parseErr != nil {
 			return nil, fmt.Errorf("%w: legacy prekey message", ErrMalformed)
 		}
+		if msg.IdentityKey() == nil || msg.BaseKey() == nil || msg.WhisperMessage() == nil ||
+			msg.WhisperMessage().SenderRatchetKey() == nil ||
+			!validLegacyPublicKey(msg.IdentityKey().Serialize()) || !validLegacyPublicKey(msg.BaseKey().Serialize()) ||
+			!validLegacyPublicKey(msg.WhisperMessage().SenderRatchetKey().Serialize()) {
+			return nil, fmt.Errorf("%w: legacy prekey keys", ErrMalformed)
+		}
 		plaintext, err = cipher.DecryptMessage(context.Background(), msg)
 	} else {
 		msg, parseErr := protocol.NewSignalMessageFromBytes(raw, legacySerializer.SignalMessage)
 		if parseErr != nil {
 			return nil, fmt.Errorf("%w: legacy message", ErrMalformed)
+		}
+		if msg.SenderRatchetKey() == nil || !validLegacyPublicKey(msg.SenderRatchetKey().Serialize()) {
+			return nil, fmt.Errorf("%w: legacy ratchet key", ErrMalformed)
 		}
 		if !a.LegacyHasSession(peer, device) {
 			return nil, ErrNoSession

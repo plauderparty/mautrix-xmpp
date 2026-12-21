@@ -36,6 +36,7 @@ const (
 	defaultPingInterval = 5 * time.Minute
 	defaultPingTimeout  = 15 * time.Second
 	defaultAckTimeout   = 30 * time.Second
+	defaultWriteTimeout = 30 * time.Second
 	featureTimeout      = 5 * time.Second
 	maxQueuedEventBytes = 8 << 20
 	maxUnackedStanzas   = 256
@@ -436,17 +437,9 @@ func isPermanentAuthError(err error) bool {
 	if permanent, ok := permanentSASLError(err); ok {
 		return permanent
 	}
-	lower := strings.ToLower(err.Error())
-	for _, marker := range []string{
-		"not-authorized", "account-disabled", "credentials-expired",
-		"invalid-authzid", "invalid-mechanism", "malformed-request",
-		"mechanism-too-weak", "incorrect-encoding", "encryption-required",
-		"invalid credentials", "authentication failed",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
+	// Only structured SASL failures are permanent. Scanning arbitrary
+	// transport/resume error text could turn a recoverable error containing a
+	// stanza condition such as "not-authorized" into a permanent auth stop.
 	return false
 }
 
@@ -508,16 +501,17 @@ type connection struct {
 	// must use the same counter as Send.
 	writeMu sync.Mutex
 
-	smMu         sync.Mutex
-	smEnabled    bool
-	smSent       uint64
-	smAcked      uint64
-	smWaiters    map[uint64]chan struct{}
-	smUnacked    map[uint64]*xmppwire.Element
-	smEnabledCh  chan error
-	smEnabledOne sync.Once
-	smResumeID   string
-	smResume     bool
+	smMu          sync.Mutex
+	smEnabled     bool
+	smNegotiating bool
+	smSent        uint64
+	smAcked       uint64
+	smWaiters     map[uint64]chan struct{}
+	smUnacked     map[uint64]*xmppwire.Element
+	smEnabledCh   chan error
+	smEnabledOne  sync.Once
+	smResumeID    string
+	smResume      bool
 
 	inboundMu    sync.Mutex
 	inboundSeq   uint64
@@ -554,7 +548,13 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	// Once a stream write is attempted, a returned error may hide a partial
 	// write that the server accepted, so the engine must not retry it as if
 	// the stanza never reached the wire.
-	if err := c.session.Send(ctx, xmppwire.NewTokenReader(stanza)); err != nil {
+	writeCtx := ctx
+	var cancelWrite context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		writeCtx, cancelWrite = context.WithTimeout(ctx, defaultWriteTimeout)
+		defer cancelWrite()
+	}
+	if err := c.session.Send(writeCtx, xmppwire.NewTokenReader(stanza)); err != nil {
 		if enabled {
 			c.smMu.Lock()
 			if c.smWaiters != nil {
@@ -570,7 +570,7 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	if enabled {
 		// Asking for an acknowledgement avoids waiting for the server's own
 		// batching interval. It is a stream element, not a counted stanza.
-		_ = c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r")))
+		_ = c.session.Send(writeCtx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r")))
 	}
 	c.writeMu.Unlock()
 	if !enabled {
@@ -630,7 +630,12 @@ func (c *connection) Next(ctx context.Context) (*xmppwire.Element, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-c.done:
-			return nil, io.EOF
+			select {
+			case err := <-c.fatal:
+				return nil, err
+			default:
+				return nil, io.EOF
+			}
 		case <-c.serveEnded:
 			// Drain any stanza queued just before the reader stopped before
 			// reporting the stream error.
@@ -687,7 +692,6 @@ func (c *connection) Acknowledge(stanza *xmppwire.Element) error {
 		c.inboundMu.Unlock()
 		return nil
 	}
-	delete(c.inboundSeqs, stanza)
 	c.inboundDone[seq] = true
 	newH := c.inboundAcked
 	for c.inboundDone[newH+1] {
@@ -696,13 +700,14 @@ func (c *connection) Acknowledge(stanza *xmppwire.Element) error {
 	c.inboundMu.Unlock()
 	if newH > c.inboundAcked {
 		// Persist the handled count before telling the server. If this fails
-		// the stanza remains marked done locally, so a later ack retries the
-		// save and the server may replay without losing the message.
+		// the stanza remains mapped and marked done locally, so a later ack
+		// retries the save and the server may replay without losing the message.
 		if err := c.saveResumeState(newH); err != nil {
 			return fmt.Errorf("persist stream acknowledgement: %w", err)
 		}
 	}
 	c.inboundMu.Lock()
+	delete(c.inboundSeqs, stanza)
 	if newH > c.inboundAcked {
 		c.inboundAcked = newH
 		for s := range c.inboundDone {
@@ -867,10 +872,16 @@ func (c *connection) enableStreamManagement(ctx context.Context) error {
 	if c.resumeStore != nil {
 		enable.SetAttr("resume", "true")
 	}
+	c.smMu.Lock()
+	c.smNegotiating = true
+	c.smMu.Unlock()
 	c.writeMu.Lock()
 	err := c.session.Send(ctx, xmppwire.NewTokenReader(enable))
 	c.writeMu.Unlock()
 	if err != nil {
+		c.smMu.Lock()
+		c.smNegotiating = false
+		c.smMu.Unlock()
 		return fmt.Errorf("request XMPP stream management: %w", err)
 	}
 	timer := time.NewTimer(featureTimeout)
@@ -971,13 +982,14 @@ func (c *connection) Close() error {
 }
 
 func (c *connection) closeTransport() {
+	c.closed.Store(true)
 	c.closeOne.Do(func() {
 		close(c.done)
 		if c.session != nil {
-			_ = c.session.Close()
 			if conn := c.session.Conn(); conn != nil {
 				_ = conn.Close()
 			}
+			_ = c.session.Close()
 		}
 	})
 }
@@ -1001,14 +1013,17 @@ func (c *connection) serve() {
 	defer close(c.serveEnded)
 	err := c.receiveLoop()
 	if err == nil || errors.Is(err, io.EOF) {
+		c.closeTransport()
 		return
 	}
 	var protoErr *protocolError
 	if errors.As(err, &protoErr) {
 		c.sendStreamError(protoErr.condition, protoErr.text)
-		c.closeTransport()
 	}
+	// Publish the error before closing done so a waiting Next observes the
+	// failure rather than a generic EOF.
 	c.fail(err)
+	c.closeTransport()
 }
 
 // sendStreamError writes one RFC 6120 stream error and closes the output
@@ -1021,6 +1036,9 @@ func (c *connection) sendStreamError(condition, text string) {
 	defer c.writeMu.Unlock()
 	if c.closed.Load() {
 		return
+	}
+	if conn := c.session.Conn(); conn != nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(featureTimeout))
 	}
 	se := stream.Error{Err: condition}
 	if text != "" {
@@ -1139,14 +1157,10 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 	if start.Name.Space == xmppwire.NSStreamManagement {
 		return c.handleStreamManagement(reader, start)
 	}
-	contentNS := c.session.In().XMLNS
-	if contentNS == "" {
-		contentNS = xmppwire.NSClient
-	}
-	if start.Name.Space != contentNS && start.Name.Space != xmppwire.NSClient {
+	if start.Name.Space != "" && start.Name.Space != xmppwire.NSClient {
 		return &protocolError{
 			condition: "invalid-namespace",
-			text:      "stanza is not in the negotiated stream namespace",
+			text:      "stanza is not in the client stream namespace",
 			err:       fmt.Errorf("unexpected stanza namespace %q", start.Name.Space),
 		}
 	}
@@ -1171,7 +1185,7 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 	if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
 		if ch := c.takeControl(el.Attr("id")); ch != nil {
 			ch <- el
-			c.markInboundHandled(seq)
+			c.markInboundHandled(seq, el)
 			return nil
 		}
 	}
@@ -1182,7 +1196,7 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 	if el.Name.Local == "iq" && (el.Attr("type") == "result" || el.Attr("type") == "error") {
 		if ch := c.takePing(el.Attr("id")); ch != nil {
 			close(ch)
-			c.markInboundHandled(seq)
+			c.markInboundHandled(seq, el)
 			return nil
 		}
 	}
@@ -1193,7 +1207,7 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 					return err
 				}
 			}
-			c.markInboundHandled(seq)
+			c.markInboundHandled(seq, el)
 			return nil
 		}
 		query := el.Children[0]
@@ -1207,7 +1221,7 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 			if err != nil {
 				return err
 			}
-			c.markInboundHandled(seq)
+			c.markInboundHandled(seq, el)
 			return nil
 		}
 	}
@@ -1216,9 +1230,6 @@ func (c *connection) handle(reader xml.TokenReader, start *xml.StartElement) err
 	}
 	if err := c.enqueueEvent(el); err != nil {
 		return err
-	}
-	if el.Name.Local != "message" {
-		c.markInboundHandled(seq)
 	}
 	return nil
 }
@@ -1235,8 +1246,11 @@ func (c *connection) nextInboundSequence(el *xmppwire.Element) uint64 {
 	return c.inboundSeq
 }
 
-func (c *connection) markInboundHandled(seq uint64) {
+func (c *connection) markInboundHandled(seq uint64, el *xmppwire.Element) {
+	c.ackMu.Lock()
+	defer c.ackMu.Unlock()
 	c.inboundMu.Lock()
+	delete(c.inboundSeqs, el)
 	c.inboundDone[seq] = true
 	for c.inboundDone[c.inboundAcked+1] {
 		c.inboundAcked++
@@ -1248,6 +1262,13 @@ func (c *connection) markInboundHandled(seq uint64) {
 func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.StartElement) error {
 	switch start.Name.Local {
 	case "enabled":
+		c.smMu.Lock()
+		negotiating := c.smNegotiating
+		c.smNegotiating = false
+		c.smMu.Unlock()
+		if !negotiating {
+			return &protocolError{condition: "unexpected-request", text: "unsolicited stream management enable"}
+		}
 		var id string
 		lifetime := time.Duration(0)
 		canResume := false
@@ -1289,12 +1310,20 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 		return c.skipElement(reader, start)
 	case "failed":
 		c.smMu.Lock()
+		negotiating := c.smNegotiating
+		c.smNegotiating = false
 		c.smEnabled = false
 		c.smMu.Unlock()
+		if !negotiating {
+			return &protocolError{condition: "unexpected-request", text: "unsolicited stream management failure"}
+		}
 		err := errors.New("stream management failed")
 		c.smEnabledOne.Do(func() { c.smEnabledCh <- err })
 		return c.skipElement(reader, start)
 	case "a":
+		if !c.smActive() {
+			return &protocolError{condition: "unexpected-request", text: "stream acknowledgement while management is disabled"}
+		}
 		var raw string
 		for _, attr := range start.Attr {
 			if attr.Name.Local == "h" && attr.Name.Space == "" {
@@ -1311,9 +1340,15 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 		}
 		return c.skipElement(reader, start)
 	case "r":
+		if !c.smActive() {
+			return &protocolError{condition: "unexpected-request", text: "stream acknowledgement request while management is disabled"}
+		}
 		c.inboundMu.Lock()
 		h := c.inboundAcked
 		c.inboundMu.Unlock()
+		if err := c.saveResumeState(h); err != nil {
+			return fmt.Errorf("persist stream handled count: %w", err)
+		}
 		if err := c.writeNonStanza(xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))); err != nil {
 			return err
 		}
@@ -1404,15 +1439,32 @@ func (c *connection) applyOutboundAck(h uint64) bool {
 }
 
 func (c *connection) skipElement(reader xml.TokenReader, start *xml.StartElement) error {
-	for {
+	depth := 1
+	nodes := 0
+	remaining := xmppwire.MaxElementSize
+	for depth > 0 {
 		token, err := reader.Token()
 		if err != nil {
 			return err
 		}
-		if end, ok := token.(xml.EndElement); ok && end.Name == start.Name {
-			return nil
+		switch t := token.(type) {
+		case xml.StartElement:
+			depth++
+			nodes++
+			remaining -= len(t.Name.Local) + len(t.Name.Space)
+			if depth > xmppwire.MaxDepth || nodes > xmppwire.MaxNodes || remaining < 0 {
+				return fmt.Errorf("%w: skipped element exceeds safety limits", xmppwire.ErrTooLarge)
+			}
+		case xml.CharData:
+			remaining -= len(t)
+			if remaining < 0 {
+				return fmt.Errorf("%w: skipped element exceeds size limit", xmppwire.ErrTooLarge)
+			}
+		case xml.EndElement:
+			depth--
 		}
 	}
+	return nil
 }
 
 func (c *connection) writeStanza(el *xmppwire.Element) error {

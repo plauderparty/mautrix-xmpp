@@ -44,25 +44,21 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 		return nil, errors.New("presence has an unknown type")
 	}
 	if show := presenceChild(el, "show"); show != nil {
+		// Unknown show values keep the zero value (available) so one malformed
+		// field cannot drop the status from the stanza or freeze stale state.
 		switch raw := strings.ToLower(strings.TrimSpace(show.Text)); raw {
-		case "", "away", "chat", "dnd", "xa":
+		case "away", "chat", "dnd", "xa":
 			info.Show = raw
-		default:
-			// Unknown show values degrade to available presence. Dropping the
-			// whole stanza would leave stale availability cached indefinitely.
-			info.Show = ""
 		}
 	}
 	if status := presenceChild(el, "status"); status != nil {
 		info.Status = status.Text
 	}
 	if priority := presenceChild(el, "priority"); priority != nil {
-		text := strings.TrimSpace(priority.Text)
-		if parsed, parseErr := strconv.Atoi(text); parseErr == nil && parsed >= -128 && parsed <= 127 {
+		// Invalid or out-of-range priorities also fall back to zero.
+		if parsed, err := strconv.Atoi(strings.TrimSpace(priority.Text)); err == nil && parsed >= -128 && parsed <= 127 {
 			info.Priority = parsed
 		}
-		// Invalid or out-of-range priorities fall back to zero rather than
-		// discarding the availability and status in the same stanza.
 	}
 	return info, nil
 }

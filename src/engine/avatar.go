@@ -405,6 +405,9 @@ func (e *Engine) processContactAvatarRequest(ctx context.Context, req avatarFetc
 	defer cancel()
 	result, err := e.fetchAvatarWithSources(runCtx, req.jid, req.source, req.hintPresent, req.hintHash)
 	if err != nil {
+		e.avatarMu.Lock()
+		delete(e.avatarSeen, req.jid.Bare().String())
+		e.avatarMu.Unlock()
 		e.log.Debug().Err(err).Str("jid", req.jid.String()).Msg("Failed to fetch XMPP user avatar")
 		return
 	}

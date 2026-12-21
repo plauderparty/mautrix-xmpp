@@ -77,10 +77,11 @@ func (c *Connector) queueContactAvatar(client *XMPPClient, jid identity.JID, dat
 	for _, queued := range c.contactAvatars {
 		totalBytes += len(queued.data)
 	}
+	_, replacing := c.contactAvatars[key]
 	if existing, ok := c.contactAvatars[key]; ok {
 		totalBytes -= len(existing.data)
 	}
-	for len(c.contactAvatars) >= maxQueuedContactAvatarUpdates || totalBytes+len(update.data) > maxQueuedContactAvatarBytes {
+	for (!replacing && len(c.contactAvatars) >= maxQueuedContactAvatarUpdates) || totalBytes+len(update.data) > maxQueuedContactAvatarBytes {
 		evicted := false
 		for oldKey, oldUpdate := range c.contactAvatars {
 			if oldKey == key {

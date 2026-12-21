@@ -1,5 +1,5 @@
 > [!WARNING]
-> **ALPHA / Testing:** This AI-generated bridge is experimental and has not yet been validated against live Matrix and XMPP servers in this repository. Do not use it for important conversations—data loss is expected.
+> **Early release:** This bridge is under active development. Back up the database, configuration and encryption key regularly, and avoid using it for conversations you cannot afford to lose.
 
 # mautrix-xmpp
 

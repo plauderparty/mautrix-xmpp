@@ -33,8 +33,8 @@ func TestParseMatrixFormattingAndDangerousInput(t *testing.T) {
 	if strings.Contains(html, "javascript:") || strings.Contains(html, "<script") || strings.Contains(html, "<img") {
 		t.Fatalf("unsafe HTML rendered: %s", html)
 	}
-	if !strings.Contains(html, `<strong>Hello</strong>`) || !strings.Contains(html, `target="`) && false {
-		// The valid link is checked separately below.
+	if !strings.Contains(html, `<strong>Hello</strong>`) {
+		t.Fatalf("bold formatting not rendered: %s", html)
 	}
 	if !strings.Contains(html, `<a href="https://example.org/a?b=1&amp;c=2">world</a>`) {
 		t.Fatalf("safe link not rendered correctly: %s", html)

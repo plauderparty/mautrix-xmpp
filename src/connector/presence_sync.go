@@ -495,6 +495,15 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 	delete(c.rosterRetry, uid)
 	c.rosterDirty[uid] = struct{}{}
 	c.rosterPresenceMu.Unlock()
+	if c.br != nil {
+		c.br.Log.Debug().
+			Str("ghost_id", uid).
+			Str("source", source).
+			Bool("online", summary.Online).
+			Str("xmpp_show", summary.Show).
+			Str("xmpp_status", summary.Status).
+			Msg("Queued roster presence update")
+	}
 	select {
 	case c.rosterPresenceWake <- struct{}{}:
 	default:
@@ -641,6 +650,13 @@ func (c *Connector) rosterPresenceLoop(ctx context.Context) {
 			continue
 		}
 		c.markRosterPresenceApplied(uid, target)
+		if c.br != nil {
+			c.br.Log.Debug().
+				Str("ghost_id", uid).
+				Str("presence", string(target.Presence)).
+				Str("status_msg", target.Status).
+				Msg("Updated Matrix ghost presence")
+		}
 	}
 }
 

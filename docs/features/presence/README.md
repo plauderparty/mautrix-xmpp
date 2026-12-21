@@ -14,7 +14,7 @@ Matrix-standard presence only distinguishes `online`, `unavailable` (shown as aw
 | `xa` | `unavailable` | `Extended away: <status>` |
 | `dnd` | `unavailable` | `Do not disturb: <status>` |
 
-When the XMPP status is empty, only the label is used. Matrix clients still render the away-class show as unavailable; the exact state is visible through the status message.
+When the XMPP status is empty, only the label is used. Matrix clients still render the away-class show as unavailable; the exact state is visible through the status message. The connector logs queued XMPP show/status changes and successful Matrix ghost-presence writes at debug level. A successful write means the homeserver accepted the update; clients receive ephemeral `m.presence` through `/sync`, so client-side delays or how prominently the status text is displayed depend on the homeserver and Matrix client.
 
 **Entity capabilities and PEP:** own presence advertises XEP-0115 caps including `urn:xmpp:avatar:metadata+notify`, and the client answers disco#info for its caps node. This opt-in lets contact PEP services deliver XEP-0084 avatar metadata notifications and last-published items. Contact presence XEP-0153 vCard hashes and PEP events both trigger bounded avatar refreshes.
 

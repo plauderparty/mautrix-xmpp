@@ -1361,6 +1361,58 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	}
 }
 
+func TestOMEMOArchiveNotForUsIsSkippedButLiveShowsPlaceholder(t *testing.T) {
+	ctx := context.Background()
+	conn := newFakeConn()
+	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
+	if _, err := store.CreateOMEMOAccount(ctx, omemo.StoredAccount{
+		Account: account.String(), Desired: omemo.DesiredEnabled,
+		Status: omemo.StatusActive, DeviceID: 4242, Sealed: "sealed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inner := func(origin string) *xmppwire.Element {
+		msg := xmppwire.New(xmppwire.NSClient, "message").
+			SetAttr("from", peer.String()+"/phone").SetAttr("to", account.String()).
+			SetAttr("type", "chat").SetAttr("id", "id-"+origin)
+		msg.Add(xmppwire.New(xmppwire.NSStanzaID, "origin-id").SetAttr("id", origin))
+		msg.Add(xmppwire.WithText(xmppwire.NSClient, "body", "fallback must not leak"))
+		enc := xmppwire.New(xmppwire.NSLegacyOMEMO, "encrypted")
+		header := xmppwire.New(xmppwire.NSLegacyOMEMO, "header").SetAttr("sid", "123456")
+		header.Add(xmppwire.WithText(xmppwire.NSLegacyOMEMO, "key", "AA==").SetAttr("rid", "999999"))
+		enc.Add(header)
+		msg.Add(enc)
+		return msg
+	}
+	mam := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
+	result := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", "q-not-for-us").SetAttr("id", "arc-skip")
+	forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
+	forwarded.Add(inner("archive-not-for-us"))
+	result.Add(forwarded)
+	mam.Add(result)
+	eng.mu.Lock()
+	eng.queries["q-not-for-us"] = &mamQuery{queryID: "q-not-for-us", archive: account}
+	eng.mu.Unlock()
+	if err := eng.handleMessage(ctx, conn, mam); err != nil {
+		t.Fatal(err)
+	}
+	if sink.count() != 0 {
+		t.Fatalf("archived OMEMO stanza not addressed to this device was delivered: %+v", sink.events)
+	}
+
+	live := inner("live-not-for-us")
+	if err := eng.handleMessage(ctx, conn, live); err != nil {
+		t.Fatal(err)
+	}
+	if sink.count() != 1 {
+		t.Fatalf("live OMEMO stanza not addressed to this device produced %d events", sink.count())
+	}
+	ev := sink.events[0]
+	if ev.Body != "" || len(ev.Unsupported) != 1 || ev.Unsupported[0] != legacyPlaceholderMarker {
+		t.Fatalf("live unsupported placeholder = %+v", ev)
+	}
+}
+
 func TestOMEMODisabledStateSurvivesReconnectWithoutSecondNotice(t *testing.T) {
 	server := newOMEMOTestServer()
 	server.setSupported(peer.String(), false)

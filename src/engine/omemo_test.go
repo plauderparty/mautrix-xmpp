@@ -1318,15 +1318,31 @@ func TestOMEMOModernRetractionIsEncryptedAndDelivered(t *testing.T) {
 		return ok && result.state == reliability.JobSent
 	})
 	waitFor(t, 3*time.Second, "peer receives modern retraction", func() bool { return sinkB.count() == 2 })
+	reactionJob, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: chat, Sender: account,
+		OriginID: "modern-reaction", Kind: messaging.EventReactions, ReactsTo: "modern-2",
+		Reactions: []string{"👍"}, Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "modern reaction result", func() bool {
+		result, ok := sinkA.resultForJob(reactionJob)
+		return ok && result.state == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "peer receives modern reaction", func() bool { return sinkB.count() == 3 })
 	events := sinkB.eventsSnapshot()
-	if len(events) != 2 || events[1].Kind != messaging.EventRetraction || events[1].Retracts != "modern-2" {
-		t.Fatalf("inbound modern retraction = %#v", events)
+	if len(events) != 3 || events[1].Kind != messaging.EventRetraction || events[1].Retracts != "modern-2" ||
+		events[2].Kind != messaging.EventReactions || events[2].ReactsTo != "modern-2" ||
+		len(events[2].Reactions) != 1 || events[2].Reactions[0] != "👍" {
+		t.Fatalf("inbound modern control events = %#v", events)
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for _, msg := range server.messages {
-		if msg.Child(xmppwire.NSClient, "body") != nil || msg.Child(xmppwire.NSRetract1, "retract") != nil {
-			t.Fatalf("modern OMEMO retraction leaked clear content: %+v", msg)
+		if msg.Child(xmppwire.NSClient, "body") != nil || msg.Child(xmppwire.NSRetract1, "retract") != nil ||
+			msg.Child(xmppwire.NSReactions, "reactions") != nil {
+			t.Fatalf("modern OMEMO control event leaked clear content: %+v", msg)
 		}
 	}
 }

@@ -22,7 +22,7 @@ This map points an auditor at the implementation and known limits for each imple
 | XEP-0359 (stanza IDs) | `wire/parse.go`, `engine/inbound.go`, connector refs | parsing/dedup tests | refs store all stable IDs; raw IDs remain metadata |
 | XEP-0184 / 0333 (receipts/markers) | `wire`, `engine/inbox.go`, connector | receipt tests | best effort |
 | XEP-0085 (chat states) | `wire/presence.go`, `engine/typing.go` | typing tests | ephemeral |
-| XEP-0308 / 0424 / 0444 / 0461 / 0426 / 0428 / 0334 | `wire`, `engine`, `connector` | conformance/connector tests | legacy OMEMO supports plain text/attachments only; group replies need a room stanza-id and fall back best-effort when absent; unresolved reply targets keep fallback text; unsupported outbound deletions are skipped silently and other controls fail visibly |
+| XEP-0308 / 0424 / 0444 / 0461 / 0426 / 0428 / 0334 | `wire`, `engine`, `connector` | conformance/connector tests | legacy OMEMO encrypts text/attachments only; reactions are sent as clear XEP-0444 metadata and definitely failed reaction additions are redacted in Matrix, while edits/replies fail visibly; group replies need a room stanza-id and fall back best-effort when absent; unresolved reply targets keep fallback text; unsupported outbound deletions are skipped silently |
 | XEP-0071 / 0004 / 0066 | `features/formatting`, `wire` | formatting/wire tests | bounded subset; unknown markup keeps text |
 | XEP-0363 (HTTP upload) | `src/xmpp/wire/build.go`, `src/engine/upload.go` | upload tests | header allowlist Authorization/Cookie/Expires; FORM_TYPE required |
 | XEP-0191 (blocking) | `features/blocking/xep0191`, `engine/blocking.go` | blocking tests | local enforcement when unsupported |

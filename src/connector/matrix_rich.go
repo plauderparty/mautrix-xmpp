@@ -134,23 +134,31 @@ func (c *XMPPClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.
 }
 
 func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
-	chat, err := c.readyForSend(ctx, msg.Portal)
-	if err != nil {
-		return nil, err
-	}
 	sourceEventID := ""
 	if msg.Event != nil {
 		sourceEventID = string(msg.Event.ID)
 	}
+	chat, err := c.readyForSend(ctx, msg.Portal)
+	if err != nil {
+		if msg.Portal != nil {
+			if parsed, parseErr := parsePortalID(msg.Portal.ID); parseErr == nil {
+				c.queueReactionRedactionForEvent(parsed, sourceEventID)
+			}
+		}
+		return nil, err
+	}
 	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
+		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, err
 	}
 	target := remoteIDOf(msg.TargetMessage)
 	if target == "" {
+		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixTargetUnknown, nil)))
 	}
 	existing, err := c.Main.br.DB.Reaction.GetAllToMessageBySender(ctx, c.UserLogin.ID, msg.TargetMessage.ID, c.GetUserID())
 	if err != nil {
+		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, err
 	}
 	set := make(map[string]string, len(existing)+1)
@@ -171,6 +179,7 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 		MatrixEventID: eventID, ReactsTo: target, Reactions: sortedReactionValues(set),
 	}
 	if err := c.enqueueControl(ctx, chat, ev); err != nil {
+		c.queueReactionRedactionForEvent(chat, eventID)
 		return nil, err
 	}
 	return &database.Reaction{}, nil
@@ -180,6 +189,12 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 	chat, err := c.readyForSend(ctx, msg.Portal)
 	if err != nil {
 		return err
+	}
+	if msg.TargetReaction != nil && c.consumeReactionCleanup(msg.TargetReaction.MXID) {
+		if c.UserLogin != nil {
+			c.UserLogin.Log.Debug().Str("matrix_event_id", string(msg.TargetReaction.MXID)).Msg("Ignoring redaction of failed outbound Matrix reaction")
+		}
+		return nil
 	}
 	sourceEventID := ""
 	if msg.Event != nil {
@@ -217,6 +232,7 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 	ev := &messaging.Event{
 		Kind: messaging.EventReactions, OriginID: c.controlOriginID(chat, "reaction-remove", eventID),
 		MatrixEventID: eventID, ReactsTo: target, Reactions: sortedReactionValues(set),
+		ReactionRemove: true,
 	}
 	return c.enqueueControl(ctx, chat, ev)
 }

@@ -182,6 +182,9 @@ type Event struct {
 	// CleartextInEncrypted marks a live unencrypted message received in an
 	// OMEMO-required direct chat. It is a presentation marker only.
 	CleartextInEncrypted bool `json:"cleartext_in_encrypted,omitempty"`
+	// ReactionRemove distinguishes an outbound reaction removal from an add.
+	// It is connector bookkeeping and not part of the XMPP wire model.
+	ReactionRemove bool `json:"reaction_remove,omitempty"`
 
 	// Unsupported names extensions the bridge could not represent. It allows
 	// the Matrix side to show a placeholder instead of silently dropping them.

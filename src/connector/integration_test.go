@@ -2550,7 +2550,7 @@ func TestBridgeMatrixReactionRemoveQueuesRemainingSet(t *testing.T) {
 	if err := json.Unmarshal(jobs[0].Payload, &ev); err != nil {
 		t.Fatal(err)
 	}
-	if ev.Kind != messaging.EventReactions || ev.ReactsTo != "remote-target" || len(ev.Reactions) != 1 || ev.Reactions[0] != "❤️" {
+	if ev.Kind != messaging.EventReactions || ev.ReactsTo != "remote-target" || len(ev.Reactions) != 1 || ev.Reactions[0] != "❤️" || !ev.ReactionRemove {
 		t.Fatalf("queued reaction removal = %#v", ev)
 	}
 	if err := client.HandleMatrixReactionRemove(tb.ctx, &bridgev2.MatrixReactionRemove{

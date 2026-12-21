@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,25 @@ func TestEventValidation(t *testing.T) {
 		if err := e.Validate(); err == nil {
 			t.Errorf("invalid case %d accepted", i)
 		}
+	}
+}
+
+func TestReactionRemoveFlagRoundTrip(t *testing.T) {
+	ev := baseMessage()
+	ev.Kind, ev.ReactsTo, ev.Reactions, ev.ReactionRemove = EventReactions, "m1", nil, true
+	if err := ev.Validate(); err != nil {
+		t.Fatalf("valid reaction removal rejected: %v", err)
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Event
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.ReactionRemove || decoded.Kind != EventReactions || decoded.ReactsTo != "m1" {
+		t.Fatalf("decoded reaction removal = %#v", decoded)
 	}
 }
 

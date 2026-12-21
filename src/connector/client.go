@@ -45,6 +45,9 @@ type XMPPClient struct {
 	pending   map[string]*pendingSend
 	results   chan sendResult
 
+	reactionCleanupMu sync.Mutex
+	reactionCleanup   map[string]time.Time
+
 	blockUpdateMu   sync.Mutex
 	blockUpdateTail <-chan struct{}
 	blockNoticeMu   sync.Mutex

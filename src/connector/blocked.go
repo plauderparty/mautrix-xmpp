@@ -23,11 +23,6 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/store"
 )
 
-const (
-	blockedRedactionAttempts   = 3
-	blockedRedactionRetryDelay = 150 * time.Millisecond
-)
-
 func blockedRedactionTransactionID(rec store.BlockedSend) string {
 	return identity.StableID("blocked-send-redaction", rec.Login, rec.RoomID, rec.MatrixEventID)
 }
@@ -204,69 +199,20 @@ func (c *XMPPClient) redactBlockedSend(ctx context.Context, rec *store.BlockedSe
 	if rec.RoomID == "" || rec.MatrixEventID == "" {
 		return errors.New("blocked send is missing its Matrix event location")
 	}
-	roomID := id.RoomID(rec.RoomID)
-	eventID := id.EventID(rec.MatrixEventID)
 	txnID := blockedRedactionTransactionID(*rec)
-	var intents []bridgev2.MatrixAPI
-	seenMXID := make(map[id.UserID]struct{}, 2)
-	addIntent := func(intent bridgev2.MatrixAPI) {
-		if intent == nil || intent.GetMXID() == "" {
-			return
+	if err := c.sendMatrixRedaction(ctx, id.RoomID(rec.RoomID), id.EventID(rec.MatrixEventID), txnID); err != nil {
+		return err
+	}
+	if c.Main != nil && c.Main.Store != nil {
+		if markErr := c.Main.Store.MarkBlockedSendRedacted(ctx, rec.OriginID); markErr != nil && c.UserLogin != nil {
+			c.UserLogin.Log.Warn().Err(markErr).Str("origin_id", rec.OriginID).Msg("Failed to mark blocked send redacted")
 		}
-		if _, ok := seenMXID[intent.GetMXID()]; ok {
-			return
-		}
-		seenMXID[intent.GetMXID()] = struct{}{}
-		intents = append(intents, intent)
 	}
-	if c.UserLogin != nil && c.UserLogin.User != nil {
-		addIntent(c.UserLogin.User.DoublePuppet(ctx))
+	rec.Redacted = true
+	if c.UserLogin != nil {
+		c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("matrix_event_id", rec.MatrixEventID).Msg("Redacted blocked Matrix message")
 	}
-	if c.Main != nil && c.Main.br != nil {
-		addIntent(c.Main.br.Bot)
-	}
-	if len(intents) == 0 {
-		return errors.New("no Matrix intent is available to redact the blocked message")
-	}
-	var lastErr error
-	for _, intent := range intents {
-		for attempt := 1; attempt <= blockedRedactionAttempts; attempt++ {
-			attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			content := &event.Content{Parsed: &event.RedactionEventContent{Redacts: eventID}}
-			_, err := intent.SendMessage(attemptCtx, roomID, event.EventRedaction, content,
-				&bridgev2.MatrixSendExtra{TransactionID: txnID})
-			cancel()
-			if err == nil {
-				if c.Main != nil && c.Main.Store != nil {
-					if markErr := c.Main.Store.MarkBlockedSendRedacted(ctx, rec.OriginID); markErr != nil {
-						c.UserLogin.Log.Warn().Err(markErr).Str("origin_id", rec.OriginID).Msg("Failed to mark blocked send redacted")
-					}
-				}
-				rec.Redacted = true
-				c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("matrix_event_id", rec.MatrixEventID).Msg("Redacted blocked Matrix message")
-				return nil
-			}
-			lastErr = err
-			if attempt == blockedRedactionAttempts || ctx.Err() != nil {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(blockedRedactionRetryDelay * time.Duration(attempt)):
-			}
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// If the owner double-puppet intent failed, the bridge bot is tried as
-		// a fallback. Servers that grant the bridge power to redact will still
-		// remove the failed Matrix event.
-	}
-	if lastErr == nil {
-		lastErr = errors.New("Matrix redaction failed")
-	}
-	return lastErr
+	return nil
 }
 
 func (c *XMPPClient) discardBlockedJob(ctx context.Context, jobID, cause string) {

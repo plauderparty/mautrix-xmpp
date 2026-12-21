@@ -117,7 +117,13 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 			// otherwise its own timeout would emit a second status later.
 			pending.msg.RemovePending(pending.txnID)
 		}
-		c.reportMessageStatus(ctx, ev, status, event.MessageStatusNetworkError, human, result.err)
+		if failedReactionNeedsRedaction(ev, result.state) {
+			// The Matrix reaction event is removed locally, so a message status
+			// linked to it would be pointless; still notify why it disappeared.
+			c.queueFailedReactionRedaction(ev)
+		} else {
+			c.reportMessageStatus(ctx, ev, status, event.MessageStatusNetworkError, human, result.err)
+		}
 		c.queueSendFailureNotice(ev, result.state, result.err)
 		if pending == nil {
 			c.UserLogin.Log.Warn().Err(result.err).Str("origin_id", ev.OriginID).Str("state", string(result.state)).Msg("XMPP send failed after its pending entry was gone")

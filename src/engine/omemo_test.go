@@ -1082,7 +1082,7 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
-	engA, _, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
 	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
 	startEngine(t, engA)
 	startEngine(t, engB)
@@ -1155,23 +1155,61 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	if sinkA.events[0].Body != "legacy reply" {
 		t.Fatalf("legacy reply body = %q", sinkA.events[0].Body)
 	}
-	// A reaction cannot be protected by legacy OMEMO and must fail rather than
-	// leak plaintext.
+	// Legacy OMEMO cannot protect a reaction payload. Reactions are sent as
+	// clear XEP-0444 metadata instead, without touching OMEMO state.
+	beforeRec, err := storeA.LoadOMEMOAccount(context.Background(), account)
+	if err != nil || beforeRec == nil {
+		t.Fatalf("legacy OMEMO account before reaction = %+v, err=%v", beforeRec, err)
+	}
+	server.mu.Lock()
 	before := len(server.messages)
-	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+	server.mu.Unlock()
+	reactionJob, err := engA.Enqueue(context.Background(), &messaging.Event{
 		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
-		OriginID: "legacy-reaction", Kind: messaging.EventReactions, ReactsTo: "x", Reactions: []string{"👍"},
-		Timestamp: time.Now().UTC(),
-	}); err != nil {
+		OriginID: "legacy-reaction", Kind: messaging.EventReactions, ReactsTo: "m-legacy-target",
+		Reactions: []string{"👍"}, Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	server.mu.Lock()
-	after := len(server.messages)
-	server.mu.Unlock()
-	if after != before {
-		t.Fatalf("unsupported legacy reaction was sent anyway (%d new stanzas)", after-before)
+	waitFor(t, 3*time.Second, "bob receives legacy reaction", func() bool { return sinkB.count() == 2 })
+	if result, ok := sinkA.resultForJob(reactionJob); !ok || result.state != reliability.JobSent {
+		t.Fatalf("legacy reaction result = %+v, ok=%v", result, ok)
 	}
+	events := sinkB.eventsSnapshot()
+	if len(events) != 2 || events[1].Kind != messaging.EventReactions ||
+		events[1].ReactsTo != "m-legacy-target" || len(events[1].Reactions) != 1 || events[1].Reactions[0] != "👍" {
+		t.Fatalf("inbound legacy reaction = %#v", events)
+	}
+	afterRec, err := storeA.LoadOMEMOAccount(context.Background(), account)
+	if err != nil || afterRec == nil || afterRec.Revision != beforeRec.Revision {
+		t.Fatalf("legacy reaction mutated OMEMO account: before=%+v after=%+v err=%v", beforeRec, afterRec, err)
+	}
+	server.mu.Lock()
+	if len(server.messages) != before+1 {
+		server.mu.Unlock()
+		t.Fatalf("legacy reaction sent %d stanza(s), want 1", len(server.messages)-before)
+	}
+	reactionStanza := server.messages[len(server.messages)-1]
+	if reactionStanza.Child(xmppwire.NSLegacyOMEMO, "encrypted") != nil {
+		server.mu.Unlock()
+		t.Fatalf("legacy reaction was encrypted: %+v", reactionStanza)
+	}
+	reactionsEl := reactionStanza.Child(xmppwire.NSReactions, "reactions")
+	if reactionsEl == nil || reactionsEl.Attr("id") != "m-legacy-target" {
+		server.mu.Unlock()
+		t.Fatalf("legacy reaction stanza = %+v", reactionStanza)
+	}
+	reactionChildren := reactionsEl.ChildrenNamed(xmppwire.NSReactions, "reaction")
+	if len(reactionChildren) != 1 || reactionChildren[0].Text != "👍" {
+		server.mu.Unlock()
+		t.Fatalf("legacy reaction children = %+v", reactionChildren)
+	}
+	if reactionStanza.Child(xmppwire.NSClient, "body") != nil {
+		server.mu.Unlock()
+		t.Fatalf("legacy reaction leaked a plaintext body: %+v", reactionStanza)
+	}
+	server.mu.Unlock()
 }
 
 func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {

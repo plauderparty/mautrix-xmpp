@@ -37,10 +37,15 @@ func omemoLegacyUntrustedError(devices []legacyRecipient) error {
 // prepareLegacyOMEMOSend handles OMEMO 0.3 conversations. The legacy protocol
 // authenticates only the payload, so only plain text bodies are supported.
 // Encrypted attachments use their XEP-0454 aesgcm:// URL as that body; no OOB
-// element is emitted outside the encrypted payload.
+// element is emitted outside the encrypted payload. XEP-0444 reactions are
+// body-less metadata that legacy payloads cannot carry, so they are sent as
+// normal clear-text reaction stanzas without touching OMEMO state.
 func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, peerDevices []uint32) (*xmppwire.Element, bool, error) {
 	store, ok := e.omemoInfra()
 	if !ok {
+		return nil, false, nil
+	}
+	if event.Kind == messaging.EventReactions {
 		return nil, false, nil
 	}
 	if event.Kind != messaging.EventMessage {

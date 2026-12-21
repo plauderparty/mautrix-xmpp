@@ -546,13 +546,16 @@ func DecodeAvatarPEPEvent(el *Element) (*AvatarPEPEvent, bool) {
 		}
 		evt := &AvatarPEPEvent{From: from.Bare(), Node: node}
 		if node == NSUserAvatarMetadata {
-			meta := &AvatarMetadata{}
+			var meta *AvatarMetadata
 			for _, item := range items.ChildrenNamed(NSPubSubEvent, "item") {
 				metaEl := item.Child(NSUserAvatarMetadata, "metadata")
 				if metaEl == nil {
 					continue
 				}
 				if parsed, err := DecodeAvatarMetadata(metaEl); err == nil {
+					if meta == nil {
+						meta = &AvatarMetadata{}
+					}
 					meta.Infos = append(meta.Infos, parsed.Infos...)
 				}
 			}

@@ -475,3 +475,51 @@ func TestFetchAvatarDoesNotClearOnSourceError(t *testing.T) {
 
 // keep imports used if assertions change
 var _ = errors.New
+
+func TestDiscoInfoAnswersCapsNodeAndUnknownNode(t *testing.T) {
+	conn := newFakeConn()
+	e, _, _, _ := newTestEngine(conn)
+	startEngine(t, e)
+	waitConnected(t, e)
+	capsNode := xmppwire.ClientCapsNode()
+	query := `<iq from="peer@example.org/phone" to="me@example.com/mautrix" type="get" id="caps-1"><query xmlns="http://jabber.org/protocol/disco#info" node="` + capsNode + `"/></iq>`
+	conn.in <- parseWire(t, query)
+	eventually(t, "caps disco response", func() bool {
+		select {
+		case stanza := <-conn.sent:
+			if stanza.Name.Local != "iq" || stanza.Attr("id") != "caps-1" {
+				return false
+			}
+			if stanza.Attr("type") != "result" {
+				t.Fatalf("caps response type = %q", stanza.Attr("type"))
+			}
+			q := stanza.Child(xmppwire.NSDiscoInfo, "query")
+			if q == nil || q.Attr("node") != capsNode {
+				t.Fatalf("caps response query = %#v", q)
+			}
+			for _, feature := range q.ChildrenNamed(xmppwire.NSDiscoInfo, "feature") {
+				if feature.Attr("var") == xmppwire.NSUserAvatarMetadata+"+notify" {
+					return true
+				}
+			}
+			t.Fatal("caps response missing avatar metadata+notify")
+			return false
+		default:
+			return false
+		}
+	})
+	unknown := `<iq from="peer@example.org/phone" to="me@example.com/mautrix" type="get" id="caps-2"><query xmlns="http://jabber.org/protocol/disco#info" node="urn:unknown"/></iq>`
+	conn.in <- parseWire(t, unknown)
+	eventually(t, "unknown disco node error", func() bool {
+		select {
+		case stanza := <-conn.sent:
+			if stanza.Name.Local != "iq" || stanza.Attr("id") != "caps-2" {
+				return false
+			}
+			errEl := stanza.Child(xmppwire.NSClient, "error")
+			return stanza.Attr("type") == "error" && errEl != nil && errEl.Child("urn:ietf:params:xml:ns:xmpp-stanzas", "item-not-found") != nil
+		default:
+			return false
+		}
+	})
+}

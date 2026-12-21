@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
@@ -404,10 +405,17 @@ func (e *Engine) fetchAvatarWithSources(ctx context.Context, jid identity.JID, s
 	if source == avatarSourcePresence && hintPresent && hintHash != "" {
 		preferPEP = false
 	}
+	preferredHash := ""
+	if hintPresent {
+		preferredHash = normalizeAvatarSHA1(hintHash)
+	}
+	fetchPEP := func(ctx context.Context, jid identity.JID) (avatarFetchResult, error) {
+		return e.fetchPEPAvatar(ctx, jid, preferredHash)
+	}
 	first := e.fetchVCardAvatar
-	second := e.fetchPEPAvatar
+	second := fetchPEP
 	if preferPEP {
-		first, second = e.fetchPEPAvatar, e.fetchVCardAvatar
+		first, second = fetchPEP, e.fetchVCardAvatar
 	}
 	firstResult, firstErr := first(ctx, jid)
 	if firstErr == nil && firstResult.present {
@@ -446,7 +454,7 @@ func (e *Engine) fetchVCardAvatar(ctx context.Context, jid identity.JID) (avatar
 	return avatarFetchResult{data: data, mimeType: mimeType, present: true}, nil
 }
 
-func (e *Engine) fetchPEPAvatar(ctx context.Context, jid identity.JID) (avatarFetchResult, error) {
+func (e *Engine) fetchPEPAvatar(ctx context.Context, jid identity.JID, preferredHash string) (avatarFetchResult, error) {
 	metaResp, err := e.RequestIQFrom(ctx,
 		xmppwire.BuildPubSubFetch(jid.Bare().String(), xmppwire.NSUserAvatarMetadata, nil, randomID("avatar-pep-meta-")),
 		jid.Bare().String())
@@ -460,24 +468,110 @@ func (e *Engine) fetchPEPAvatar(ctx context.Context, jid identity.JID) (avatarFe
 	if err != nil {
 		return avatarFetchResult{}, err
 	}
-	info, ok := xmppwire.SelectAvatarInfo(meta)
-	if !ok {
+	infos := sortedAvatarInfos(meta)
+	if preferredHash != "" {
+		for i := range infos {
+			if infos[i].ID == preferredHash {
+				if i > 0 {
+					preferred := infos[i]
+					copy(infos[1:i+1], infos[0:i])
+					infos[0] = preferred
+				}
+				break
+			}
+		}
+	}
+	if len(infos) == 0 {
 		return avatarFetchResult{}, nil
 	}
-	dataResp, err := e.RequestIQFrom(ctx,
-		xmppwire.BuildPubSubFetch(jid.Bare().String(), xmppwire.NSUserAvatarData, []string{info.ID}, randomID("avatar-pep-data-")),
-		jid.Bare().String())
+	var lastErr error
+	for _, info := range infos {
+		dataResp, fetchErr := e.RequestIQFrom(ctx,
+			xmppwire.BuildPubSubFetch(jid.Bare().String(), xmppwire.NSUserAvatarData, []string{info.ID}, randomID("avatar-pep-data-")),
+			jid.Bare().String())
+		if fetchErr == nil {
+			data, detected, decodeErr := xmppwire.DecodePubSubAvatarData(dataResp, info.ID)
+			if decodeErr == nil {
+				if err := xmppwire.ValidateAvatarImage(data, info.MIMEType); err != nil {
+					lastErr = err
+				} else {
+					return avatarFetchResult{data: data, mimeType: detected, present: true}, nil
+				}
+			} else {
+				lastErr = decodeErr
+			}
+		} else {
+			lastErr = fetchErr
+		}
+		if info.URL != "" {
+			// Some publishers only host data at the metadata URL. Fetch it
+			// through the SSRF-safe media fetcher and verify the XEP-0084 ID.
+			data, detected, urlErr := e.fetchAvatarURL(ctx, info.URL, info.ID)
+			if urlErr == nil {
+				if err := xmppwire.ValidateAvatarImage(data, info.MIMEType); err != nil {
+					lastErr = err
+				} else {
+					return avatarFetchResult{data: data, mimeType: detected, present: true}, nil
+				}
+			} else {
+				lastErr = urlErr
+			}
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no usable XEP-0084 avatar data")
+	}
+	return avatarFetchResult{}, lastErr
+}
+
+func sortedAvatarInfos(meta *xmppwire.AvatarMetadata) []xmppwire.AvatarInfo {
+	if meta == nil || len(meta.Infos) == 0 {
+		return nil
+	}
+	rank := func(mime string) int {
+		switch mime {
+		case "image/png":
+			return 0
+		case "image/jpeg":
+			return 1
+		case "image/gif":
+			return 2
+		case "image/webp":
+			return 3
+		default:
+			return 99
+		}
+	}
+	infos := append([]xmppwire.AvatarInfo(nil), meta.Infos...)
+	for i := 1; i < len(infos); i++ {
+		for j := i; j > 0 && rank(infos[j].MIMEType) < rank(infos[j-1].MIMEType); j-- {
+			infos[j], infos[j-1] = infos[j-1], infos[j]
+		}
+	}
+	return infos
+}
+
+func (e *Engine) fetchAvatarURL(ctx context.Context, rawURL, wantID string) ([]byte, string, error) {
+	fetcher := media.NewFetcher(media.FetchPolicy{
+		AllowHTTP:    e.cfg.AllowHTTP,
+		AllowPrivate: e.cfg.AllowPrivateHTTP,
+		MaxBytes:     int64(xmppwire.MaxAvatarBytes),
+		Timeout:      avatarRequestTimeout,
+	})
+	fetched, err := fetcher.Fetch(ctx, rawURL)
 	if err != nil {
-		return avatarFetchResult{}, err
+		return nil, "", err
 	}
-	data, detected, err := xmppwire.DecodePubSubAvatarData(dataResp, info.ID)
-	if err != nil {
-		return avatarFetchResult{}, err
+	if len(fetched.Data) == 0 || len(fetched.Data) > xmppwire.MaxAvatarBytes {
+		return nil, "", errors.New("XEP-0084 avatar URL returned invalid data size")
 	}
-	if err := xmppwire.ValidateAvatarImage(data, info.MIMEType); err != nil {
-		return avatarFetchResult{}, err
+	if !xmppwire.ValidSHA1AvatarHash(fetched.Data, wantID) {
+		return nil, "", errors.New("XEP-0084 avatar URL data does not match metadata id")
 	}
-	return avatarFetchResult{data: data, mimeType: detected, present: true}, nil
+	if err := xmppwire.ValidateAvatarImage(fetched.Data, ""); err != nil {
+		return nil, "", err
+	}
+	return fetched.Data, http.DetectContentType(fetched.Data), nil
 }
 
 func isIQCondition(err error, conditions ...string) bool {
@@ -753,6 +847,11 @@ func (e *Engine) ownPEPMatches(ctx context.Context, own identity.JID, desired *o
 		xmppwire.BuildPubSubFetch(own.String(), xmppwire.NSUserAvatarMetadata, nil, randomID("avatar-own-pep-meta-")),
 		own.String())
 	if err != nil {
+		if isIQCondition(err, "item-not-found") {
+			// The metadata node does not exist yet. For removal there is
+			// nothing to clear; for a set we still need to publish it.
+			return desired.remove, nil
+		}
 		if isPEPUnavailableError(err) {
 			return true, nil
 		}

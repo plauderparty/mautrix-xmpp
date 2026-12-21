@@ -19,7 +19,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-func legacyDirectPortal(t *testing.T, tb *testBridge, client *XMPPClient, chat messaging.Chat, roomID id.RoomID) *database.Portal {
+func insertExistingDirectPortal(t *testing.T, tb *testBridge, client *XMPPClient, chat messaging.Chat, roomID id.RoomID) *database.Portal {
 	t.Helper()
 	portal := &database.Portal{
 		PortalKey:      portalKey(client.UserLogin.ID, chat),
@@ -115,8 +115,8 @@ func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	roomID := id.RoomID("!legacy_repaired:test")
-	portal := legacyDirectPortal(t, tb, client, chat, roomID)
+	roomID := id.RoomID("!existing_repaired:test")
+	portal := insertExistingDirectPortal(t, tb, client, chat, roomID)
 
 	owner := client.UserLogin.UserMXID
 	bot := tb.matrix.BotIntent().GetMXID()
@@ -138,7 +138,7 @@ func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T
 	tb.connector.queueDirectPortalRepair()
 	waitForCondition(t, 3*time.Second, func() bool {
 		return membershipOf(t, tb, roomID, selfGhost) == event.MembershipLeave
-	}, "legacy self-ghost removal")
+	}, "stale self-ghost removal")
 
 	if got := membershipOf(t, tb, roomID, owner); got != event.MembershipJoin {
 		t.Fatalf("owner membership = %q, want join", got)
@@ -205,8 +205,8 @@ func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
 		t.Fatal("peer ghost avatar was not uploaded")
 	}
 
-	roomID := id.RoomID("!legacy_avatar_drift:test")
-	portalRow := legacyDirectPortal(t, tb, client, chat, roomID)
+	roomID := id.RoomID("!existing_avatar_drift:test")
+	portalRow := insertExistingDirectPortal(t, tb, client, chat, roomID)
 	// Simulate a portal cache that believes the avatar is already set while
 	// the actual Matrix room state points elsewhere.
 	portalRow.AvatarID = ghostAvatarID
@@ -256,7 +256,7 @@ func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
 func TestDirectPortalRepairDoesNotOverwriteMalformedFunctionalMembers(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
-	roomID := id.RoomID("!legacy_malformed:test")
+	roomID := id.RoomID("!existing_malformed:test")
 	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(identity.MustParseJID("peer@example.org"))))
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestDirectPortalRepairLeavesGroupRoomsAlone(t *testing.T) {
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	roomJID := identity.MustParseJID("room@conference.example.org")
 	groupChat := messaging.GroupChat(roomJID)
-	roomID := id.RoomID("!legacy_group:test")
+	roomID := id.RoomID("!existing_group:test")
 	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, groupChat))
 	if err != nil {
 		t.Fatal(err)
@@ -316,9 +316,9 @@ func TestDirectPortalRepairLeavesGroupRoomsAlone(t *testing.T) {
 func TestDirectPortalRepairSelfChatRemovesExtraGhostOnly(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
-	roomID := id.RoomID("!legacy_self_chat:test")
+	roomID := id.RoomID("!existing_self_chat:test")
 	chat := messaging.DirectChat(client.Account)
-	_ = legacyDirectPortal(t, tb, client, chat, roomID)
+	_ = insertExistingDirectPortal(t, tb, client, chat, roomID)
 	owner := client.UserLogin.UserMXID
 	selfGhost := tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(client.Account)))
 	bot := tb.matrix.BotIntent().GetMXID()
@@ -341,8 +341,8 @@ func TestDirectPortalRepairInvitesMissingOwnerWithoutSelfGhost(t *testing.T) {
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	roomID := id.RoomID("!legacy_missing_owner:test")
-	_ = legacyDirectPortal(t, tb, client, chat, roomID)
+	roomID := id.RoomID("!existing_missing_owner:test")
+	_ = insertExistingDirectPortal(t, tb, client, chat, roomID)
 	owner := client.UserLogin.UserMXID
 	bot := tb.matrix.BotIntent().GetMXID()
 	peerGhost := tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(peer)))
@@ -407,8 +407,8 @@ func TestConnectRepairsLegacyDirectRoomAndFetchesUnknownAvatar(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	roomID := id.RoomID("!legacy_connect_repair:test")
-	portal := legacyDirectPortal(t, tb, client, messaging.DirectChat(peer), roomID)
+	roomID := id.RoomID("!existing_connect_repair:test")
+	portal := insertExistingDirectPortal(t, tb, client, messaging.DirectChat(peer), roomID)
 	owner := client.UserLogin.UserMXID
 	bot := tb.matrix.BotIntent().GetMXID()
 	peerGhost := tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(peer)))

@@ -9,6 +9,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -57,6 +58,22 @@ func (c *Connector) repairExistingDirectPortals(ctx context.Context) {
 		}
 		c.repairExistingDirectPortal(ctx, row)
 	}
+}
+
+func (c *Connector) repairExistingDirectPortalByKey(ctx context.Context, key networkid.PortalKey) {
+	if c == nil || c.br == nil || c.br.DB == nil || c.br.DB.Portal == nil || key.IsEmpty() {
+		return
+	}
+	row, err := c.br.DB.Portal.GetByKey(ctx, key)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.br.Log.Warn().Err(err).
+				Str("portal_id", string(key.ID)).
+				Msg("Failed to load direct portal for repair")
+		}
+		return
+	}
+	c.repairExistingDirectPortal(ctx, row)
 }
 
 // repairExistingDirectPortal uses a database snapshot rather than a live

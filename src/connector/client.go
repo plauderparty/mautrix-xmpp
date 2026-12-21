@@ -503,8 +503,7 @@ func (c *XMPPClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 // ResolveIdentifier starts a direct chat with a JID entered by the user. MUC
 // identifiers use the "muc:" prefix and are handled by the group subsystem.
 // ResolveIdentifier resolves a direct JID or MUC identifier. When creating a
-// chat it also repairs existing portal rooms whose Matrix owner was not part of
-// the original member list.
+// chat it also reconciles an existing portal room's membership and metadata.
 func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
 	resp, err := c.resolveIdentifier(ctx, identifier, createChat)
 	if err != nil || !createChat || resp == nil || resp.Chat == nil {
@@ -529,11 +528,7 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 		portal.UpdateBridgeInfo(ctx)
 	}
 	if portal.MXID != "" {
-		if row, err := c.Main.br.DB.Portal.GetByKey(ctx, portal.PortalKey); err != nil {
-			c.Main.br.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to load direct portal for repair")
-		} else if row != nil {
-			c.Main.repairExistingDirectPortal(ctx, row)
-		}
+		c.Main.repairExistingDirectPortalByKey(ctx, portal.PortalKey)
 	}
 	return resp, nil
 }

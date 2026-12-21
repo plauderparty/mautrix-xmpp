@@ -9,6 +9,7 @@ Invariants:
 - One login ID is one bare XMPP JID and has one owner. Never use a resourcepart as a login ID.
 - Every portal key has `Receiver = login.ID`. Portals never span accounts.
 - A direct portal sets `OtherUserID` to the peer, never to the login.
+- Portal member lists always include the owning Matrix user as a join member (`IsFromMe` with `SenderLogin`) alongside remote ghosts: bridgev2 only invites listed members and does not add the source login automatically. Existing rooms missing that membership are repaired with an idempotent invite when starting the chat.
 - An inbound event is queued through `QueueRemoteEvent`; do not call Matrix send methods from the engine goroutine.
 - Incoming direct messages always create a portal. A first inbound DM from an unknown peer is marked as a `MessageRequest`; explicitly started chats and outbound messages are accepted. Accepting or replying (from Matrix or another XMPP client) clears the request.
 - Blocking is scoped to an account and a bare peer JID. Local enforcement must work without XEP-0191; server synchronization is best effort and changes pushed by the server update existing portal `UserBlocked` state via queued bridge events, never direct Matrix calls. Derive portal state from effective `IsBlocked(peer.Bare())`, not from the raw entry, so domain and full-JID entries do not lie.

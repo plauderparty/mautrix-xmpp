@@ -44,15 +44,12 @@ type rosterPresenceRetry struct {
 }
 
 func rosterPresenceRetryDelay(failures int) time.Duration {
-	if failures <= 1 {
-		return rosterPresenceRetryBase
-	}
 	delay := rosterPresenceRetryBase
-	for i := 1; i < failures; i++ {
-		if delay >= rosterPresenceRetryMax/2 {
-			return rosterPresenceRetryMax
-		}
+	for i := 1; i < failures && delay < rosterPresenceRetryMax; i++ {
 		delay *= 2
+	}
+	if delay > rosterPresenceRetryMax {
+		return rosterPresenceRetryMax
 	}
 	return delay
 }
@@ -468,15 +465,17 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 	}
 	sources := c.rosterSources[uid]
 	if !summary.Known {
-		if sources != nil {
-			if current, ok := sources[source]; ok && !current.Summary.Known {
-				c.rosterPresenceMu.Unlock()
-				return
-			}
-			delete(sources, source)
-			if len(sources) == 0 {
-				delete(c.rosterSources, uid)
-			}
+		if sources == nil {
+			c.rosterPresenceMu.Unlock()
+			return
+		}
+		if _, ok := sources[source]; !ok {
+			c.rosterPresenceMu.Unlock()
+			return
+		}
+		delete(sources, source)
+		if len(sources) == 0 {
+			delete(c.rosterSources, uid)
 		}
 	} else {
 		if sources == nil {
@@ -500,18 +499,8 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 }
 
 func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
-	sources := c.rosterSources[uid]
-	if len(sources) == 0 {
-		return rosterPresenceTarget{Presence: event.PresenceOffline}
-	}
-	ids := make([]string, 0, len(sources))
-	for sourceID := range sources {
-		ids = append(ids, sourceID)
-	}
-	sort.Strings(ids)
 	var chosen rosterPresenceSource
-	for _, sourceID := range ids {
-		candidate := sources[sourceID]
+	for _, candidate := range c.rosterSources[uid] {
 		if !candidate.Summary.Online {
 			continue
 		}
@@ -527,15 +516,10 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 }
 
 func rosterSourcePreferred(candidate, current rosterPresenceSource) bool {
-	candidateActive := candidate.Summary.ActivelyAvailable()
-	currentActive := current.Summary.ActivelyAvailable()
-	if candidateActive != currentActive {
+	if candidateActive, currentActive := candidate.Summary.ActivelyAvailable(), current.Summary.ActivelyAvailable(); candidateActive != currentActive {
 		return candidateActive
 	}
-	if candidate.Seen != current.Seen {
-		return candidate.Seen > current.Seen
-	}
-	return candidate.Summary.Priority > current.Summary.Priority
+	return candidate.Seen > current.Seen
 }
 
 // nextRosterPresenceUpdate returns the next due ghost update. Updates whose

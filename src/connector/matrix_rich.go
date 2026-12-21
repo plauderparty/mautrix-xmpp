@@ -142,23 +142,26 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 	if err != nil {
 		if msg.Portal != nil {
 			if parsed, parseErr := parsePortalID(msg.Portal.ID); parseErr == nil {
-				c.queueReactionRedactionForEvent(parsed, sourceEventID)
+				c.queueReactionRedaction(parsed, sourceEventID)
 			}
 		}
 		return nil, err
 	}
+	queued := false
+	defer func() {
+		if !queued {
+			c.queueReactionRedaction(chat, sourceEventID)
+		}
+	}()
 	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
-		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, err
 	}
 	target := remoteIDOf(msg.TargetMessage)
 	if target == "" {
-		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixTargetUnknown, nil)))
 	}
 	existing, err := c.Main.br.DB.Reaction.GetAllToMessageBySender(ctx, c.UserLogin.ID, msg.TargetMessage.ID, c.GetUserID())
 	if err != nil {
-		c.queueReactionRedactionForEvent(chat, sourceEventID)
 		return nil, err
 	}
 	set := make(map[string]string, len(existing)+1)
@@ -179,9 +182,9 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 		MatrixEventID: eventID, ReactsTo: target, Reactions: sortedReactionValues(set),
 	}
 	if err := c.enqueueControl(ctx, chat, ev); err != nil {
-		c.queueReactionRedactionForEvent(chat, eventID)
 		return nil, err
 	}
+	queued = true
 	return &database.Reaction{}, nil
 }
 

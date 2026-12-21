@@ -120,7 +120,7 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 		if failedReactionNeedsRedaction(ev, result.state) {
 			// The Matrix reaction event is removed locally, so a message status
 			// linked to it would be pointless; still notify why it disappeared.
-			c.queueFailedReactionRedaction(ev)
+			c.queueReactionRedaction(ev.Chat, ev.MatrixEventID)
 		} else {
 			c.reportMessageStatus(ctx, ev, status, event.MessageStatusNetworkError, human, result.err)
 		}

@@ -71,8 +71,27 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 type PresenceOptions = presence.Options
 
 // BuildPresenceOptions sends initial or updated available presence with the
-// optional show, status and nonzero priority fields.
+// optional show, status and nonzero priority fields. It advertises XEP-0153
+// support with an empty update element (no image has been selected yet) and
+// the client's XEP-0115 entity capabilities.
 func BuildPresenceOptions(opts PresenceOptions) *Element {
+	out := buildPresenceFields(opts)
+	AddVCardUpdatePresence(out, "", false)
+	out.Add(ClientCapsElement())
+	return out
+}
+
+// BuildPresenceOptionsWithAvatar sends own presence with the XEP-0153 vCard
+// update hash. An empty photoHash advertises that no avatar is set; this is
+// distinct from the empty update element sent before avatar state is known.
+func BuildPresenceOptionsWithAvatar(opts PresenceOptions, photoHash string) *Element {
+	out := buildPresenceFields(opts)
+	AddVCardUpdatePresence(out, photoHash, true)
+	out.Add(ClientCapsElement())
+	return out
+}
+
+func buildPresenceFields(opts PresenceOptions) *Element {
 	opts = presence.NormalizeOptions(opts)
 	out := New(NSClient, "presence")
 	if opts.Status != "" {
@@ -129,8 +148,18 @@ func BuildChatState(chat messaging.Chat, deliveryTarget identity.JID, composing 
 
 // BuildDiscoInfoResult answers one disco#info get for this client resource.
 func BuildDiscoInfoResult(req *Element, features []string) *Element {
+	return BuildDiscoInfoResultWithNode(req, features, "")
+}
+
+// BuildDiscoInfoResultWithNode answers a disco#info query for a specific
+// XEP-0115 caps node. The response echoes the queried node as required by
+// XEP-0030 §3.1.
+func BuildDiscoInfoResultWithNode(req *Element, features []string, node string) *Element {
 	out := BuildIQResult(req)
 	query := New(NSDiscoInfo, "query")
+	if node != "" {
+		query.SetAttr("node", node)
+	}
 	query.Add(New(NSDiscoInfo, "identity").SetAttr("category", "client").SetAttr("type", "pc").SetAttr("name", "mautrix-xmpp"))
 	seen := make(map[string]struct{}, len(features))
 	for _, feature := range features {

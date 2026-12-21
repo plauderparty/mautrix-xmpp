@@ -101,3 +101,46 @@ func TestListItemsRemainSeparate(t *testing.T) {
 		t.Fatalf("list/heading collapsed: %q", got)
 	}
 }
+
+func TestStripPlainTextPrefixRemovesLeadingQuoteBlocks(t *testing.T) {
+	doc, err := Parse(`<blockquote><p>Anna wrote: hi</p></blockquote><p><strong>reply</strong></p>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := StripPlainTextPrefix(doc, "> Anna wrote: hi\n")
+	if stripped == nil || len(stripped.Blocks) != 1 {
+		t.Fatalf("stripped blocks = %#v", stripped)
+	}
+	if got := PlainText(stripped); got != "reply" {
+		t.Fatalf("stripped text = %q", got)
+	}
+	if stripped.Blocks[0].Spans[0].Style&Bold == 0 {
+		t.Fatalf("reply formatting lost: %#v", stripped.Blocks[0])
+	}
+	if got := PlainText(doc); got != "> Anna wrote: hi\nreply" {
+		t.Fatalf("input document was mutated: %q", got)
+	}
+}
+
+func TestStripPlainTextPrefixRemovesLeadingParagraphText(t *testing.T) {
+	doc, err := Parse(`<p>&gt; old text</p><p><em>new</em></p>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := StripPlainTextPrefix(doc, "> old text\n")
+	if got := PlainText(stripped); got != "new" {
+		t.Fatalf("stripped text = %q", got)
+	}
+	if stripped.Blocks[0].Spans[0].Style&Italic == 0 {
+		t.Fatalf("italics lost: %#v", stripped.Blocks[0])
+	}
+}
+
+func TestStripPlainTextPrefixRejectsMismatchedPrefix(t *testing.T) {
+	doc := mustParse(t, `<blockquote>quoted</blockquote><p>reply</p>`)
+	for _, prefix := range []string{"> different\n", "not a quote", "reply"} {
+		if got := StripPlainTextPrefix(doc, prefix); got != doc {
+			t.Fatalf("mismatched prefix %q changed document: %#v", prefix, got)
+		}
+	}
+}

@@ -117,14 +117,21 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 		addXHTML(msg, event.Formatting)
 		if event.ReplyTo != "" {
 			reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
-			// In a direct chat the peer is the target author. In an anonymous
-			// MUC the target's real JID may be hidden, so omit the optional
-			// "to" attribute rather than putting the room JID there.
-			if event.Chat.Kind == messaging.ChatDirect {
-				reply.SetAttr("to", event.Chat.Peer.String())
+			// XEP-0461's "to" names the author of the referenced message. The
+			// connector supplies that address; for legacy direct events the
+			// peer is still the only possible author. In an anonymous MUC the
+			// caller omits it rather than leaking the room or a hidden JID.
+			to := event.ReplyToJID
+			if to.IsZero() && event.Chat.Kind == messaging.ChatDirect {
+				to = event.Chat.Peer
+			}
+			if !to.IsZero() {
+				reply.SetAttr("to", to.String())
 			}
 			msg.Add(reply)
-			msg.Add(New(NSFallback, "fallback").SetAttr("for", NSReply))
+			// Do not emit an empty <fallback/>: per XEP-0428 that would mark
+			// the entire message body as reply fallback and hide real content
+			// from clients implementing fallback indications.
 		}
 		if len(event.Attachments) > 1 {
 			return errors.New("OOB carries one attachment per XMPP message")

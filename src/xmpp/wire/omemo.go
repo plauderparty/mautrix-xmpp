@@ -854,6 +854,8 @@ func DecodeDecryptedContent(base *messaging.Event, content *Element, opts Decode
 	event.Replaces = ""
 	event.ReactsTo = ""
 	event.ReplyTo = ""
+	event.ReplyToJID = identity.JID{}
+	event.ReplyFallback = nil
 	opts.Decrypted = true
 	return decodeMessageContent(content, &event, opts)
 }

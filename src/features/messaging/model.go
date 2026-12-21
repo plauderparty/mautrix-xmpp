@@ -20,10 +20,11 @@ import (
 
 // Validation bounds for normalized events and stable identifiers.
 const (
-	MaxBodyBytes   = 64 << 10
-	MaxIDBytes     = 1024
-	MaxStanzaIDs   = 32
-	MaxAttachments = 1
+	MaxBodyBytes           = 64 << 10
+	MaxIDBytes             = 1024
+	MaxStanzaIDs           = 32
+	MaxAttachments         = 1
+	MaxReplyFallbackRanges = 8
 )
 
 // ChatKind identifies the addressing model of a conversation.
@@ -113,6 +114,13 @@ type StanzaID struct {
 	ID string `json:"id"`
 }
 
+// TextRange identifies a half-open range of Unicode code points in a message
+// body. It mirrors the XEP-0428 body fallback region.
+type TextRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
 // Event is the bounded, protocol-neutral representation passed between wire
 // decoding, engine policy and Matrix conversion.
 type Event struct {
@@ -154,15 +162,23 @@ type Event struct {
 	Formatting  *formatting.Document `json:"formatting,omitempty"`
 	Attachments []media.Attachment   `json:"attachments,omitempty"`
 
-	ReplyTo          string   `json:"reply_to,omitempty"`
-	Replaces         string   `json:"replaces,omitempty"`
-	Retracts         string   `json:"retracts,omitempty"`
-	ReactsTo         string   `json:"reacts_to,omitempty"`
-	Reactions        []string `json:"reactions,omitempty"`
-	ReceiptFor       string   `json:"receipt_for,omitempty"`
-	Markable         bool     `json:"markable,omitempty"`
-	ReceiptRequested bool     `json:"receipt_requested,omitempty"`
-	Typing           bool     `json:"typing,omitempty"`
+	ReplyTo string `json:"reply_to,omitempty"`
+	// ReplyToJID is the optional XEP-0461 "to" author JID of the referenced
+	// message. It is kept alongside ReplyTo so resolution can be scoped by
+	// sender and replies can preserve the author address.
+	ReplyToJID identity.JID `json:"reply_to_jid,omitempty"`
+	// ReplyFallback marks plain-text body ranges that exist only as fallback
+	// quote text for clients without reply support (XEP-0461/XEP-0428). They
+	// are stripped only after the reply target has been resolved.
+	ReplyFallback    []TextRange `json:"reply_fallback,omitempty"`
+	Replaces         string      `json:"replaces,omitempty"`
+	Retracts         string      `json:"retracts,omitempty"`
+	ReactsTo         string      `json:"reacts_to,omitempty"`
+	Reactions        []string    `json:"reactions,omitempty"`
+	ReceiptFor       string      `json:"receipt_for,omitempty"`
+	Markable         bool        `json:"markable,omitempty"`
+	ReceiptRequested bool        `json:"receipt_requested,omitempty"`
+	Typing           bool        `json:"typing,omitempty"`
 	// CleartextInEncrypted marks a live unencrypted message received in an
 	// OMEMO-required direct chat. It is a presentation marker only.
 	CleartextInEncrypted bool `json:"cleartext_in_encrypted,omitempty"`
@@ -217,6 +233,34 @@ func (e *Event) Validate() error {
 	}
 	if err := validateID("reply target", e.ReplyTo, true); err != nil {
 		return err
+	}
+	if !e.ReplyToJID.IsZero() {
+		if e.ReplyTo == "" {
+			return errors.New("reply author requires a reply target")
+		}
+		if len(e.ReplyToJID.String()) > MaxIDBytes {
+			return errors.New("reply target author is too long")
+		}
+		parsed, err := identity.ParseJID(e.ReplyToJID.String())
+		if err != nil || parsed != e.ReplyToJID {
+			return errors.New("invalid reply target author")
+		}
+	}
+	if len(e.ReplyFallback) > MaxReplyFallbackRanges {
+		return fmt.Errorf("too many reply fallback ranges")
+	}
+	if len(e.ReplyFallback) > 0 {
+		if e.Kind != EventMessage || e.ReplyTo == "" {
+			return errors.New("reply fallback requires a message reply target")
+		}
+		runeLen := utf8.RuneCountInString(e.Body)
+		previousEnd := 0
+		for _, r := range e.ReplyFallback {
+			if r.Start < previousEnd || r.End <= r.Start || r.End > runeLen {
+				return errors.New("invalid reply fallback range")
+			}
+			previousEnd = r.End
+		}
 	}
 	if err := validateID("edit target", e.Replaces, true); err != nil {
 		return err
@@ -316,6 +360,45 @@ func (e *Event) Validate() error {
 		return fmt.Errorf("unknown event kind %q", e.Kind)
 	}
 	return nil
+}
+
+// WithoutReplyFallback returns a copy of the event with the XEP-0461/XEP-0428
+// fallback quote removed from Body and matching leading formatting. Callers
+// should use it only after the reply target has been resolved; if the target
+// is unknown, the fallback quote is the only context available to the user.
+func (e *Event) WithoutReplyFallback() Event {
+	out := *e
+	if len(e.ReplyFallback) == 0 {
+		return out
+	}
+	runes := []rune(e.Body)
+	prefixLen := 0
+	// Only contiguous ranges starting at the beginning of the body can be
+	// mapped onto the leading formatting blocks.
+	for _, r := range e.ReplyFallback {
+		if r.Start != prefixLen || r.End <= r.Start || r.End > len(runes) {
+			break
+		}
+		prefixLen = r.End
+	}
+	var remaining strings.Builder
+	pos := 0
+	for _, r := range e.ReplyFallback {
+		if r.Start < pos || r.Start < 0 || r.End <= r.Start || r.End > len(runes) {
+			continue
+		}
+		remaining.WriteString(string(runes[pos:r.Start]))
+		pos = r.End
+	}
+	remaining.WriteString(string(runes[pos:]))
+	body := remaining.String()
+	if prefixLen > 0 {
+		body = strings.TrimLeft(body, "\r\n")
+		out.Formatting = formatting.StripPlainTextPrefix(e.Formatting, string(runes[:prefixLen]))
+	}
+	out.Body = body
+	out.ReplyFallback = nil
+	return out
 }
 
 // SenderKey identifies a sender inside a chat. It prefers the validated sender

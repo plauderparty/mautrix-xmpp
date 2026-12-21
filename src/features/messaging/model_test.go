@@ -176,3 +176,39 @@ func TestPortalIDs(t *testing.T) {
 		t.Fatal("direct and group chats must not compare equal")
 	}
 }
+
+func TestReplyValidationAndFallbackStripping(t *testing.T) {
+	ev := baseMessage()
+	ev.ReplyTo = "target-1"
+	ev.ReplyToJID = identity.MustParseJID("peer@example.org/resource")
+	ev.ReplyFallback = []TextRange{{Start: 0, End: 5}}
+	if err := ev.Validate(); err != nil {
+		t.Fatalf("valid reply rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*Event){
+		"author without id":      func(e *Event) { e.ReplyTo = "" },
+		"invalid author":         func(e *Event) { e.ReplyToJID = identity.JID{Local: "bad", Domain: "invalid domain"} },
+		"fallback without reply": func(e *Event) { e.ReplyTo, e.ReplyToJID = "", identity.JID{} },
+		"reversed range":         func(e *Event) { e.ReplyFallback = []TextRange{{Start: 3, End: 2}} },
+		"range past body":        func(e *Event) { e.ReplyFallback = []TextRange{{Start: 0, End: 50}} },
+		"overlapping ranges":     func(e *Event) { e.ReplyFallback = []TextRange{{Start: 0, End: 4}, {Start: 2, End: 5}} },
+	} {
+		bad := ev
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: invalid reply accepted", name)
+		}
+	}
+
+	ev = baseMessage()
+	ev.Body = "> old text\nreply"
+	ev.ReplyTo = "target-1"
+	ev.ReplyFallback = []TextRange{{Start: 0, End: 11}}
+	cleaned := ev.WithoutReplyFallback()
+	if cleaned.Body != "reply" {
+		t.Fatalf("cleaned body = %q", cleaned.Body)
+	}
+	if len(cleaned.ReplyFallback) != 0 || ev.Body != "> old text\nreply" {
+		t.Fatalf("fallback state was not isolated: %#v / %q", cleaned.ReplyFallback, ev.Body)
+	}
+}

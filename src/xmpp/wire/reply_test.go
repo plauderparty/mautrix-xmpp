@@ -1,0 +1,198 @@
+package xmppwire
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+)
+
+func TestDecodeReplyWithExplicitFallback(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" id="m2" type="chat">
+		<body>&gt; ja, alles super xD
+test123</body>
+		<reply xmlns="urn:xmpp:reply:0" to="peer@example.org/tablet" id="m1"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="20"/></fallback>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.ReplyTo != "m1" || ev.ReplyToJID.String() != "peer@example.org/tablet" {
+		t.Fatalf("reply metadata = %q / %q", ev.ReplyTo, ev.ReplyToJID)
+	}
+	if len(ev.ReplyFallback) != 1 || ev.ReplyFallback[0] != (messaging.TextRange{Start: 0, End: 20}) {
+		t.Fatalf("fallback = %#v", ev.ReplyFallback)
+	}
+	if ev.Body != "> ja, alles super xD\ntest123" {
+		t.Fatalf("body was modified during decode: %q", ev.Body)
+	}
+}
+
+func TestDecodeReplyFallbackCountsUnicodeCodePoints(t *testing.T) {
+	// "> 😀 x\n" is 6 code points and 8 UTF-8 bytes; XEP-0426 counts code
+	// points, so end=6 must select exactly the quote line.
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<body>&gt; 😀 x
+yes</body>
+		<reply xmlns="urn:xmpp:reply:0" id="m1"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="6"/></fallback>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.ReplyFallback) != 1 || ev.ReplyFallback[0] != (messaging.TextRange{Start: 0, End: 6}) {
+		t.Fatalf("fallback = %#v", ev.ReplyFallback)
+	}
+	cleaned := ev.WithoutReplyFallback()
+	if cleaned.Body != "yes" {
+		t.Fatalf("cleaned body = %q", cleaned.Body)
+	}
+}
+
+func TestDecodeReplyHeuristicLeadingQuote(t *testing.T) {
+	for _, body := range []string{
+		"> ja, alles super xD\ntest123",
+		"> quoted\r\ntest123",
+		"> quoted\n\ntest123",
+		"> > nested\n> still quoted\nreply",
+	} {
+		el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+			<body>`+xmlEscape(body)+`</body><reply xmlns="urn:xmpp:reply:0" id="m1"/>
+		</message>`)
+		ev, err := DecodeMessage(el, directOpts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ev.ReplyFallback) != 1 {
+			t.Fatalf("body %q: fallback = %#v", body, ev.ReplyFallback)
+		}
+		cleaned := ev.WithoutReplyFallback()
+		if cleaned.Body != "test123" && cleaned.Body != "reply" {
+			t.Fatalf("body %q cleaned to %q", body, cleaned.Body)
+		}
+	}
+}
+
+func TestDecodeReplyDoesNotStripLegitimateOrIncompleteQuote(t *testing.T) {
+	// A message without a reply element must keep a leading quote untouched.
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat"><body>&gt; quote
+body</body></message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.ReplyFallback) != 0 || ev.Body != "> quote\nbody" {
+		t.Fatalf("plain quote treated as fallback: %#v %q", ev.ReplyFallback, ev.Body)
+	}
+	// A reply whose body consists only of quoted lines must not become empty.
+	el = parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat"><body>&gt; only quote</body><reply xmlns="urn:xmpp:reply:0" id="m1"/></message>`)
+	ev, err = DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.ReplyFallback) != 0 || ev.Body != "> only quote" {
+		t.Fatalf("pure quote reply lost content: %#v %q", ev.ReplyFallback, ev.Body)
+	}
+}
+
+func TestDecodeReplyFallbackIgnoresOtherTargetsAndMalformedRegions(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<body>&gt; quoted
+reply</body>
+		<reply xmlns="urn:xmpp:reply:0" id="m1"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:message-correct:0"><body start="0" end="8"/></fallback>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="9999"/></fallback>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Invalid explicit ranges fall back to recognizing the conventional quote.
+	if len(ev.ReplyFallback) != 1 || ev.ReplyFallback[0].Start != 0 {
+		t.Fatalf("fallback = %#v", ev.ReplyFallback)
+	}
+	if got := ev.WithoutReplyFallback().Body; got != "reply" {
+		t.Fatalf("cleaned body = %q", got)
+	}
+	// A fallback targeting only the subject must not mark the body.
+	el = parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<body>body text</body><reply xmlns="urn:xmpp:reply:0" id="m1"/>
+		<fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><subject start="0" end="4"/></fallback>
+	</message>`)
+	ev, err = DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev.ReplyFallback) != 0 || ev.Body != "body text" {
+		t.Fatalf("subject fallback affected body: %#v %q", ev.ReplyFallback, ev.Body)
+	}
+}
+
+func TestDecodeReplyInvalidAuthorIsIgnored(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<body>reply</body><reply xmlns="urn:xmpp:reply:0" to="not a jid" id="m1"/>
+	</message>`)
+	ev, err := DecodeMessage(el, directOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.ReplyTo != "m1" || !ev.ReplyToJID.IsZero() {
+		t.Fatalf("reply = %q / %#v", ev.ReplyTo, ev.ReplyToJID)
+	}
+}
+
+func TestBuildReplyUsesAuthorAndNeverMarksWholeBodyFallback(t *testing.T) {
+	base := testEvent(t, "reply text")
+	base.ReplyTo = "target-1"
+	base.ReplyToJID = identity.MustParseJID("peer@example.org/tablet")
+	msg, err := BuildMessage(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := msg.Child(NSReply, "reply")
+	if reply == nil || reply.Attr("id") != "target-1" || reply.Attr("to") != "peer@example.org/tablet" {
+		t.Fatalf("reply = %#v", reply)
+	}
+	if fallback := msg.Child(NSFallback, "fallback"); fallback != nil {
+		t.Fatalf("outbound reply emitted misleading fallback: %#v", fallback)
+	}
+
+	// Legacy constructed direct events without ReplyToJID still address the
+	// direct peer as the only possible author.
+	legacy := testEvent(t, "reply text")
+	legacy.ReplyTo = "target-2"
+	msg, err = BuildMessage(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply = msg.Child(NSReply, "reply")
+	if reply == nil || reply.Attr("to") != "bob@example.org" {
+		t.Fatalf("legacy direct reply = %#v", reply)
+	}
+
+	// Group replies preserve the explicitly supplied author address (or omit
+	// it when unknown) instead of inventing the room JID as the author.
+	group := &messaging.Event{
+		Kind: messaging.EventMessage, Account: base.Account,
+		Chat:   messaging.GroupChat(identity.MustParseJID("room@conference.example.org")),
+		Sender: base.Account, OccupantID: "alice", Body: "group reply",
+		OriginID: "origin-2", Timestamp: time.Now().UTC(), ReplyTo: "group-target",
+	}
+	groupEv, err := BuildMessage(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply = groupEv.Child(NSReply, "reply")
+	if reply == nil || reply.Attr("id") != "group-target" || reply.Attr("to") != "" {
+		t.Fatalf("group reply = %#v", reply)
+	}
+}
+
+func xmlEscape(value string) string {
+	replacer := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return replacer.Replace(value)
+}

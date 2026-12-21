@@ -238,6 +238,11 @@ func (p *parser) walk(n *html.Node, depth int, style Style, link string) error {
 			err := p.walkChildren(n, depth+1, style, link)
 			p.flushBlock()
 			p.quoteDepth--
+			if p.quoteDepth > 0 {
+				p.cur.Kind = Quote
+			} else {
+				p.cur.Kind = Paragraph
+			}
 			return err
 		case "pre":
 			p.flushBlock()
@@ -378,6 +383,108 @@ func spansText(spans []Span) string {
 		b.WriteString(span.Text)
 	}
 	return b.String()
+}
+
+// StripPlainTextPrefix removes prefix from the plain-text rendering of doc
+// while preserving the formatting of the remaining content. It is used to
+// discard XEP-0461/XEP-0428 reply fallback quotes after the reply target has
+// been resolved. prefix is compared against the same plain-text rendering as
+// PlainText; if it does not align with the document, the original document is
+// returned unchanged.
+func StripPlainTextPrefix(doc *Document, prefix string) *Document {
+	if doc == nil || len(doc.Blocks) == 0 || prefix == "" {
+		return doc
+	}
+	prefix = strings.ReplaceAll(prefix, "\r\n", "\n")
+	// Work on a shallow copy of the block slice so the input document is not
+	// mutated if the caller still needs it for fallback handling.
+	blocks := append([]Block(nil), doc.Blocks...)
+	for len(prefix) > 0 && len(blocks) > 0 {
+		rendered := blockPlainText(blocks[0])
+		switch {
+		case strings.HasPrefix(prefix, rendered):
+			rest := prefix[len(rendered):]
+			if rest == "" {
+				blocks = blocks[1:]
+				prefix = ""
+				continue
+			}
+			if strings.HasPrefix(rest, "\n") {
+				blocks = blocks[1:]
+				prefix = rest[1:]
+				continue
+			}
+			return doc
+		case strings.HasPrefix(rendered, prefix):
+			trimmed, ok := stripPrefixFromBlock(blocks[0], prefix)
+			if !ok {
+				return doc
+			}
+			blocks[0] = trimmed
+			prefix = ""
+		default:
+			return doc
+		}
+	}
+	if prefix != "" {
+		return doc
+	}
+	if len(blocks) == 0 {
+		return &Document{}
+	}
+	return &Document{Blocks: blocks}
+}
+
+func blockPlainText(block Block) string {
+	text := spansText(block.Spans)
+	if block.Kind != Quote {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = "> " + line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func stripPrefixFromBlock(block Block, prefix string) (Block, bool) {
+	if block.Kind == Quote {
+		// Partial quote blocks are uncommon; only whole leading quote blocks
+		// are removed to avoid corrupting the quoted styling.
+		return block, false
+	}
+	out := block
+	out.Spans = append([]Span(nil), block.Spans...)
+	for len(prefix) > 0 && len(out.Spans) > 0 {
+		span := out.Spans[0]
+		if span.Text == "" {
+			out.Spans = out.Spans[1:]
+			continue
+		}
+		if strings.HasPrefix(prefix, span.Text) {
+			prefix = prefix[len(span.Text):]
+			out.Spans = out.Spans[1:]
+			continue
+		}
+		if strings.HasPrefix(span.Text, prefix) {
+			span.Text = span.Text[len(prefix):]
+			prefix = ""
+			if span.Text == "" {
+				out.Spans = out.Spans[1:]
+			} else {
+				out.Spans[0] = span
+			}
+			break
+		}
+		return block, false
+	}
+	if prefix != "" {
+		return block, false
+	}
+	if len(out.Spans) == 0 && block.Kind != CodeBlock {
+		return Block{}, false
+	}
+	return out, true
 }
 
 // RenderHTML renders a restricted Matrix formatted_body fragment. All text

@@ -33,6 +33,8 @@ func omemoPlaceholder(base *messaging.Event, marker string) *messaging.Event {
 	ev.Reactions = nil
 	ev.Formatting = nil
 	ev.ReplyTo = ""
+	ev.ReplyToJID = identity.JID{}
+	ev.ReplyFallback = nil
 	ev.Retracts = ""
 	ev.Replaces = ""
 	ev.ReactsTo = ""

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -429,6 +431,13 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 	if !encrypted {
 		if reply := inner.Child(NSReply, "reply"); reply != nil {
 			event.ReplyTo = boundedID(reply.Attr("id"))
+			if event.ReplyTo != "" {
+				if rawTo := reply.Attr("to"); rawTo != "" && len(rawTo) <= messaging.MaxIDBytes {
+					if to, err := identity.ParseJID(rawTo); err == nil {
+						event.ReplyToJID = to
+					}
+				}
+			}
 		}
 	}
 
@@ -474,6 +483,9 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		if doc := decodeXHTML(inner); doc != nil {
 			event.Formatting = doc
 		}
+	}
+	if !encrypted && event.Kind == messaging.EventMessage && event.ReplyTo != "" {
+		event.ReplyFallback = replyFallbackRanges(inner, body)
 	}
 
 	if encrypted {
@@ -551,6 +563,7 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		if bodyConsumed {
 			event.Body = ""
 			event.Formatting = nil
+			event.ReplyFallback = nil
 		}
 		event.Attachments = attachments
 	}
@@ -568,6 +581,138 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		return nil, err
 	}
 	return event, nil
+}
+
+// replyFallbackRanges extracts the XEP-0428 compatibility fallback regions
+// for an XEP-0461 reply. If a client did not send an explicit fallback marker,
+// a conservative leading "> " quote block is recognized as the common legacy
+// fallback style. Ranges are Unicode code point offsets, matching XEP-0428's
+// XEP-0426 character counting.
+func replyFallbackRanges(inner *Element, body string) []messaging.TextRange {
+	runes := []rune(body)
+	if len(runes) == 0 {
+		return nil
+	}
+	var ranges []messaging.TextRange
+	explicit := false
+	for _, fallback := range inner.ChildrenNamed(NSFallback, "fallback") {
+		if forSpec := fallback.Attr("for"); forSpec != "" && forSpec != NSReply {
+			continue
+		}
+		if len(fallback.Children) == 0 {
+			ranges = append(ranges, messaging.TextRange{Start: 0, End: len(runes)})
+			explicit = true
+			continue
+		}
+		bodies := fallback.ChildrenNamed(NSFallback, "body")
+		if len(bodies) == 0 {
+			// A fallback that only marks <subject/> does not describe a body
+			// region; eliminating the body would lose user content.
+			continue
+		}
+		for _, bodyPart := range bodies {
+			if len(bodyPart.Children) > 0 || strings.TrimSpace(bodyPart.Text) != "" {
+				continue
+			}
+			start, end := 0, len(runes)
+			if raw, ok := attrPresent(bodyPart, "start"); ok {
+				parsed, err := strconv.ParseUint(raw, 10, 31)
+				if err != nil {
+					continue
+				}
+				start = int(parsed)
+			}
+			if raw, ok := attrPresent(bodyPart, "end"); ok {
+				parsed, err := strconv.ParseUint(raw, 10, 31)
+				if err != nil {
+					continue
+				}
+				end = int(parsed)
+			}
+			if start < 0 || end > len(runes) || start >= end {
+				continue
+			}
+			ranges = append(ranges, messaging.TextRange{Start: start, End: end})
+			explicit = true
+		}
+	}
+	if explicit {
+		return normalizeFallbackRanges(ranges, len(runes))
+	}
+	return leadingQuoteFallbackRanges(runes)
+}
+
+func attrPresent(el *Element, local string) (string, bool) {
+	for _, attr := range el.Attrs {
+		if attr.Name.Space == "" && attr.Name.Local == local {
+			return attr.Value, true
+		}
+	}
+	return "", false
+}
+
+func normalizeFallbackRanges(ranges []messaging.TextRange, bodyLen int) []messaging.TextRange {
+	sort.Slice(ranges, func(i, j int) bool {
+		if ranges[i].Start != ranges[j].Start {
+			return ranges[i].Start < ranges[j].Start
+		}
+		return ranges[i].End < ranges[j].End
+	})
+	out := make([]messaging.TextRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r.Start < 0 || r.End <= r.Start || r.End > bodyLen {
+			continue
+		}
+		if len(out) > 0 && r.Start <= out[len(out)-1].End {
+			if r.End > out[len(out)-1].End {
+				out[len(out)-1].End = r.End
+			}
+			continue
+		}
+		out = append(out, r)
+		if len(out) == messaging.MaxReplyFallbackRanges {
+			break
+		}
+	}
+	return out
+}
+
+func leadingQuoteFallbackRanges(runes []rune) []messaging.TextRange {
+	pos := 0
+	found := false
+	blankUsed := false
+	for pos < len(runes) {
+		lineStart := pos
+		for pos < len(runes) && runes[pos] != '\n' {
+			pos++
+		}
+		lineEnd := pos
+		if lineEnd > lineStart && runes[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		next := pos
+		if next < len(runes) && runes[next] == '\n' {
+			next++
+		}
+		line := string(runes[lineStart:lineEnd])
+		if strings.HasPrefix(line, "> ") || line == ">" {
+			found = true
+			blankUsed = false
+			pos = next
+			continue
+		}
+		if found && !blankUsed && strings.TrimSpace(line) == "" {
+			blankUsed = true
+			pos = next
+			continue
+		}
+		pos = lineStart
+		break
+	}
+	if !found || pos == 0 || strings.TrimSpace(string(runes[pos:])) == "" {
+		return nil
+	}
+	return []messaging.TextRange{{Start: 0, End: pos}}
 }
 
 func childAttr(el *Element, space, child, attr string) string {

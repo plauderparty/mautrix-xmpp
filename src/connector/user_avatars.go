@@ -161,17 +161,6 @@ func (c *Connector) processContactAvatarUpdate(ctx context.Context, update conta
 	if update.client != nil && update.client.purging.Load() {
 		return
 	}
-	ghostID := networkid.UserID(identity.UserID(update.jid))
-	ghost, err := c.br.GetExistingGhostByID(ctx, ghostID)
-	if err != nil {
-		c.br.Log.Warn().Err(err).Str("jid", update.jid.String()).Msg("Failed to load ghost for XMPP avatar update")
-		return
-	}
-	if ghost == nil {
-		// No Matrix ghost exists yet; GetUserInfo will use the engine cache when
-		// the ghost is eventually created.
-		return
-	}
 	var avatar *bridgev2.Avatar
 	if update.remove {
 		avatar = bridgeUserAvatar("", nil)
@@ -187,7 +176,17 @@ func (c *Connector) processContactAvatarUpdate(ctx context.Context, update conta
 		}
 		avatar = bridgeUserAvatar(avatarContentID(data), data)
 	}
-	ghost.UpdateInfo(ctx, &bridgev2.UserInfo{Avatar: avatar})
+	ghostID := networkid.UserID(identity.UserID(update.jid))
+	ghost, err := c.br.GetExistingGhostByID(ctx, ghostID)
+	if err != nil {
+		c.br.Log.Warn().Err(err).Str("jid", update.jid.String()).Msg("Failed to load ghost for XMPP avatar update")
+		return
+	}
+	if ghost != nil {
+		ghost.UpdateInfo(ctx, &bridgev2.UserInfo{Avatar: avatar})
+	}
+	// Even if the ghost row does not exist, an existing direct portal may still
+	// need its room avatar updated from the engine cache/change.
 	c.notifyDirectPortalAvatars(ctx, update.jid, avatar)
 }
 
@@ -198,9 +197,9 @@ func (c *Connector) notifyDirectPortalAvatars(ctx context.Context, jid identity.
 	if c == nil || c.br == nil || jid.IsZero() || avatar == nil {
 		return
 	}
-	info := contactAvatarChatInfo(avatar)
-	if info == nil {
-		return
+	info := &bridgev2.ChatInfo{
+		Avatar:       avatar,
+		ExtraUpdates: c.directPortalExtraUpdates(true),
 	}
 	chat := messaging.DirectChat(jid.Bare())
 	for _, login := range c.br.GetAllCachedUserLogins() {
@@ -213,7 +212,8 @@ func (c *Connector) notifyDirectPortalAvatars(ctx context.Context, jid identity.
 		}
 		key := portalKey(login.ID, chat)
 		portal, err := c.br.DB.Portal.GetByKey(ctx, key)
-		if err != nil || portal == nil || portal.MXID == "" || portal.RoomType != database.RoomTypeDM {
+		if err != nil || portal == nil || portal.MXID == "" ||
+			(portal.RoomType != database.RoomTypeDM && portal.RoomType != "") {
 			continue
 		}
 		client.queueChatInfoChange(key, info, "contact_avatar_update")
@@ -634,6 +634,22 @@ func (c *Connector) applyMatrixProfileAvatarToLogins(ctx context.Context, mxid i
 		}
 		if !doublePuppet {
 			c.queueContactAvatar(client, client.Account.Bare(), state.Data, state.MIMEType, remove)
+		}
+		var ownAvatar *bridgev2.Avatar
+		if remove {
+			ownAvatar = bridgeUserAvatar("", nil)
+		} else {
+			ownAvatar = bridgeUserAvatar(state.ContentID, state.Data)
+		}
+		if ownAvatar != nil {
+			selfKey := portalKey(login.ID, messaging.DirectChat(client.Account))
+			if portal, err := c.br.DB.Portal.GetByKey(ctx, selfKey); err == nil && portal != nil && portal.MXID != "" &&
+				(portal.RoomType == database.RoomTypeDM || portal.RoomType == "") {
+				client.queueChatInfoChange(selfKey, &bridgev2.ChatInfo{
+					Avatar:       ownAvatar,
+					ExtraUpdates: c.directPortalExtraUpdates(true),
+				}, "own_avatar_update")
+			}
 		}
 	}
 }

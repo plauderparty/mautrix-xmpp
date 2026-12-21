@@ -68,6 +68,7 @@ type fakeMatrix struct {
 	failDeletes    int
 	deleteAttempts int
 	members        map[id.RoomID]map[id.UserID]*event.MemberEventContent
+	state          map[id.RoomID]map[string]json.RawMessage
 	createdRooms   []mautrix.ReqCreateRoom
 	createRoomErr  error
 	redactFailures int
@@ -92,6 +93,7 @@ func newFakeMatrix() *fakeMatrix {
 		ghostPresenceErr:      make(map[id.UserID]error),
 		ghostPresenceAttempts: make(map[id.UserID]int),
 		avatarURLs:            make(map[id.UserID]id.ContentURIString),
+		state:                 make(map[id.RoomID]map[string]json.RawMessage),
 	}
 }
 
@@ -262,6 +264,43 @@ func (m *fakeMatrix) GetMemberInfo(_ context.Context, roomID id.RoomID, userID i
 	return nil, nil
 }
 
+func fakeStateKey(eventType event.Type, stateKey string) string {
+	return eventType.Type + "\x00" + stateKey
+}
+
+func (m *fakeMatrix) putStateLocked(roomID id.RoomID, eventType event.Type, stateKey string, raw json.RawMessage) {
+	if m.state == nil {
+		m.state = make(map[id.RoomID]map[string]json.RawMessage)
+	}
+	if m.state[roomID] == nil {
+		m.state[roomID] = make(map[string]json.RawMessage)
+	}
+	m.state[roomID][fakeStateKey(eventType, stateKey)] = append(json.RawMessage(nil), raw...)
+}
+
+func (m *fakeMatrix) GetStateEvent(_ context.Context, roomID id.RoomID, eventType event.Type, stateKey string) (*event.Event, error) {
+	m.mu.Lock()
+	raw, ok := m.state[roomID][fakeStateKey(eventType, stateKey)]
+	raw = append(json.RawMessage(nil), raw...)
+	m.mu.Unlock()
+	if !ok {
+		return nil, mautrix.MNotFound
+	}
+	key := stateKey
+	evt := &event.Event{
+		Type:     eventType,
+		StateKey: &key,
+		RoomID:   roomID,
+		Content:  event.Content{VeryRaw: raw},
+	}
+	if _, known := event.TypeMap[eventType]; known {
+		if err := evt.Content.ParseRaw(eventType); err != nil {
+			return nil, err
+		}
+	}
+	return evt, nil
+}
+
 func (m *fakeMatrix) BatchSend(context.Context, id.RoomID, *mautrix.ReqBeeperBatchSend, []*bridgev2.MatrixSendExtra) (*mautrix.RespBeeperBatchSend, error) {
 	return nil, errors.New("batch send not supported")
 }
@@ -408,11 +447,32 @@ func (i *fakeIntent) SendMessage(_ context.Context, roomID id.RoomID, eventType 
 }
 
 func (i *fakeIntent) SendState(_ context.Context, roomID id.RoomID, eventType event.Type, stateKey string, content *event.Content, _ time.Time) (*mautrix.RespSendEvent, error) {
-	id := i.nextEventID()
+	evtID := i.nextEventID()
+	raw := i.matrix.contentJSON(content)
 	i.matrix.recordEvent(recordedMatrixEvent{
-		RoomID: roomID, Sender: i.mxid, Type: eventType, StateKey: stateKey, Content: i.matrix.contentJSON(content),
+		RoomID: roomID, Sender: i.mxid, Type: eventType, StateKey: stateKey, Content: raw,
 	})
-	return &mautrix.RespSendEvent{EventID: id}, nil
+	i.matrix.mu.Lock()
+	i.matrix.putStateLocked(roomID, eventType, stateKey, raw)
+	if eventType == event.StateMember && stateKey != "" {
+		var member event.MemberEventContent
+		if content != nil {
+			if parsed, ok := content.Parsed.(*event.MemberEventContent); ok && parsed != nil {
+				member = *parsed
+			} else if json.Unmarshal(raw, &member) != nil {
+				member = event.MemberEventContent{}
+			}
+		}
+		if i.matrix.members == nil {
+			i.matrix.members = make(map[id.RoomID]map[id.UserID]*event.MemberEventContent)
+		}
+		if i.matrix.members[roomID] == nil {
+			i.matrix.members[roomID] = make(map[id.UserID]*event.MemberEventContent)
+		}
+		i.matrix.members[roomID][id.UserID(stateKey)] = &member
+	}
+	i.matrix.mu.Unlock()
+	return &mautrix.RespSendEvent{EventID: evtID}, nil
 }
 
 func (i *fakeIntent) MarkRead(context.Context, id.RoomID, id.EventID, time.Time) error { return nil }

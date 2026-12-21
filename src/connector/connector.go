@@ -60,6 +60,7 @@ type Connector struct {
 	matrixProfiles    map[id.UserID]*matrixProfileState
 	profileJobs       map[id.UserID]*ownAvatarEvent
 	profileAvatarWake chan struct{}
+	directRepairWake  chan struct{}
 
 	matrixPresenceMu       sync.Mutex
 	matrixPresence         map[id.UserID]presence.MatrixState
@@ -105,6 +106,7 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.matrixProfiles = make(map[id.UserID]*matrixProfileState)
 	c.profileJobs = make(map[id.UserID]*ownAvatarEvent)
 	c.profileAvatarWake = make(chan struct{}, 1)
+	c.directRepairWake = make(chan struct{}, 1)
 	c.matrixPresence = make(map[id.UserID]presence.MatrixState)
 	c.matrixPresenceRooms = make(map[id.UserID]id.RoomID)
 	c.matrixPresenceWake = make(chan struct{}, 1)
@@ -146,6 +148,8 @@ func (c *Connector) Start(ctx context.Context) error {
 	go c.matrixPresenceLoop(ctx)
 	go c.contactAvatarLoop(ctx)
 	go c.profileAvatarLoop(ctx)
+	go c.directRepairLoop(ctx)
+	c.queueDirectPortalRepair()
 	if c.br != nil {
 		for _, login := range c.br.GetAllCachedUserLogins() {
 			if login != nil && login.User != nil {

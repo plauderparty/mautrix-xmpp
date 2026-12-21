@@ -76,7 +76,7 @@ func (c *XMPPClient) directChatAvatar(ctx context.Context, peer identity.JID) *b
 	if err != nil || ghost == nil {
 		return nil
 	}
-	if ghost.AvatarMXC != "" {
+	if ghost.AvatarID != "" && ghost.AvatarMXC != "" {
 		return &bridgev2.Avatar{
 			ID:   ghost.AvatarID,
 			MXC:  ghost.AvatarMXC,
@@ -87,17 +87,6 @@ func (c *XMPPClient) directChatAvatar(ctx context.Context, peer identity.JID) *b
 		return &bridgev2.Avatar{Remove: true}
 	}
 	return nil
-}
-
-// contactAvatarChatInfo builds the Matrix-side room avatar update for an
-// observable XMPP peer avatar change. Explicit DM names make bridgev2's
-// ghost-driven metadata update skip those portals, so the connector must push
-// the room avatar itself.
-func contactAvatarChatInfo(avatar *bridgev2.Avatar) *bridgev2.ChatInfo {
-	if avatar == nil {
-		return nil
-	}
-	return &bridgev2.ChatInfo{Avatar: avatar}
 }
 
 func contactNameChatInfo(client *XMPPClient, customName bool, update contactNameUpdate) *bridgev2.ChatInfo {

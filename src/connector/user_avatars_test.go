@@ -519,3 +519,43 @@ func TestDirectChatAvatarUnknownDoesNotClearExisting(t *testing.T) {
 		t.Fatalf("fresh ghost avatar = %#v, want nil", avatar)
 	}
 }
+
+func TestPeerAvatarUpdatesAllDirectPortalLogins(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	first := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	second := tb.createLogin("@alice:test", "other@example.com", "secret", "other")
+	peer := identity.MustParseJID("peer@example.org")
+	var portalRooms []id.RoomID
+	for _, client := range []*XMPPClient{first, second} {
+		chat := messaging.DirectChat(peer)
+		if err := client.HandleEvent(tb.ctx, &messaging.Event{
+			Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+			RemoteID: "multi-login-" + string(client.UserLogin.ID), RawID: "multi-raw-" + string(client.UserLogin.ID),
+			Body: "hello", Timestamp: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+		if err != nil || portal == nil || portal.MXID == "" {
+			t.Fatalf("portal = %#v, %v", portal, err)
+		}
+		portalRooms = append(portalRooms, portal.MXID)
+	}
+	avatar := connectorPNG(t)
+	tb.connector.processContactAvatarUpdate(tb.ctx, contactAvatarUpdate{
+		client: first, jid: peer, data: avatar, mime: "image/png",
+	})
+	for _, roomID := range portalRooms {
+		roomID := roomID
+		waitForCondition(t, 3*time.Second, func() bool {
+			urls := roomAvatarEvents(tb, roomID)
+			if len(urls) == 0 || urls[len(urls)-1] == "" {
+				return false
+			}
+			tb.matrix.mu.Lock()
+			uploaded := append([]byte(nil), tb.matrix.uploads[string(urls[len(urls)-1])]...)
+			tb.matrix.mu.Unlock()
+			return bytes.Equal(uploaded, avatar)
+		}, "peer avatar update for direct portal "+string(roomID))
+	}
+}

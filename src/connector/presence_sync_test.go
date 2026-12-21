@@ -52,7 +52,7 @@ func TestRosterPresenceUpdatesGhostPresence(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
-		return got.Presence == event.PresenceOffline
+		return got.Presence == event.PresenceOffline && got.StatusMsg == ""
 	}, "offline ghost presence")
 }
 
@@ -157,7 +157,8 @@ func TestRosterPresenceUpdatesForEveryXMPPShowTransition(t *testing.T) {
 		{"xa", "working", event.PresenceUnavailable, "Extended away: working"},
 		{"dnd", "working", event.PresenceUnavailable, "Do not disturb: working"},
 		{"away", "", event.PresenceUnavailable, "Away"},
-		{"", "working", event.PresenceOnline, "working"},
+		{"", "", event.PresenceOnline, ""},
+		{"chat", "", event.PresenceOnline, "Chat"},
 	}
 	for i, step := range transitions {
 		if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{

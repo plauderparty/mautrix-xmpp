@@ -27,7 +27,9 @@ var (
 )
 
 const (
-	maxQueuedContactAvatarUpdates = 1024
+	maxQueuedContactAvatarUpdates = 512
+	maxQueuedContactAvatarBytes   = 32 << 20
+	maxProfileDataBytes           = 64 << 20
 	matrixAvatarUploadTimeout     = 30 * time.Second
 )
 
@@ -69,14 +71,33 @@ func (c *Connector) queueContactAvatar(client *XMPPClient, jid identity.JID, dat
 	if c.contactAvatars == nil {
 		c.contactAvatars = make(map[string]contactAvatarUpdate)
 	}
-	if _, exists := c.contactAvatars[key]; !exists && len(c.contactAvatars) >= maxQueuedContactAvatarUpdates {
-		// Refresh before dropping so a stale entry cannot starve newer updates.
-		for old := range c.contactAvatars {
-			delete(c.contactAvatars, old)
+	// Bound both entry count and retained bytes; evict older queued avatars
+	// before dropping the newest update.
+	totalBytes := 0
+	for _, queued := range c.contactAvatars {
+		totalBytes += len(queued.data)
+	}
+	if existing, ok := c.contactAvatars[key]; ok {
+		totalBytes -= len(existing.data)
+	}
+	for len(c.contactAvatars) >= maxQueuedContactAvatarUpdates || totalBytes+len(update.data) > maxQueuedContactAvatarBytes {
+		evicted := false
+		for oldKey, oldUpdate := range c.contactAvatars {
+			if oldKey == key {
+				continue
+			}
+			delete(c.contactAvatars, oldKey)
+			totalBytes -= len(oldUpdate.data)
+			evicted = true
+			break
+		}
+		if !evicted {
 			break
 		}
 	}
-	c.contactAvatars[key] = update
+	if totalBytes+len(update.data) <= maxQueuedContactAvatarBytes {
+		c.contactAvatars[key] = update
+	}
 	c.contactAvatarMu.Unlock()
 	signalWake(c.contactAvatarWake)
 }
@@ -335,8 +356,11 @@ func (c *Connector) cachedMatrixProfileAvatar(mxid id.UserID) (*bridgev2.Avatar,
 	contentID := state.ContentID
 	data := append([]byte(nil), state.Data...)
 	c.profileAvatarMu.Unlock()
-	if contentID == "" || len(data) == 0 {
+	if contentID == "" {
 		return &bridgev2.Avatar{Remove: true}, true
+	}
+	if len(data) == 0 {
+		return nil, false
 	}
 	return &bridgev2.Avatar{
 		ID: networkid.AvatarID(contentID),
@@ -359,6 +383,25 @@ func (c *Connector) saveProfileState(mxid id.UserID, state matrixProfileState) {
 		copied.Data = nil
 	}
 	c.matrixProfiles[mxid] = &copied
+	totalBytes := 0
+	for _, stored := range c.matrixProfiles {
+		totalBytes += len(stored.Data)
+	}
+	for totalBytes > maxProfileDataBytes {
+		evicted := false
+		for otherID, stored := range c.matrixProfiles {
+			if otherID == mxid || len(stored.Data) == 0 {
+				continue
+			}
+			totalBytes -= len(stored.Data)
+			stored.Data = nil
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
 }
 
 type matrixProfileReader interface {

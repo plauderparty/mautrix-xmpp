@@ -18,6 +18,7 @@ import (
 
 const (
 	maxCachedUserAvatars    = 2048
+	maxCachedAvatarBytes    = 64 << 20
 	maxQueuedAvatarFetches  = 1024
 	avatarRequestTimeout    = 20 * time.Second
 	ownAvatarRequestTimeout = 30 * time.Second
@@ -208,7 +209,13 @@ func (e *Engine) forgetCachedUserAvatar(jid identity.JID) {
 	}
 	key := jid.Bare().String()
 	e.avatarMu.Lock()
-	delete(e.avatarCache, key)
+	if cached, ok := e.avatarCache[key]; ok {
+		e.avatarCacheBytes -= len(cached.data)
+		if e.avatarCacheBytes < 0 {
+			e.avatarCacheBytes = 0
+		}
+		delete(e.avatarCache, key)
+	}
 	delete(e.avatarSeen, key)
 	delete(e.avatarQueue, key)
 	e.avatarMu.Unlock()
@@ -228,15 +235,26 @@ func (e *Engine) storeUserAvatar(jid identity.JID, data []byte, mimeType string)
 	previous, ok := e.avatarCache[key]
 	had = ok
 	changed = !ok || previous.contentID != entry.contentID || previous.mimeType != entry.mimeType
-	if len(e.avatarCache) >= maxCachedUserAvatars {
-		if _, exists := e.avatarCache[key]; !exists {
-			for existing := range e.avatarCache {
-				delete(e.avatarCache, existing)
-				break
+	e.avatarCache[key] = entry
+	e.avatarCacheBytes += len(entry.data) - len(previous.data)
+	for len(e.avatarCache) > maxCachedUserAvatars || e.avatarCacheBytes > maxCachedAvatarBytes {
+		evicted := false
+		for existing, cached := range e.avatarCache {
+			if existing == key {
+				continue
 			}
+			delete(e.avatarCache, existing)
+			e.avatarCacheBytes -= len(cached.data)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
 		}
 	}
-	e.avatarCache[key] = entry
+	if e.avatarCacheBytes < 0 {
+		e.avatarCacheBytes = 0
+	}
 	e.avatarMu.Unlock()
 	return entry, had, changed
 }

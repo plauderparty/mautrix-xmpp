@@ -63,6 +63,7 @@ type Engine struct {
 	// JID and fetched asynchronously from vCard/PEP.
 	avatarMu            sync.Mutex
 	avatarCache         map[string]cachedUserAvatar
+	avatarCacheBytes    int
 	avatarQueue         map[string]avatarFetchRequest
 	avatarSeen          map[string]struct{}
 	avatarWake          chan struct{}

@@ -231,6 +231,12 @@ func (m *fakeMatrix) snapshotCreatedRooms() []mautrix.ReqCreateRoom {
 	return append([]mautrix.ReqCreateRoom(nil), m.createdRooms...)
 }
 
+func (m *fakeMatrix) snapshotInvites() []id.UserID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]id.UserID(nil), m.invites...)
+}
+
 func (m *fakeMatrix) setCreateRoomError(err error) {
 	m.mu.Lock()
 	m.createRoomErr = err
@@ -359,10 +365,17 @@ func (i *fakeIntent) DeleteRoom(_ context.Context, roomID id.RoomID, _ bool) err
 	i.matrix.deletedRooms = append(i.matrix.deletedRooms, roomID)
 	return nil
 }
-func (i *fakeIntent) EnsureInvited(_ context.Context, _ id.RoomID, userID id.UserID) error {
+func (i *fakeIntent) EnsureInvited(_ context.Context, roomID id.RoomID, userID id.UserID) error {
 	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
 	i.matrix.invites = append(i.matrix.invites, userID)
-	i.matrix.mu.Unlock()
+	if i.matrix.members == nil {
+		i.matrix.members = make(map[id.RoomID]map[id.UserID]*event.MemberEventContent)
+	}
+	if i.matrix.members[roomID] == nil {
+		i.matrix.members[roomID] = make(map[id.UserID]*event.MemberEventContent)
+	}
+	i.matrix.members[roomID][userID] = &event.MemberEventContent{Membership: event.MembershipInvite}
 	return nil
 }
 func (i *fakeIntent) TagRoom(context.Context, id.RoomID, event.RoomTag, bool) error { return nil }

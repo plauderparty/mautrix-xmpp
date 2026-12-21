@@ -19,6 +19,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/provisionutil"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -1467,6 +1468,27 @@ func TestPasswordLoginRejectsInvalidInputBeforeProbe(t *testing.T) {
 	}
 }
 
+func requireChatMember(t *testing.T, info *bridgev2.ChatInfo, sender networkid.UserID, wantSelf bool, wantLogin networkid.UserLoginID) bridgev2.ChatMember {
+	t.Helper()
+	if info == nil || info.Members == nil {
+		t.Fatalf("chat info has no member list: %#v", info)
+	}
+	member, ok := info.Members.MemberMap[sender]
+	if !ok {
+		t.Fatalf("member %q missing from %#v", sender, info.Members.MemberMap)
+	}
+	if member.IsFromMe != wantSelf {
+		t.Fatalf("member %q IsFromMe = %v, want %v", sender, member.IsFromMe, wantSelf)
+	}
+	if wantSelf && member.SenderLogin != wantLogin {
+		t.Fatalf("member %q SenderLogin = %q, want %q", sender, member.SenderLogin, wantLogin)
+	}
+	if member.Membership != event.MembershipJoin {
+		t.Fatalf("member %q membership = %q, want join", sender, member.Membership)
+	}
+	return member
+}
+
 func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -1486,9 +1508,26 @@ func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	if err != nil || info.Name == nil || *info.Name != "peer@example.org" || info.Type == nil || *info.Type != database.RoomTypeDM {
 		t.Fatalf("DM chat info = %#v, %v", info, err)
 	}
-	if info.Members == nil || len(info.Members.MemberMap) != 1 {
+	if info.Members == nil || len(info.Members.MemberMap) != 2 {
 		t.Fatalf("DM members = %#v", info.Members)
 	}
+	requireChatMember(t, info, client.GetUserID(), true, client.UserLogin.ID)
+	requireChatMember(t, info, networkid.UserID(identity.UserID(peer)), false, "")
+
+	pmChat := messaging.PrivateChat(identity.MustParseJID("room@conference.example.org"), "occupant")
+	pmPortal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, pmChat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmInfo, err := client.GetChatInfo(tb.ctx, pmPortal)
+	if err != nil {
+		t.Fatalf("MUC PM chat info failed: %v", err)
+	}
+	if pmInfo.Members == nil || len(pmInfo.Members.MemberMap) != 2 {
+		t.Fatalf("MUC PM members = %#v", pmInfo.Members)
+	}
+	requireChatMember(t, pmInfo, client.GetUserID(), true, client.UserLogin.ID)
+	requireChatMember(t, pmInfo, networkid.UserID(mucPMGhostID(pmChat)), false, "")
 
 	dmCaps := client.GetCapabilities(tb.ctx, dm)
 	if dmCaps.DeleteChat || dmCaps.Edit != event.CapLevelFullySupported || dmCaps.Reaction != event.CapLevelFullySupported {
@@ -1510,6 +1549,10 @@ func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	if err != nil || groupInfo.Name == nil || *groupInfo.Name != "room" {
 		t.Fatalf("group chat info = %#v, %v", groupInfo, err)
 	}
+	if groupInfo.Members == nil || len(groupInfo.Members.MemberMap) != 1 {
+		t.Fatalf("empty group members = %#v", groupInfo.Members)
+	}
+	requireChatMember(t, groupInfo, client.GetUserID(), true, client.UserLogin.ID)
 
 	for ghostID, wantName := range map[string]string{
 		identity.UserID(identity.MustParseJID("bob@example.org")): "bob",
@@ -1551,6 +1594,11 @@ func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
 	if resp.Chat.PortalInfo == nil || resp.Chat.PortalInfo.MessageRequest == nil || *resp.Chat.PortalInfo.MessageRequest {
 		t.Fatalf("explicit chat portal info should not be a message request: %#v", resp.Chat.PortalInfo)
 	}
+	if resp.Chat.PortalInfo.Members == nil || len(resp.Chat.PortalInfo.Members.MemberMap) != 2 {
+		t.Fatalf("resolved chat members = %#v", resp.Chat.PortalInfo.Members)
+	}
+	requireChatMember(t, resp.Chat.PortalInfo, client.GetUserID(), true, client.UserLogin.ID)
+	requireChatMember(t, resp.Chat.PortalInfo, resp.UserID, false, "")
 	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, resp.Chat.PortalKey)
 	if err != nil || portal == nil || portal.OtherUserID != resp.UserID {
 		t.Fatalf("saved resolved portal = %#v, %v", portal, err)
@@ -1563,6 +1611,123 @@ func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
 	}
 	if _, err := client.ResolveIdentifier(tb.ctx, "muc-new:bad", false); err == nil {
 		t.Fatal("invalid new MUC identifier was resolved")
+	}
+}
+
+func TestBridgeStartChatCommandInvitesOwnerToCreatedRoom(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	tb.bridge.Commands = commands.NewProcessor(tb.bridge)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	user := client.UserLogin.User
+	user.Permissions = bridgeconfig.PermissionLevelUser
+	user.ManagementRoom = "!management:test"
+
+	tb.bridge.Commands.Handle(tb.ctx, "!management:test", "$start-chat:test", user, "start-chat bob@example.org", "")
+
+	var reply string
+	for _, body := range matrixEventBodies(t, tb, "!management:test") {
+		if strings.Contains(body, "Created chat with") {
+			reply = body
+		}
+	}
+	if reply == "" {
+		t.Fatalf("start-chat sent no creation reply: %v", matrixEventBodies(t, tb, "!management:test"))
+	}
+	rooms := tb.matrix.snapshotCreatedRooms()
+	if len(rooms) != 1 {
+		t.Fatalf("start-chat created %d Matrix rooms, want 1", len(rooms))
+	}
+	if !rooms[0].IsDirect {
+		t.Fatal("start-chat created a room that is not marked as a DM")
+	}
+	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(identity.MustParseJID("bob@example.org"))))
+	if err != nil || portal == nil || portal.MXID == "" {
+		t.Fatalf("start-chat portal = %#v, %v", portal, err)
+	}
+	invited := false
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.RoomID != portal.MXID || evt.Type != event.StateMember || id.UserID(evt.StateKey) != "@alice:test" {
+			continue
+		}
+		var member event.MemberEventContent
+		if err := json.Unmarshal(evt.Content, &member); err != nil {
+			t.Fatalf("decode owner membership event: %v", err)
+		}
+		if member.Membership == event.MembershipInvite || member.Membership == event.MembershipJoin {
+			invited = true
+		}
+	}
+	if !invited {
+		t.Fatalf("owner was not invited to created portal room %s: %#v", portal.MXID, tb.matrix.snapshotEvents())
+	}
+}
+
+func TestBridgeStartChatRepairsMissingOwnerInvite(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("bob@example.org")
+	key := portalKey(client.UserLogin.ID, messaging.DirectChat(peer))
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	portal.MXID = "!existing:test"
+	portal.RoomType = database.RoomTypeDM
+	portal.OtherUserID = networkid.UserID(identity.UserID(peer))
+	if err := portal.Save(tb.ctx); err != nil {
+		t.Fatal(err)
+	}
+	tb.matrix.mu.Lock()
+	tb.matrix.members = map[id.RoomID]map[id.UserID]*event.MemberEventContent{
+		portal.MXID: {
+			"@xmppbot:test": {Membership: event.MembershipJoin},
+		},
+	}
+	tb.matrix.mu.Unlock()
+
+	resp, err := provisionutil.ResolveIdentifier(tb.ctx, client.UserLogin, peer.String(), true)
+	if err != nil {
+		t.Fatalf("start-chat repair failed: %v", err)
+	}
+	if resp.JustCreated || resp.Portal == nil || resp.Portal.MXID != portal.MXID {
+		t.Fatalf("existing portal was not reused after repair: %#v", resp)
+	}
+	invites := tb.matrix.snapshotInvites()
+	if len(invites) != 1 || invites[0] != "@alice:test" {
+		t.Fatalf("repair invitations = %v, want one invitation for @alice:test", invites)
+	}
+	if rooms := tb.matrix.snapshotCreatedRooms(); len(rooms) != 0 {
+		t.Fatalf("repair recreated %d rooms, want 0", len(rooms))
+	}
+}
+
+func TestBridgeEnsurePortalOwnerInviteIsIdempotent(t *testing.T) {
+	for _, membership := range []event.Membership{event.MembershipInvite, event.MembershipJoin} {
+		t.Run(string(membership), func(t *testing.T) {
+			tb := newTestBridge(t, nil)
+			client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+			portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(identity.MustParseJID("bob@example.org"))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			portal.MXID = "!existing:test"
+			if err := portal.Save(tb.ctx); err != nil {
+				t.Fatal(err)
+			}
+			tb.matrix.mu.Lock()
+			tb.matrix.members = map[id.RoomID]map[id.UserID]*event.MemberEventContent{
+				portal.MXID: {
+					client.UserLogin.UserMXID: {Membership: membership},
+				},
+			}
+			tb.matrix.mu.Unlock()
+			if err := client.ensurePortalOwnerInvited(tb.ctx, portal); err != nil {
+				t.Fatalf("membership %s repair failed: %v", membership, err)
+			}
+			if invites := tb.matrix.snapshotInvites(); len(invites) != 0 {
+				t.Fatalf("membership %s sent duplicate invitations: %v", membership, invites)
+			}
+		})
 	}
 }
 

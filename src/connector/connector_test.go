@@ -131,6 +131,35 @@ func TestOriginIDIsIdempotentAndScoped(t *testing.T) {
 	}
 }
 
+func TestDirectChatMembersIncludeOwnerExactlyOnce(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	client := &XMPPClient{
+		Account:   account,
+		UserLogin: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: networkid.UserLoginID("me@example.com")}},
+	}
+	peer := identity.MustParseJID("peer@example.org")
+	members := client.directChatMembers(messaging.DirectChat(peer))
+	if len(members.MemberMap) != 2 {
+		t.Fatalf("direct members = %#v", members.MemberMap)
+	}
+	owner := members.MemberMap[client.GetUserID()]
+	if !owner.IsFromMe || owner.SenderLogin != client.UserLogin.ID || owner.Membership != event.MembershipJoin {
+		t.Fatalf("owner member = %#v", owner)
+	}
+	if _, ok := members.MemberMap[networkid.UserID(identity.UserID(peer))]; !ok {
+		t.Fatalf("peer missing from direct members: %#v", members.MemberMap)
+	}
+
+	selfMembers := client.directChatMembers(messaging.DirectChat(account))
+	if len(selfMembers.MemberMap) != 1 {
+		t.Fatalf("self chat members = %#v", selfMembers.MemberMap)
+	}
+	self := selfMembers.MemberMap[client.GetUserID()]
+	if !self.IsFromMe || self.Membership != event.MembershipJoin {
+		t.Fatalf("self chat owner member = %#v", self)
+	}
+}
+
 func TestSenderIdentity(t *testing.T) {
 	account := identity.MustParseJID("me@example.com")
 	client := &XMPPClient{

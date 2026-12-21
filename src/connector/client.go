@@ -363,18 +363,13 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 		return nil, err
 	}
 	name := chat.Peer.String()
-	join := event.MembershipJoin
 	info := &bridgev2.ChatInfo{
 		Name:    &name,
-		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
+		Members: c.directChatMembers(chat),
 	}
 	if chat.Kind == messaging.ChatPM {
 		dm := databaseRoomTypeDM()
 		info.Type = &dm
-		info.Members.MemberMap.Set(bridgev2.ChatMember{
-			EventSender: bridgev2.EventSender{Sender: networkid.UserID(mucPMGhostID(chat))},
-			Membership:  join,
-		})
 		return info, nil
 	}
 	if chat.Kind == messaging.ChatDirect {
@@ -390,13 +385,6 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 			}
 		}
 		info.UserBlocked = &blocked
-		if !chat.Peer.EqualBare(c.Account) {
-			uid := networkid.UserID(identity.UserID(chat.Peer))
-			info.Members.MemberMap.Set(bridgev2.ChatMember{
-				EventSender: bridgev2.EventSender{Sender: uid},
-				Membership:  join,
-			})
-		}
 		return info, nil
 	}
 	return c.groupChatInfo(chat.Peer), nil
@@ -440,7 +428,36 @@ func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bri
 
 // ResolveIdentifier starts a direct chat with a JID entered by the user. MUC
 // identifiers use the "muc:" prefix and are handled by the group subsystem.
+// ResolveIdentifier resolves a direct JID or MUC identifier. When creating a
+// chat it also repairs existing portal rooms whose Matrix owner was not part of
+// the original member list.
 func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+	resp, err := c.resolveIdentifier(ctx, identifier, createChat)
+	if err != nil || !createChat || resp == nil || resp.Chat == nil {
+		return resp, err
+	}
+	portal := resp.Chat.Portal
+	if portal == nil {
+		portal, err = c.Main.br.GetPortalByKey(ctx, resp.Chat.PortalKey)
+		if err != nil {
+			return nil, err
+		}
+		resp.Chat.Portal = portal
+	}
+	if err := c.ensurePortalOwnerInvited(ctx, portal); err != nil {
+		return nil, err
+	}
+	if portal.MXID != "" && portal.MessageRequest {
+		portal.MessageRequest = false
+		if err := portal.Save(ctx); err != nil {
+			return nil, err
+		}
+		portal.UpdateBridgeInfo(ctx)
+	}
+	return resp, nil
+}
+
+func (c *XMPPClient) resolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
 	if strings.HasPrefix(strings.ToLower(identifier), "muc-new:") {
 		return c.resolveNewMUC(ctx, identifier, createChat)
 	}
@@ -476,9 +493,7 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 		}
 		info := &bridgev2.ChatInfo{
 			Name: &name, Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
-			Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
-				EventSender: bridgev2.EventSender{Sender: userID}, Membership: event.MembershipJoin,
-			})},
+			Members: c.directChatMembers(chat),
 		}
 		portal, err := c.Main.br.GetPortalByKey(ctx, key)
 		if err != nil {
@@ -490,14 +505,7 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 				return nil, err
 			}
 		}
-		if portal.MXID != "" && portal.MessageRequest {
-			portal.MessageRequest = false
-			if err := portal.Save(ctx); err != nil {
-				return nil, err
-			}
-			portal.UpdateBridgeInfo(ctx)
-		}
-		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: key, PortalInfo: info}
+		resp.Chat = &bridgev2.CreateChatResponse{PortalKey: key, Portal: portal, PortalInfo: info}
 	}
 	return resp, nil
 }

@@ -46,21 +46,21 @@ func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 		Name: &name, Topic: topic,
 		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
 	}
-	if c.Engine == nil {
-		return info
-	}
-	for _, occ := range c.Engine.Occupants(room) {
-		ghostID := occ.GhostID(room, c.Main.Config.AllowRealJID)
-		if ghostID == identity.UserID(c.Account) {
-			continue
+	if c.Engine != nil {
+		for _, occ := range c.Engine.Occupants(room) {
+			ghostID := occ.GhostID(room, c.Main.Config.AllowRealJID)
+			if ghostID == identity.UserID(c.Account) {
+				continue
+			}
+			level := groups.PowerLevel(occ.Affiliation, occ.Role)
+			info.Members.MemberMap.Set(bridgev2.ChatMember{
+				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
+				Membership:  event.MembershipJoin,
+				PowerLevel:  &level,
+			})
 		}
-		level := groups.PowerLevel(occ.Affiliation, occ.Role)
-		info.Members.MemberMap.Set(bridgev2.ChatMember{
-			EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
-			Membership:  event.MembershipJoin,
-			PowerLevel:  &level,
-		})
 	}
+	info.Members.MemberMap.Set(c.ownerChatMember())
 	return info
 }
 

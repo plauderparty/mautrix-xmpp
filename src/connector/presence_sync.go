@@ -516,7 +516,7 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 		if !candidate.Summary.Online {
 			continue
 		}
-		if !chosen.Summary.Online || rosterSourcePreferred(candidate, chosen) {
+		if !chosen.Summary.Online || candidate.Seen > chosen.Seen {
 			chosen = candidate
 		}
 	}
@@ -525,10 +525,6 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 	}
 	update := presence.MatrixStateForSummary(chosen.Summary)
 	return rosterPresenceTarget{Presence: event.Presence(update.Presence), Status: update.Status}
-}
-
-func rosterSourcePreferred(candidate, current rosterPresenceSource) bool {
-	return candidate.Seen > current.Seen
 }
 
 // nextRosterPresenceUpdate returns the next due ghost update. Updates whose

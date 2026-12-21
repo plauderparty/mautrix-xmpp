@@ -339,9 +339,8 @@ func (t *Tracker) remove(bare, resource string) {
 // resources (online or chat) take precedence over away/xa/dnd so a secondary
 // away resource cannot hide the client the user is actively using. Within the
 // same availability class the most recently updated resource wins, ensuring
-// status-message changes propagate even when another resource has a higher
-// priority or a lexicographically smaller resourcepart. Priority and then the
-// resourcepart break ties for states restored from equal observations.
+// status-message changes propagate regardless of other resources' priorities
+// or resourcepart names.
 func (t *Tracker) Summary(bare string) Summary {
 	if t == nil || bare == "" {
 		return Summary{}
@@ -356,13 +355,11 @@ func (t *Tracker) Summary(bare string) Summary {
 	if !out.Online {
 		return out
 	}
-	bestName := ""
 	var best resourceState
 	first := true
-	for name, res := range byResource {
-		if first || resourcePreferred(res, name, best, bestName) {
+	for _, res := range byResource {
+		if first || resourcePreferred(res, best) {
 			first = false
-			bestName = name
 			best = res
 		}
 	}
@@ -372,19 +369,11 @@ func (t *Tracker) Summary(bare string) Summary {
 	return out
 }
 
-func resourcePreferred(candidate resourceState, candidateName string, current resourceState, currentName string) bool {
-	candidateActive := showActivelyAvailable(candidate.show)
-	currentActive := showActivelyAvailable(current.show)
-	if candidateActive != currentActive {
+func resourcePreferred(candidate, current resourceState) bool {
+	if candidateActive, currentActive := showActivelyAvailable(candidate.show), showActivelyAvailable(current.show); candidateActive != currentActive {
 		return candidateActive
 	}
-	if candidate.updated != current.updated {
-		return candidate.updated > current.updated
-	}
-	if candidate.priority != current.priority {
-		return candidate.priority > current.priority
-	}
-	return candidateName < currentName
+	return candidate.updated > current.updated
 }
 
 // AdvertisedNickname returns the nickname from the highest-priority available

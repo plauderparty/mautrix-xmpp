@@ -60,6 +60,7 @@ var (
 	_ bridgev2.IdentifierResolvingNetworkAPI = (*XMPPClient)(nil)
 	_ bridgev2.DeleteChatHandlingNetworkAPI  = (*XMPPClient)(nil)
 	_ engine.StateSink                       = (*XMPPClient)(nil)
+	_ engine.EchoSink                        = (*XMPPClient)(nil)
 	_ engine.OMEMOSink                       = (*XMPPClient)(nil)
 	_ engine.OMEMOChatSink                   = (*XMPPClient)(nil)
 )

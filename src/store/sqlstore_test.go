@@ -357,6 +357,35 @@ func TestSQLMessageReferences(t *testing.T) {
 	}
 }
 
+func TestSQLResolveRefUnique(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	login, chat := "me@example.com", "dm:peer@example.org"
+	if err := s.PutRef(ctx, login, chat, "raw-1", "peer@example.org", "bridge-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveRefUnique(ctx, login, chat, "raw-1"); err != nil || got != "bridge-1" {
+		t.Fatalf("unique ref = %q, %v", got, err)
+	}
+	// Copying the same bridge ID under another sender alias stays unambiguous.
+	if err := s.PutRef(ctx, login, chat, "raw-1", "other@example.org", "bridge-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveRefUnique(ctx, login, chat, "raw-1"); err != nil || got != "bridge-1" {
+		t.Fatalf("aliased unique ref = %q, %v", got, err)
+	}
+	// Different messages using one raw ID across senders must not be guessed.
+	if err := s.PutRef(ctx, login, chat, "raw-1", "third@example.org", "bridge-2"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveRefUnique(ctx, login, chat, "raw-1"); err != nil || got != "" {
+		t.Fatalf("ambiguous ref = %q, %v", got, err)
+	}
+	if got, err := s.ResolveRefUnique(ctx, login, chat, "missing"); err != nil || got != "" {
+		t.Fatalf("missing ref = %q, %v", got, err)
+	}
+}
+
 func TestSQLAliasBridgeOriginRefs(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newSQLStore(t)

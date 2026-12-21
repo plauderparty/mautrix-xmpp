@@ -45,6 +45,9 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	if msg.Content == nil {
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixMissingContent, nil)))
 	}
+	if msg.ReplyTo != nil {
+		msg.Content = replyTrimmedMatrixContent(msg.Content, true)
+	}
 	if chat.Kind == messaging.ChatDirect && msg.Portal.OtherUserID == "" {
 		msg.Portal.OtherUserID = networkid.UserID(identity.UserID(chat.Peer))
 		if err := msg.Portal.Save(ctx); err != nil {
@@ -83,8 +86,9 @@ func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		}
 	}
 	if msg.ReplyTo != nil {
-		if target := remoteIDOf(msg.ReplyTo); target != "" {
+		if target, targetAuthor := c.outboundReplyTarget(chat, msg.ReplyTo); target != "" {
 			ev.ReplyTo = target
+			ev.ReplyToJID = targetAuthor
 		}
 	}
 	ev.OriginID = c.matrixOriginID(chat, sourceEventID)

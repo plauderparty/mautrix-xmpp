@@ -46,26 +46,52 @@ func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) erro
 	if ev == nil || ev.Kind != messaging.EventMessage || ev.RemoteID == "" || c.Main == nil || c.Main.Store == nil {
 		return nil
 	}
-	senderKey := ev.SenderKey()
+	senderKeys := []string{ev.SenderKey()}
+	addSenderKey := func(key string) {
+		if key == "" {
+			return
+		}
+		for _, existing := range senderKeys {
+			if existing == key {
+				return
+			}
+		}
+		senderKeys = append(senderKeys, key)
+	}
+	if ev.Chat.Kind != messaging.ChatDirect {
+		// XEP-0461 "to" addresses the visible room occupant JID, while the
+		// daemon may track a distinct server occupant-id. Register the nick
+		// alias as well so exact lookups succeed without guessing.
+		if ev.OccupantNick != "" {
+			addSenderKey(ev.Chat.Peer.Bare().String() + "/" + ev.OccupantNick)
+		}
+		if !ev.Sender.IsZero() {
+			addSenderKey(ev.Sender.Bare().String())
+		}
+	}
 	seen := make(map[string]struct{}, len(ev.StanzaIDs)+3)
-	put := func(id string) error {
+	var ids []string
+	add := func(id string) {
 		if id == "" {
-			return nil
+			return
 		}
 		if _, duplicate := seen[id]; duplicate {
-			return nil
+			return
 		}
 		seen[id] = struct{}{}
-		return c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), id, senderKey, ev.RemoteID)
+		ids = append(ids, id)
 	}
-	for _, id := range []string{ev.RawID, ev.OriginID, ev.ArchiveID} {
-		if err := put(id); err != nil {
-			return err
-		}
-	}
+	add(ev.RawID)
+	add(ev.OriginID)
+	add(ev.ArchiveID)
 	for _, sid := range ev.StanzaIDs {
-		if err := put(sid.ID); err != nil {
-			return err
+		add(sid.ID)
+	}
+	for _, senderKey := range senderKeys {
+		for _, id := range ids {
+			if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), id, senderKey, ev.RemoteID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -360,35 +386,47 @@ func messageContentForLanguage(lang string, ev *messaging.Event) *event.MessageE
 }
 
 func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event) (*bridgev2.ConvertedMessage, error) {
+	var replyTarget networkid.MessageID
+	if ev.ReplyTo != "" {
+		target, err := c.resolveReplyTarget(ctx, ev)
+		if err != nil {
+			return nil, err
+		}
+		replyTarget = target
+	}
+	displayEv := ev
+	if replyTarget != "" {
+		stripped := ev.WithoutReplyFallback()
+		// Only remove the fallback when real content remains. A reply whose
+		// entire body was fallback text should keep the quote rather than turn
+		// into an empty Matrix message.
+		if strings.TrimSpace(stripped.Body) != "" || len(stripped.Attachments) > 0 || len(stripped.Unsupported) > 0 {
+			displayEv = &stripped
+		}
+	}
 	converted := &bridgev2.ConvertedMessage{}
-	if len(ev.Attachments) == 0 {
+	if len(displayEv.Attachments) == 0 {
 		converted.Parts = []*bridgev2.ConvertedMessagePart{{
 			ID:         "0",
 			Type:       event.EventMessage,
-			Content:    messageContentForLanguage(c.effectiveLanguage(ctx), ev),
-			DBMetadata: &MessageMetadata{RemoteID: ev.RawID, OriginID: ev.OriginID},
+			Content:    messageContentForLanguage(c.effectiveLanguage(ctx), displayEv),
+			DBMetadata: c.messageMetadataFor(ev),
 		}}
 	} else {
 		if c.Main.fetcher == nil {
 			return nil, errors.New("attachment fetcher is not initialized")
 		}
-		converted.Parts = make([]*bridgev2.ConvertedMessagePart, 0, len(ev.Attachments))
-		for i, attachment := range ev.Attachments {
-			part, err := c.convertAttachment(ctx, portal, intent, ev, attachment, i)
+		converted.Parts = make([]*bridgev2.ConvertedMessagePart, 0, len(displayEv.Attachments))
+		for i, attachment := range displayEv.Attachments {
+			part, err := c.convertAttachment(ctx, portal, intent, displayEv, attachment, i)
 			if err != nil {
 				return nil, err
 			}
 			converted.Parts = append(converted.Parts, part)
 		}
 	}
-	if ev.ReplyTo != "" {
-		target, err := c.resolveTarget(ctx, ev, ev.ReplyTo, false)
-		if err != nil {
-			return nil, err
-		}
-		if target != "" {
-			converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: target}
-		}
+	if replyTarget != "" {
+		converted.ReplyTo = &networkid.MessageOptionalPartID{MessageID: replyTarget}
 	}
 	return converted, nil
 }
@@ -430,7 +468,7 @@ func (c *XMPPClient) convertAttachment(ctx context.Context, portal *bridgev2.Por
 	}
 	return &bridgev2.ConvertedMessagePart{
 		ID: networkid.PartID(strconv.Itoa(index)), Type: event.EventMessage, Content: content,
-		DBMetadata: &MessageMetadata{RemoteID: ev.RawID, OriginID: ev.OriginID},
+		DBMetadata: c.messageMetadataFor(ev),
 	}, nil
 }
 

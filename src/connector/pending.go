@@ -233,7 +233,11 @@ func (c *XMPPClient) registerPending(msg *bridgev2.MatrixMessage, chat messaging
 	c.pending[key] = pending
 	c.pendingMu.Unlock()
 	msg.AddPendingToSave(nil, txnID, func(_ bridgev2.RemoteMessage, db *database.Message) (bool, error) {
-		db.Metadata = &MessageMetadata{RemoteID: ev.OriginID, OriginID: ev.OriginID}
+		db.Metadata = &MessageMetadata{
+			RemoteID:  ev.OriginID,
+			OriginID:  ev.OriginID,
+			AuthorJID: c.replyAuthorJIDForOutbound(chat),
+		}
 		refCtx, refCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer refCancel()
 		_ = c.Main.Store.PutRef(refCtx, string(c.UserLogin.ID), chat.PortalID(), ev.OriginID, pending.refKey, string(bridgeID))

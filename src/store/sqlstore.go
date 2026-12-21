@@ -692,6 +692,28 @@ func (s *SQLStore) AliasBridgeOriginRefs(ctx context.Context, account identity.J
 	return nil
 }
 
+// ResolveRefUnique resolves a raw XMPP stanza ID only when it maps to exactly
+// one bridge message in the chat, regardless of sender. It supports replies
+// whose author address is missing or uses an equivalent JID form, without
+// guessing when two senders used the same stanza ID.
+func (s *SQLStore) ResolveRefUnique(ctx context.Context, loginID, chatID, rawID string) (string, error) {
+	if rawID == "" {
+		return "", nil
+	}
+	var count int
+	var bridgeID string
+	err := s.QueryRow(ctx, `SELECT COUNT(DISTINCT bridge_id), COALESCE(MIN(bridge_id), '')
+		FROM mautrix_xmpp_refs WHERE login = $1 AND chat = $2 AND raw_id = $3`,
+		loginID, chatID, rawID).Scan(&count, &bridgeID)
+	if err != nil {
+		return "", fmt.Errorf("resolve unique XMPP message reference: %w", err)
+	}
+	if count != 1 {
+		return "", nil
+	}
+	return bridgeID, nil
+}
+
 // ResolveRef returns the bridge ID for a raw XMPP stanza ID, or "" when no
 // mapping exists. A non-empty senderKey requires an exact sender match so a
 // participant cannot address another sender's message by guessing its raw ID.

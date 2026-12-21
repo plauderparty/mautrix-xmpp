@@ -2,6 +2,8 @@ package connector
 
 import (
 	"maunium.net/go/mautrix/bridgev2/database"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
 // UserLoginMetadata is persisted by bridgev2. Password is a versioned
@@ -24,11 +26,16 @@ type PortalMetadata struct {
 	CustomName bool `json:"custom_name,omitempty"`
 }
 
-// MessageMetadata remembers the XMPP stanza ID used to address a bridged
-// message for replies, edits, reactions and retractions.
+// MessageMetadata remembers the XMPP stanza IDs and author address used to
+// address a bridged message for replies, edits, reactions and retractions.
 type MessageMetadata struct {
 	RemoteID string `json:"remote_id,omitempty"`
 	OriginID string `json:"origin_id,omitempty"`
+	// StanzaIDs keeps server-assigned XEP-0359 IDs so group replies can cite
+	// the room-issued stanza-id required by XEP-0461.
+	StanzaIDs []messaging.StanzaID `json:"stanza_ids,omitempty"`
+	// AuthorJID is the Protocol address used as XEP-0461's reply "to" target.
+	AuthorJID string `json:"author_jid,omitempty"`
 }
 
 func (m *MessageMetadata) CopyFrom(other any) {
@@ -39,7 +46,36 @@ func (m *MessageMetadata) CopyFrom(other any) {
 		if o.OriginID != "" {
 			m.OriginID = o.OriginID
 		}
+		if len(o.StanzaIDs) > 0 {
+			m.StanzaIDs = mergeStanzaIDs(m.StanzaIDs, o.StanzaIDs)
+		}
+		if o.AuthorJID != "" {
+			m.AuthorJID = o.AuthorJID
+		}
 	}
+}
+
+func mergeStanzaIDs(existing, added []messaging.StanzaID) []messaging.StanzaID {
+	out := append([]messaging.StanzaID(nil), existing...)
+	for _, sid := range added {
+		if sid.ID == "" || sid.By == "" {
+			continue
+		}
+		duplicate := false
+		for _, have := range out {
+			if have == sid {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			out = append(out, sid)
+		}
+	}
+	if len(out) > messaging.MaxStanzaIDs {
+		out = out[:messaging.MaxStanzaIDs]
+	}
+	return out
 }
 
 func (c *Connector) GetDBMetaTypes() database.MetaTypes {

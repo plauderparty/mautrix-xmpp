@@ -411,7 +411,7 @@ func StripPlainTextPrefix(doc *Document, prefix string) *Document {
 			}
 			if strings.HasPrefix(rest, "\n") {
 				blocks = blocks[1:]
-				prefix = rest[1:]
+				prefix = strings.TrimLeft(rest, "\n")
 				continue
 			}
 			return doc

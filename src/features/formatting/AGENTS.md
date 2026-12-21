@@ -1,3 +1,4 @@
 # Formatting model
 
 Protocol-neutral bounded formatting tree (`Document`/`Block`/`Span`) for the safe common subset. Parse Matrix formatted HTML and XEP-0071 XHTML-IM with an allowlist; unknown inline elements keep text, unknown blocks become paragraphs; scripts/styles/media are dropped with content. Validate bounds on parse and durable restore. Renderers escape text/attributes, revalidate links (HTTP/HTTPS/mailto, no credentials/control chars), wrap quotes in block-level `<p>` for valid XHTML, and always preserve a complete plain fallback. Never accept raw HTML/XML from a peer or re-emit untrusted markup. Pure package; tests cover bounds, links, literal markup and renderer escaping.
+`StripPlainTextPrefix` removes a resolved reply fallback prefix from leading quote/text blocks without mutating the source document; keep quote depth from leaking into following blocks.

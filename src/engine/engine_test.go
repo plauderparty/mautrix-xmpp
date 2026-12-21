@@ -198,6 +198,7 @@ func (d *fakeDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 type collectingSink struct {
 	mu             sync.Mutex
 	events         []*messaging.Event
+	echoEvents     []*messaging.Event
 	typingEvents   []*messaging.Event
 	groupPresences []*groups.Presence
 	rosterPresence []rosterPresenceEvent
@@ -244,6 +245,18 @@ func (s *collectingSink) groupCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.groupPresences)
+}
+
+func (s *collectingSink) HandleSuppressedEcho(_ context.Context, event *messaging.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.echoEvents = append(s.echoEvents, event)
+}
+
+func (s *collectingSink) echoCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.echoEvents)
 }
 
 func (s *collectingSink) HandleTyping(_ context.Context, event *messaging.Event) error {
@@ -443,8 +456,13 @@ func TestBridgeOwnEchoIsSuppressed(t *testing.T) {
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
-	e.rooms[room.String()] = &mucRoom{room: room, nick: "me", joined: true, occupants: map[string]groups.Occupant{}}
 	startEngine(t, e)
+	waitConnected(t, e)
+	// Reconnect processing resets joined state, so mark the room joined after
+	// the connection is established but before exercising the live echo path.
+	e.mu.Lock()
+	e.rooms[room.String()] = &mucRoom{room: room, nick: "me", joined: true, occupants: map[string]groups.Occupant{}}
+	e.mu.Unlock()
 
 	out := &messaging.Event{
 		Kind: messaging.EventMessage, Account: account, Chat: messaging.GroupChat(room),
@@ -468,10 +486,17 @@ func TestBridgeOwnEchoIsSuppressed(t *testing.T) {
 		SetAttr("from", "room@conference.example.org/me").SetAttr("type", "groupchat").SetAttr("id", "server-copy")
 	echo.Add(xmppwire.WithText(xmppwire.NSClient, "body", "from Matrix"))
 	echo.Add(xmppwire.New(xmppwire.NSStanzaID, "origin-id").SetAttr("id", "bridge-origin"))
+	echo.Add(xmppwire.New(xmppwire.NSStanzaID, "stanza-id").SetAttr("by", room.String()).SetAttr("id", "room-stanza"))
 	conn.in <- echo
-	time.Sleep(20 * time.Millisecond)
+	eventually(t, "suppressed echo identifiers reach sink", func() bool { return sink.echoCount() == 1 })
 	if sink.count() != 0 {
 		t.Fatal("bridge's own MUC echo was delivered to Matrix")
+	}
+	sink.mu.Lock()
+	echoEv := sink.echoEvents[0]
+	sink.mu.Unlock()
+	if len(echoEv.StanzaIDs) != 1 || echoEv.StanzaIDs[0].By != room.String() || echoEv.StanzaIDs[0].ID != "room-stanza" {
+		t.Fatalf("echo identifiers = %#v", echoEv.StanzaIDs)
 	}
 }
 

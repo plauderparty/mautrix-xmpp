@@ -179,6 +179,13 @@ type EchoRefAliaser interface {
 	AliasBridgeOriginRefs(ctx context.Context, account identity.JID, chat, originID string, aliases []string) error
 }
 
+// EchoSink is optionally implemented by a Sink to receive the identifiers
+// observed on a suppressed echo of a bridge-sent message. Implementations must
+// queue their work and return promptly because this runs on the receive loop.
+type EchoSink interface {
+	HandleSuppressedEcho(ctx context.Context, event *messaging.Event)
+}
+
 // Store is the complete persistence contract used by the account runtime.
 type Store interface {
 	reliability.Outbox

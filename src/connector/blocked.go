@@ -492,8 +492,9 @@ func (c *XMPPClient) replayBlockedSend(ctx context.Context, rec *store.BlockedSe
 					Type:    event.EventMessage,
 					Content: &copied,
 					DBMetadata: &MessageMetadata{
-						RemoteID: rec.OriginID,
-						OriginID: rec.OriginID,
+						RemoteID:  rec.OriginID,
+						OriginID:  rec.OriginID,
+						AuthorJID: c.replyAuthorJIDForOutbound(chat),
 					},
 				}},
 			}, nil

@@ -369,24 +369,27 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 // suppressed as a bridge origin. It is best effort: the echo is already
 // acknowledged and legacy stores without alias support remain valid.
 func (e *Engine) recordSuppressedEchoAliases(ctx context.Context, event *messaging.Event) {
-	aliaser, ok := e.store.(EchoRefAliaser)
-	if !ok || event == nil || event.OriginID == "" {
+	if event == nil || event.OriginID == "" {
 		return
 	}
-	aliases := make([]string, 0, len(event.StanzaIDs)+1)
-	for _, sid := range event.StanzaIDs {
-		if sid.ID != "" && sid.ID != event.OriginID {
-			aliases = append(aliases, sid.ID)
+	if aliaser, ok := e.store.(EchoRefAliaser); ok {
+		aliases := make([]string, 0, len(event.StanzaIDs)+1)
+		for _, sid := range event.StanzaIDs {
+			if sid.ID != "" && sid.ID != event.OriginID {
+				aliases = append(aliases, sid.ID)
+			}
+		}
+		if event.RawID != "" && event.RawID != event.OriginID {
+			aliases = append(aliases, event.RawID)
+		}
+		if len(aliases) > 0 {
+			if err := aliaser.AliasBridgeOriginRefs(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID, aliases); err != nil {
+				e.log.Debug().Err(err).Str("portal", event.Chat.PortalID()).Msg("Failed to store echo identifier aliases")
+			}
 		}
 	}
-	if event.RawID != "" && event.RawID != event.OriginID {
-		aliases = append(aliases, event.RawID)
-	}
-	if len(aliases) == 0 {
-		return
-	}
-	if err := aliaser.AliasBridgeOriginRefs(ctx, e.cfg.Account, event.Chat.PortalID(), event.OriginID, aliases); err != nil {
-		e.log.Debug().Err(err).Str("portal", event.Chat.PortalID()).Msg("Failed to store echo identifier aliases")
+	if sink, ok := e.sink.(EchoSink); ok {
+		sink.HandleSuppressedEcho(ctx, event)
 	}
 }
 

@@ -136,6 +136,14 @@ func TestStripPlainTextPrefixRemovesLeadingParagraphText(t *testing.T) {
 	}
 }
 
+func TestStripPlainTextPrefixConsumesBlankLineSeparator(t *testing.T) {
+	doc := mustParse(t, `<blockquote>quoted</blockquote><p>reply</p>`)
+	stripped := StripPlainTextPrefix(doc, "> quoted\n\n")
+	if got := PlainText(stripped); got != "reply" {
+		t.Fatalf("stripped text = %q", got)
+	}
+}
+
 func TestStripPlainTextPrefixRejectsMismatchedPrefix(t *testing.T) {
 	doc := mustParse(t, `<blockquote>quoted</blockquote><p>reply</p>`)
 	for _, prefix := range []string{"> different\n", "not a quote", "reply"} {

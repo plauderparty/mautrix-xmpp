@@ -119,16 +119,7 @@ func (c *Connector) flushContactNames(ctx context.Context) {
 			continue
 		}
 		name := directChatName(client.Account, update.jid, update.rosterName, update.advertisedNick)
-		info := &bridgev2.ChatInfo{Name: &name}
-		needsName := portal.Name != name || (!portal.NameSet && portal.MXID != "")
-		needsTopic := portal.Topic == ""
-		if needsTopic {
-			topic := directChatTopic(update.jid)
-			info.Topic = &topic
-		}
-		if !needsName && !needsTopic {
-			continue
-		}
-		client.queueChatInfoChange(key, info, "contact_name_update")
+		topic := directChatTopic(update.jid)
+		client.queueChatInfoChange(key, &bridgev2.ChatInfo{Name: &name, Topic: &topic}, "contact_name_update")
 	}
 }

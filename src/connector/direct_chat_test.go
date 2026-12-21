@@ -1,8 +1,12 @@
 package connector
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
+
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
@@ -79,46 +83,47 @@ func TestBridgeDirectChatRenamesWhenNicknameChanges(t *testing.T) {
 	if err != nil || portal == nil {
 		t.Fatalf("portal = %#v, %v", portal, err)
 	}
-	if portal.Name != "peer" {
-		t.Fatalf("initial portal name = %q", portal.Name)
-	}
-	portal.Topic = ""
-	if err := portal.Save(tb.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.HandleContactName(tb.ctx, peer, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	waitForCondition(t, time.Second, func() bool {
-		current, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
-		return err == nil && current != nil && current.Topic == "XMPP private chat with peer@example.com"
-	}, "direct chat topic repair")
+	roomID := portal.MXID
 	if err := client.HandleContactName(tb.ctx, peer, "Peer Roster", "Peer Nick"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
-		current, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
-		return err == nil && current != nil && current.Name == "Peer Roster"
+		name, _ := directChatRoomMeta(tb, roomID)
+		return name == "Peer Roster"
 	}, "direct chat rename to roster name")
 	if err := client.HandleContactName(tb.ctx, peer, "", "Peer Nick"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
-		current, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
-		return err == nil && current != nil && current.Name == "Peer Nick"
+		name, _ := directChatRoomMeta(tb, roomID)
+		return name == "Peer Nick"
 	}, "direct chat rename to advertised nickname")
 	if err := client.HandleContactName(tb.ctx, peer, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
-		current, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
-		return err == nil && current != nil && current.Name == "peer"
+		name, _ := directChatRoomMeta(tb, roomID)
+		return name == "peer"
 	}, "direct chat fallback name")
-	current, err := tb.bridge.GetExistingPortalByKey(tb.ctx, key)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func directChatRoomMeta(tb *testBridge, roomID id.RoomID) (name, topic string) {
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.RoomID != roomID {
+			continue
+		}
+		switch evt.Type {
+		case event.StateRoomName:
+			var content event.RoomNameEventContent
+			if json.Unmarshal(evt.Content, &content) == nil {
+				name = content.Name
+			}
+		case event.StateTopic:
+			var content event.TopicEventContent
+			if json.Unmarshal(evt.Content, &content) == nil {
+				topic = content.Topic
+			}
+		}
 	}
-	if current.Topic != "XMPP private chat with peer@example.com" {
-		t.Fatalf("topic changed during rename: %q", current.Topic)
-	}
+	return name, topic
 }

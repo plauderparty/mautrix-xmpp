@@ -192,21 +192,6 @@ func (s *connectorAvatarServer) presenceHasHash(hash string) bool {
 	return false
 }
 
-func connectTestClient(t *testing.T, tb *testBridge, client *XMPPClient) *testEngineConnection {
-	t.Helper()
-	if client.Engine == nil {
-		panic("engine must be attached before connecting")
-	}
-	runCtx, cancel := context.WithCancel(tb.ctx)
-	client.Connect(runCtx)
-	t.Cleanup(func() {
-		cancel()
-		client.Disconnect()
-	})
-	waitForCondition(t, 3*time.Second, func() bool { return client.connected.Load() }, "engine connection")
-	return nil
-}
-
 func TestMatrixProfileAvatarSyncsAllLoginsAndMatrixWins(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	matrixAvatar := connectorPNG(t)

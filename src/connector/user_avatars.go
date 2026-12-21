@@ -56,6 +56,25 @@ type contactAvatarUpdate struct {
 	remove bool
 }
 
+// bridgeUserAvatar converts validated bytes into the bridgev2 avatar shape.
+// An empty contentID means removal; non-empty content without retained bytes
+// returns nil so callers can distinguish "not loaded" from "removed".
+func bridgeUserAvatar(contentID string, data []byte) *bridgev2.Avatar {
+	if contentID == "" {
+		return &bridgev2.Avatar{Remove: true}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	copied := append([]byte(nil), data...)
+	return &bridgev2.Avatar{
+		ID: networkid.AvatarID(contentID),
+		Get: func(context.Context) ([]byte, error) {
+			return append([]byte(nil), copied...), nil
+		},
+	}
+}
+
 func (c *Connector) queueContactAvatar(client *XMPPClient, jid identity.JID, data []byte, mimeType string, remove bool) {
 	if c == nil || jid.IsZero() {
 		return
@@ -66,29 +85,27 @@ func (c *Connector) queueContactAvatar(client *XMPPClient, jid identity.JID, dat
 	if !remove && len(data) > 0 {
 		update.data = append([]byte(nil), data...)
 	}
+	if len(update.data) > maxQueuedContactAvatarBytes {
+		return
+	}
 	key := jid.Bare().String()
 	c.contactAvatarMu.Lock()
 	if c.contactAvatars == nil {
 		c.contactAvatars = make(map[string]contactAvatarUpdate)
 	}
-	// Bound both entry count and retained bytes; evict older queued avatars
-	// before dropping the newest update.
-	totalBytes := 0
-	for _, queued := range c.contactAvatars {
-		totalBytes += len(queued.data)
+	existing, replacing := c.contactAvatars[key]
+	if replacing {
+		c.contactAvatarBytes -= len(existing.data)
 	}
-	_, replacing := c.contactAvatars[key]
-	if existing, ok := c.contactAvatars[key]; ok {
-		totalBytes -= len(existing.data)
-	}
-	for (!replacing && len(c.contactAvatars) >= maxQueuedContactAvatarUpdates) || totalBytes+len(update.data) > maxQueuedContactAvatarBytes {
+	for (!replacing && len(c.contactAvatars) >= maxQueuedContactAvatarUpdates) ||
+		c.contactAvatarBytes+len(update.data) > maxQueuedContactAvatarBytes {
 		evicted := false
 		for oldKey, oldUpdate := range c.contactAvatars {
 			if oldKey == key {
 				continue
 			}
 			delete(c.contactAvatars, oldKey)
-			totalBytes -= len(oldUpdate.data)
+			c.contactAvatarBytes -= len(oldUpdate.data)
 			evicted = true
 			break
 		}
@@ -96,8 +113,12 @@ func (c *Connector) queueContactAvatar(client *XMPPClient, jid identity.JID, dat
 			break
 		}
 	}
-	if totalBytes+len(update.data) <= maxQueuedContactAvatarBytes {
+	if c.contactAvatarBytes+len(update.data) <= maxQueuedContactAvatarBytes {
 		c.contactAvatars[key] = update
+		c.contactAvatarBytes += len(update.data)
+	}
+	if c.contactAvatarBytes < 0 {
+		c.contactAvatarBytes = 0
 	}
 	c.contactAvatarMu.Unlock()
 	signalWake(c.contactAvatarWake)
@@ -125,6 +146,7 @@ func (c *Connector) popContactAvatarUpdate() (contactAvatarUpdate, bool) {
 	defer c.contactAvatarMu.Unlock()
 	for key, update := range c.contactAvatars {
 		delete(c.contactAvatars, key)
+		c.contactAvatarBytes -= len(update.data)
 		return update, true
 	}
 	return contactAvatarUpdate{}, false
@@ -148,8 +170,10 @@ func (c *Connector) processContactAvatarUpdate(ctx context.Context, update conta
 		// the ghost is eventually created.
 		return
 	}
-	avatar := &bridgev2.Avatar{Remove: update.remove}
-	if !update.remove {
+	var avatar *bridgev2.Avatar
+	if update.remove {
+		avatar = bridgeUserAvatar("", nil)
+	} else {
 		data := append([]byte(nil), update.data...)
 		mime := update.mime
 		if mime == "" {
@@ -159,10 +183,7 @@ func (c *Connector) processContactAvatarUpdate(ctx context.Context, update conta
 			c.br.Log.Warn().Err(err).Str("jid", update.jid.String()).Msg("Ignoring invalid XMPP user avatar")
 			return
 		}
-		avatar.ID = networkid.AvatarID(avatarContentID(data))
-		avatar.Get = func(context.Context) ([]byte, error) {
-			return append([]byte(nil), data...), nil
-		}
+		avatar = bridgeUserAvatar(avatarContentID(data), data)
 	}
 	ghost.UpdateInfo(ctx, &bridgev2.UserInfo{Avatar: avatar})
 }
@@ -205,10 +226,6 @@ type ownAvatarEvent struct {
 	data     []byte
 	mimeType string
 	remove   bool
-}
-
-type profileAvatarJob struct {
-	ownEvent *ownAvatarEvent
 }
 
 func (c *Connector) registerMatrixProfileObserver() {
@@ -270,12 +287,10 @@ func (c *Connector) queueMatrixProfileSync(mxid id.UserID) {
 	}
 	c.profileAvatarMu.Lock()
 	if c.profileJobs == nil {
-		c.profileJobs = make(map[id.UserID]*profileAvatarJob)
+		c.profileJobs = make(map[id.UserID]*ownAvatarEvent)
 	}
-	job := c.profileJobs[mxid]
-	if job == nil {
-		job = &profileAvatarJob{}
-		c.profileJobs[mxid] = job
+	if _, queued := c.profileJobs[mxid]; !queued {
+		c.profileJobs[mxid] = nil
 	}
 	c.profileAvatarMu.Unlock()
 	signalWake(c.profileAvatarWake)
@@ -292,14 +307,9 @@ func (c *Connector) queueOwnAvatarEvent(client *XMPPClient, data []byte, mimeTyp
 	mxid := client.UserLogin.User.MXID
 	c.profileAvatarMu.Lock()
 	if c.profileJobs == nil {
-		c.profileJobs = make(map[id.UserID]*profileAvatarJob)
+		c.profileJobs = make(map[id.UserID]*ownAvatarEvent)
 	}
-	job := c.profileJobs[mxid]
-	if job == nil {
-		job = &profileAvatarJob{}
-		c.profileJobs[mxid] = job
-	}
-	job.ownEvent = evt
+	c.profileJobs[mxid] = evt
 	c.profileAvatarMu.Unlock()
 	signalWake(c.profileAvatarWake)
 }
@@ -312,21 +322,21 @@ func (c *Connector) profileAvatarLoop(ctx context.Context) {
 		case <-c.profileAvatarWake:
 		}
 		for ctx.Err() == nil {
-			mxid, job, ok := c.popProfileAvatarJob()
+			mxid, event, ok := c.popProfileAvatarJob()
 			if !ok {
 				break
 			}
-			c.processProfileAvatarJob(ctx, mxid, job)
+			c.processProfileAvatarJob(ctx, mxid, event)
 		}
 	}
 }
 
-func (c *Connector) popProfileAvatarJob() (id.UserID, *profileAvatarJob, bool) {
+func (c *Connector) popProfileAvatarJob() (id.UserID, *ownAvatarEvent, bool) {
 	c.profileAvatarMu.Lock()
 	defer c.profileAvatarMu.Unlock()
-	for mxid, job := range c.profileJobs {
+	for mxid, event := range c.profileJobs {
 		delete(c.profileJobs, mxid)
-		return mxid, job, true
+		return mxid, event, true
 	}
 	return "", nil, false
 }
@@ -357,18 +367,8 @@ func (c *Connector) cachedMatrixProfileAvatar(mxid id.UserID) (*bridgev2.Avatar,
 	contentID := state.ContentID
 	data := append([]byte(nil), state.Data...)
 	c.profileAvatarMu.Unlock()
-	if contentID == "" {
-		return &bridgev2.Avatar{Remove: true}, true
-	}
-	if len(data) == 0 {
-		return nil, false
-	}
-	return &bridgev2.Avatar{
-		ID: networkid.AvatarID(contentID),
-		Get: func(context.Context) ([]byte, error) {
-			return append([]byte(nil), data...), nil
-		},
-	}, true
+	avatar := bridgeUserAvatar(contentID, data)
+	return avatar, avatar != nil
 }
 
 func (c *Connector) saveProfileState(mxid id.UserID, state matrixProfileState) {
@@ -423,45 +423,52 @@ func (c *Connector) getMatrixUserProfile(ctx context.Context, mxid id.UserID) (*
 	return nil, errors.New("Matrix connector does not support reading profiles")
 }
 
-func (c *Connector) processProfileAvatarJob(ctx context.Context, mxid id.UserID, job *profileAvatarJob) {
-	if c == nil || c.br == nil || job == nil {
+func (c *Connector) processProfileAvatarJob(ctx context.Context, mxid id.UserID, ownEvent *ownAvatarEvent) {
+	if c == nil || c.br == nil {
 		return
+	}
+	viewCtx := ctx
+	if ownEvent != nil && ownEvent.client != nil {
+		viewCtx = ownEvent.client.UserLogin.Log.WithContext(ctx)
 	}
 	state := c.snapshotProfileState(mxid)
 	defer func() { c.saveProfileState(mxid, state) }()
+	applyMatrix := func() { c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state) }
+
 	profileCtx, cancelProfile := context.WithTimeout(ctx, matrixAvatarUploadTimeout)
 	profile, err := c.getMatrixUserProfile(profileCtx, mxid)
 	cancelProfile()
 	if err != nil {
 		c.br.Log.Debug().Err(err).Stringer("user_id", mxid).Msg("Failed to read Matrix user profile for avatar sync")
 		if state.Known {
-			c.applyMatrixProfileAvatarToLogins(ctx, mxid, &state)
+			applyMatrix()
 		}
 		return
 	}
 	avatarURL := id.ContentURIString(profile.AvatarURL.String())
-	if avatarURL == "" {
+	switch {
+	case avatarURL == "":
 		state.AvatarURL = ""
 		state.ContentID = ""
 		state.MIMEType = ""
 		state.Data = nil
 		state.Known = true
-	} else if !state.Known || state.AvatarURL != avatarURL || len(state.Data) == 0 {
+	case !state.Known || state.AvatarURL != avatarURL || len(state.Data) == 0:
 		downloadCtx, cancelDownload := context.WithTimeout(ctx, matrixAvatarUploadTimeout)
-		data, err := c.br.Bot.DownloadMedia(downloadCtx, avatarURL, nil)
+		data, downloadErr := c.br.Bot.DownloadMedia(downloadCtx, avatarURL, nil)
 		cancelDownload()
-		if err != nil {
-			c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to download Matrix profile avatar")
+		if downloadErr != nil {
+			c.br.Log.Warn().Err(downloadErr).Stringer("user_id", mxid).Msg("Failed to download Matrix profile avatar")
 			if state.Known {
-				c.applyMatrixProfileAvatarToLogins(ctx, mxid, &state)
+				applyMatrix()
 			}
 			return
 		}
 		mimeType := http.DetectContentType(data)
-		if err := xmppwire.ValidateAvatarImage(data, mimeType); err != nil {
-			c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Ignoring invalid Matrix profile avatar")
+		if validateErr := xmppwire.ValidateAvatarImage(data, mimeType); validateErr != nil {
+			c.br.Log.Warn().Err(validateErr).Stringer("user_id", mxid).Msg("Ignoring invalid Matrix profile avatar")
 			if state.Known {
-				c.applyMatrixProfileAvatarToLogins(ctx, mxid, &state)
+				applyMatrix()
 			}
 			return
 		}
@@ -472,94 +479,82 @@ func (c *Connector) processProfileAvatarJob(ctx context.Context, mxid id.UserID,
 		state.Known = true
 	}
 
-	viewCtx := ctx
-	if job.ownEvent != nil && job.ownEvent.client != nil {
-		viewCtx = job.ownEvent.client.UserLogin.Log.WithContext(ctx)
-	}
-
-	if job.ownEvent != nil {
-		evt := job.ownEvent
-		eventID := ""
-		if !evt.remove {
-			if err := xmppwire.ValidateAvatarImage(evt.data, evt.mimeType); err != nil {
-				c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-				return
-			}
-			eventID = avatarContentID(evt.data)
-		}
-		if state.Known && eventID == state.ContentID {
-			state.LastSynced = state.ContentID
-			state.LastSyncedKnown = true
-			c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-			return
-		}
-		matrixChanged := !state.LastSyncedKnown || state.ContentID != state.LastSynced
-		if matrixChanged {
-			// Matrix changed since the last sync (or this is the initial
-			// reconciliation), so the Matrix profile wins.
-			state.LastSynced = state.ContentID
-			state.LastSyncedKnown = true
-			c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-			return
-		}
-		dp := c.doublePuppetIntent(viewCtx, mxid)
-		if dp == nil {
-			// Without double puppeting the Matrix user's own profile cannot be
-			// modified; keep Matrix authoritative and restore the XMPP side.
-			c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-			return
-		}
-		if evt.remove {
-			if err := dp.SetAvatarURL(viewCtx, ""); err != nil {
-				c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to remove Matrix avatar from XMPP change")
-				c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-				return
-			}
-			state.AvatarURL = ""
-			state.ContentID = ""
-			state.MIMEType = ""
-			state.Data = nil
-			state.Known = true
-		} else {
-			data := append([]byte(nil), evt.data...)
-			mimeType := evt.mimeType
-			if mimeType == "" {
-				mimeType = http.DetectContentType(data)
-			}
-			mimeType = http.DetectContentType(data)
-			uploadCtx, cancel := context.WithTimeout(viewCtx, matrixAvatarUploadTimeout)
-			mxc, _, uploadErr := dp.UploadMedia(uploadCtx, "", data, "avatar"+avatarFileExtension(mimeType), mimeType)
-			cancel()
-			if uploadErr != nil {
-				c.br.Log.Warn().Err(uploadErr).Stringer("user_id", mxid).Msg("Failed to upload XMPP avatar to Matrix")
-				c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-				return
-			}
-			if _, parseErr := id.ParseContentURI(string(mxc)); parseErr != nil || mxc == "" {
-				c.br.Log.Warn().Err(parseErr).Stringer("user_id", mxid).Msg("Matrix upload returned an invalid avatar MXC URI")
-				c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-				return
-			}
-			if err := dp.SetAvatarURL(viewCtx, mxc); err != nil {
-				c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to set Matrix avatar from XMPP change")
-				c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
-				return
-			}
-			state.AvatarURL = mxc
-			state.ContentID = avatarContentID(data)
-			state.MIMEType = mimeType
-			state.Data = data
-			state.Known = true
-		}
+	if ownEvent == nil {
 		state.LastSynced = state.ContentID
 		state.LastSyncedKnown = true
-		c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
+		applyMatrix()
 		return
 	}
-
+	eventID := ""
+	if !ownEvent.remove {
+		if err := xmppwire.ValidateAvatarImage(ownEvent.data, ownEvent.mimeType); err != nil {
+			applyMatrix()
+			return
+		}
+		eventID = avatarContentID(ownEvent.data)
+	}
+	if state.Known && eventID == state.ContentID {
+		state.LastSynced = state.ContentID
+		state.LastSyncedKnown = true
+		applyMatrix()
+		return
+	}
+	if !state.LastSyncedKnown || state.ContentID != state.LastSynced {
+		// Matrix changed since the last sync (or this is the initial
+		// reconciliation), so the Matrix profile wins.
+		state.LastSynced = state.ContentID
+		state.LastSyncedKnown = true
+		applyMatrix()
+		return
+	}
+	dp := c.doublePuppetIntent(viewCtx, mxid)
+	if dp == nil {
+		// Without double puppeting the real Matrix profile cannot be modified;
+		// keep Matrix authoritative and restore the XMPP side.
+		applyMatrix()
+		return
+	}
+	if ownEvent.remove {
+		if err := dp.SetAvatarURL(viewCtx, ""); err != nil {
+			c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to remove Matrix avatar from XMPP change")
+			applyMatrix()
+			return
+		}
+		state.AvatarURL = ""
+		state.ContentID = ""
+		state.MIMEType = ""
+		state.Data = nil
+		state.Known = true
+	} else {
+		data := append([]byte(nil), ownEvent.data...)
+		mimeType := http.DetectContentType(data)
+		uploadCtx, cancel := context.WithTimeout(viewCtx, matrixAvatarUploadTimeout)
+		mxc, _, uploadErr := dp.UploadMedia(uploadCtx, "", data, "avatar"+avatarFileExtension(mimeType), mimeType)
+		cancel()
+		if uploadErr != nil {
+			c.br.Log.Warn().Err(uploadErr).Stringer("user_id", mxid).Msg("Failed to upload XMPP avatar to Matrix")
+			applyMatrix()
+			return
+		}
+		if _, parseErr := id.ParseContentURI(string(mxc)); parseErr != nil || mxc == "" {
+			c.br.Log.Warn().Err(parseErr).Stringer("user_id", mxid).Msg("Matrix upload returned an invalid avatar MXC URI")
+			applyMatrix()
+			return
+		}
+		if err := dp.SetAvatarURL(viewCtx, mxc); err != nil {
+			c.br.Log.Warn().Err(err).Stringer("user_id", mxid).Msg("Failed to set Matrix avatar from XMPP change")
+			applyMatrix()
+			return
+		}
+		state.AvatarURL = mxc
+		state.ContentID = avatarContentID(data)
+		state.MIMEType = mimeType
+		state.Data = data
+		state.Known = true
+	}
 	state.LastSynced = state.ContentID
 	state.LastSyncedKnown = true
-	c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state)
+	applyMatrix()
 }
 
 func (c *Connector) doublePuppetIntent(ctx context.Context, mxid id.UserID) bridgev2.MatrixAPI {

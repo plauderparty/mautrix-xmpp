@@ -462,17 +462,7 @@ func (c *XMPPClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 		}
 		if c.Engine != nil {
 			if avatar, known := c.Engine.UserAvatar(avatarJID); known {
-				if avatar.ContentID == "" {
-					info.Avatar = &bridgev2.Avatar{Remove: true}
-				} else {
-					data := avatar.Data
-					info.Avatar = &bridgev2.Avatar{
-						ID: networkid.AvatarID(avatar.ContentID),
-						Get: func(context.Context) ([]byte, error) {
-							return append([]byte(nil), data...), nil
-						},
-					}
-				}
+				info.Avatar = bridgeUserAvatar(avatar.ContentID, avatar.Data)
 			} else {
 				// Refresh asynchronously; the updated ghost profile will be pushed
 				// by the normal user-avatar sink callback.

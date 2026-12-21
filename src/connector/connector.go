@@ -49,13 +49,14 @@ type Connector struct {
 	contactNames    map[networkid.PortalKey]contactNameUpdate
 	contactNameWake chan struct{}
 
-	contactAvatarMu   sync.Mutex
-	contactAvatars    map[string]contactAvatarUpdate
-	contactAvatarWake chan struct{}
+	contactAvatarMu    sync.Mutex
+	contactAvatars     map[string]contactAvatarUpdate
+	contactAvatarBytes int
+	contactAvatarWake  chan struct{}
 
 	profileAvatarMu   sync.Mutex
 	matrixProfiles    map[id.UserID]*matrixProfileState
-	profileJobs       map[id.UserID]*profileAvatarJob
+	profileJobs       map[id.UserID]*ownAvatarEvent
 	profileAvatarWake chan struct{}
 
 	matrixPresenceMu       sync.Mutex
@@ -99,7 +100,7 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.contactAvatars = make(map[string]contactAvatarUpdate)
 	c.contactAvatarWake = make(chan struct{}, 1)
 	c.matrixProfiles = make(map[id.UserID]*matrixProfileState)
-	c.profileJobs = make(map[id.UserID]*profileAvatarJob)
+	c.profileJobs = make(map[id.UserID]*ownAvatarEvent)
 	c.profileAvatarWake = make(chan struct{}, 1)
 	c.matrixPresence = make(map[id.UserID]presence.MatrixState)
 	c.matrixPresenceRooms = make(map[id.UserID]id.RoomID)

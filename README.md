@@ -1,5 +1,4 @@
-> [!WARNING]
-> **Early release:** back up the database, config and encryption key regularly. Do not use this bridge for irreplaceable conversations yet.
+> [!WARNING] Made with AI! This is currently in ALPHA-state and being developed. It is working reliable but not checked independently.
 
 # mautrix-xmpp
 

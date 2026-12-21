@@ -572,6 +572,29 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+func clearOMEMO2DeviceLists(server *omemoTestServer, jids ...identity.JID) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	for _, jid := range jids {
+		delete(server.nodes[jid.String()], xmppwire.OMEMONodeDevices)
+	}
+}
+
+func publishedLegacyBundleXML(t *testing.T, server *omemoTestServer, jid identity.JID, device uint32) string {
+	t.Helper()
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	node := server.nodes[jid.String()][xmppwire.LegacyBundleNode(device)]
+	if node == nil || node["current"] == nil {
+		return ""
+	}
+	raw, err := xmppwire.EncodeXML(node["current"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
@@ -1144,25 +1167,9 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 		stB, _ = engB.OMEMOStatus(context.Background())
 		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
 	})
-	clearOMEMO2Lists := func() {
-		server.mu.Lock()
-		delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
-		delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
-		server.mu.Unlock()
-	}
-	clearOMEMO2Lists()
+	clearOMEMO2DeviceLists(server, account, peer)
 	legacyBundlePayload := func() string {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		node := server.nodes[peer.String()][xmppwire.LegacyBundleNode(stB.DeviceID)]
-		if node == nil || node["current"] == nil {
-			return ""
-		}
-		raw, err := xmppwire.EncodeXML(node["current"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+		return publishedLegacyBundleXML(t, server, peer, stB.DeviceID)
 	}
 	send := func(origin, body string) string {
 		t.Helper()
@@ -1194,7 +1201,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 	if err := engB.bootstrapOMEMO(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	clearOMEMO2Lists()
+	clearOMEMO2DeviceLists(server, account, peer)
 
 	server.mu.Lock()
 	var sent *xmppwire.Element
@@ -1276,26 +1283,9 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 		stB, _ = engB.OMEMOStatus(context.Background())
 		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
 	})
-	clearOMEMO2Lists := func() {
-		server.mu.Lock()
-		delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
-		delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
-		server.mu.Unlock()
-	}
-	clearOMEMO2Lists()
-
+	clearOMEMO2DeviceLists(server, account, peer)
 	publishedLegacyBundle := func() string {
-		server.mu.Lock()
-		defer server.mu.Unlock()
-		node := server.nodes[peer.String()][xmppwire.LegacyBundleNode(stB.DeviceID)]
-		if node == nil || node["current"] == nil {
-			return ""
-		}
-		raw, err := xmppwire.EncodeXML(node["current"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+		return publishedLegacyBundleXML(t, server, peer, stB.DeviceID)
 	}
 	send := func(origin, body string) string {
 		t.Helper()
@@ -1328,7 +1318,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 	if err := engB.bootstrapOMEMO(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	clearOMEMO2Lists()
+	clearOMEMO2DeviceLists(server, account, peer)
 	beforeReplacement := publishedLegacyBundle()
 
 	// Force a fresh initiator session from the same sender device. The
@@ -1362,7 +1352,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 }
 
 func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
 	conn := newFakeConn()
 	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
 	if _, err := store.CreateOMEMOAccount(ctx, omemo.StoredAccount{
@@ -1371,9 +1361,23 @@ func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	inner := func(origin string) *xmppwire.Element {
+	eng.mu.Lock()
+	eng.conn = conn
+	eng.mu.Unlock()
+	receiveDone := make(chan struct{})
+	go func() {
+		_ = eng.receiveLoop(ctx, conn)
+		close(receiveDone)
+	}()
+	defer func() {
+		cancel()
+		_ = conn.Close()
+		<-receiveDone
+	}()
+
+	inner := func(from, to, origin string) *xmppwire.Element {
 		msg := xmppwire.New(xmppwire.NSClient, "message").
-			SetAttr("from", peer.String()+"/phone").SetAttr("to", account.String()).
+			SetAttr("from", from).SetAttr("to", to).
 			SetAttr("type", "chat").SetAttr("id", "id-"+origin)
 		msg.Add(xmppwire.New(xmppwire.NSStanzaID, "origin-id").SetAttr("id", origin))
 		msg.Add(xmppwire.WithText(xmppwire.NSClient, "body", "fallback must not leak"))
@@ -1384,43 +1388,66 @@ func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
 		msg.Add(enc)
 		return msg
 	}
-	mam := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
-	result := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", "q-not-for-us").SetAttr("id", "arc-skip")
-	forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
-	forwarded.Add(inner("archive-not-for-us"))
-	result.Add(forwarded)
-	mam.Add(result)
-	eng.mu.Lock()
-	eng.queries["q-not-for-us"] = &mamQuery{queryID: "q-not-for-us", archive: account}
-	eng.mu.Unlock()
-	if err := eng.handleMessage(ctx, conn, mam); err != nil {
+	// Exercise the actual XEP-0313 page path: a skipped result must not be
+	// captured while the query still completes and advances its RSM cursor.
+	conn.onSend = func(stanza *xmppwire.Element) {
+		query := stanza.Child(xmppwire.NSMAM, "query")
+		if query == nil {
+			return
+		}
+		queryID := query.Attr("queryid")
+		go func() {
+			result := xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", account.String())
+			res := xmppwire.New(xmppwire.NSMAM, "result").SetAttr("queryid", queryID).SetAttr("id", "arc-skip")
+			forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
+			forwarded.Add(inner(peer.String()+"/phone", account.String(), "archive-not-for-us"))
+			res.Add(forwarded)
+			result.Add(res)
+			conn.in <- result
+			conn.in <- mamFinResult(account.String(), queryID, true, "arc-skip", "arc-skip", "1")
+		}()
+	}
+	before := ""
+	events, page, err := eng.FetchMAMPage(ctx, messaging.DirectChat(peer), &before, "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(events) != 0 || !page.Complete || page.Last != "arc-skip" {
+		t.Fatalf("captured=%d page=%+v", len(events), page)
 	}
 	if count := sink.count(); count != 0 {
 		t.Fatalf("archived OMEMO stanza not addressed to this device produced %d events", count)
 	}
-	carbon := xmppwire.New(xmppwire.NSClient, "message").
-		SetAttr("from", account.String()).SetAttr("to", account.String())
-	received := xmppwire.New(xmppwire.NSCarbons, "received")
-	carbonForwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
-	carbonForwarded.Add(inner("carbon-not-for-us"))
-	received.Add(carbonForwarded)
-	carbon.Add(received)
-	if err := eng.handleMessage(ctx, conn, carbon); err != nil {
-		t.Fatal(err)
+	// XEP-0280 received and sent carbon copies are both skipped, never using
+	// their unauthenticated fallback body.
+	for _, kind := range []string{"received", "sent"} {
+		carbon := xmppwire.New(xmppwire.NSClient, "message").
+			SetAttr("from", account.String()).SetAttr("to", account.String()+"/phone")
+		wrapper := xmppwire.New(xmppwire.NSCarbons, kind)
+		forwarded := xmppwire.New(xmppwire.NSForward, "forwarded")
+		if kind == "received" {
+			forwarded.Add(inner(peer.String()+"/phone", account.String(), "carbon-received-not-for-us"))
+		} else {
+			forwarded.Add(inner(account.String()+"/phone", peer.String()+"/phone", "carbon-sent-not-for-us"))
+		}
+		wrapper.Add(forwarded)
+		carbon.Add(wrapper)
+		if err := eng.handleMessage(ctx, conn, carbon); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if count := sink.count(); count != 0 {
-		t.Fatalf("carbon OMEMO stanza not addressed to this device produced %d events", count)
+		t.Fatalf("carbon OMEMO stanzas not addressed to this device produced %d events", count)
 	}
 
-	live := inner("live-not-for-us")
+	live := inner(peer.String()+"/phone", account.String(), "live-not-for-us")
 	if err := eng.handleMessage(ctx, conn, live); err != nil {
 		t.Fatal(err)
 	}
 	if sink.count() != 1 {
 		t.Fatalf("live OMEMO stanza not addressed to this device produced %d events", sink.count())
 	}
-	events := sink.eventsSnapshot()
+	events = sink.eventsSnapshot()
 	ev := events[0]
 	if ev.Body != "" || len(ev.Unsupported) != 1 || ev.Unsupported[0] != legacyPlaceholderMarker {
 		t.Fatalf("live unsupported placeholder = %+v", ev)

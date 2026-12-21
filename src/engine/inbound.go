@@ -174,7 +174,8 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 					return nil
 				}
 			} else if found && parseErr != nil {
-				if (info.MAM || (enc.Base != nil && enc.Base.IsCarbon)) && errors.Is(parseErr, omemo.ErrNotForUs) {
+				isCarbon := enc.Base != nil && enc.Base.IsCarbon
+				if (info.MAM || isCarbon) && errors.Is(parseErr, omemo.ErrNotForUs) {
 					// Archived and carbon copies encrypted only for other
 					// devices are not content for this bridge endpoint and are
 					// often older than the bridge device itself. Do not turn
@@ -183,7 +184,7 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 					e.log.Debug().
 						Str("error_type", errorCategory(parseErr)).
 						Bool("is_mam", info.MAM).
-						Bool("is_carbon", enc.Base != nil && enc.Base.IsCarbon).
+						Bool("is_carbon", isCarbon).
 						Msg("Skipping OMEMO copy not addressed to this account device")
 					acknowledge(conn, stanza)
 					return nil

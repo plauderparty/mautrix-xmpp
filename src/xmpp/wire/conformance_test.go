@@ -6,6 +6,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
 )
 
 func TestRejectsForgedCarbonEnvelope(t *testing.T) {
@@ -57,6 +58,53 @@ func TestRejectsUnsolicitedAndWrongArchiveMAM(t *testing.T) {
 	ev, err := DecodeMessage(noSender, opts)
 	if err != nil || !ev.IsMAM || ev.Body != "archived" {
 		t.Fatalf("own-archive result = %#v, %v", ev, err)
+	}
+}
+
+func TestEncryptedCarbonAndMAMPreserveWrapperContext(t *testing.T) {
+	acct := identity.MustParseJID("me@example.com")
+	opts := DecodeOptions{Account: acct, Chat: messaging.DirectChat(identity.MustParseJID("peer@example.org"))}
+	encrypted := `<encrypted xmlns="eu.siacs.conversations.axolotl"><header sid="123">
+		<key rid="999">AA==</key></header></encrypted><body>fallback secret</body>`
+	carbon := parseXML(t, `<message xmlns="jabber:client" from="me@example.com" to="me@example.com/phone">
+		<received xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0">
+			<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat">`+encrypted+`</message>
+		</forwarded></received>
+	</message>`)
+	enc, found, err := DecodeEncryptedInbound(carbon, opts, acct, 4242)
+	if !found || !errors.Is(err, omemo.ErrNotForUs) {
+		t.Fatalf("carbon decode: found=%v err=%v", found, err)
+	}
+	if enc == nil || enc.Base == nil || !enc.Base.IsCarbon || enc.Base.IsMAM ||
+		enc.Base.Body != "" || len(enc.Base.Unsupported) != 0 {
+		t.Fatalf("carbon encrypted base = %+v", enc)
+	}
+
+	mamOpts := opts
+	mamOpts.MAM = &MAMContext{QueryID: "q1", Archive: acct}
+	mam := parseXML(t, `<message xmlns="jabber:client" from="me@example.com" to="me@example.com">
+		<result xmlns="urn:xmpp:mam:2" queryid="q1" id="arc-1"><forwarded xmlns="urn:xmpp:forward:0">
+			<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat">`+encrypted+`</message>
+		</forwarded></result>
+	</message>`)
+	enc, found, err = DecodeEncryptedInbound(mam, mamOpts, acct, 4242)
+	if !found || !errors.Is(err, omemo.ErrNotForUs) {
+		t.Fatalf("MAM decode: found=%v err=%v", found, err)
+	}
+	if enc == nil || enc.Base == nil || !enc.Base.IsMAM || enc.Base.IsCarbon ||
+		enc.Base.ArchiveID != "arc-1" || enc.Base.Body != "" || len(enc.Base.Unsupported) != 0 {
+		t.Fatalf("MAM encrypted base = %+v", enc)
+	}
+
+	// RFC 6121 direct stanzas retain no wrapper flags so live failures still
+	// become visible unsupported-content placeholders.
+	live := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" type="chat">`+encrypted+`</message>`)
+	enc, found, err = DecodeEncryptedInbound(live, opts, acct, 4242)
+	if !found || !errors.Is(err, omemo.ErrNotForUs) {
+		t.Fatalf("live decode: found=%v err=%v", found, err)
+	}
+	if enc == nil || enc.Base == nil || enc.Base.IsCarbon || enc.Base.IsMAM || enc.Base.Body != "" {
+		t.Fatalf("live encrypted base = %+v", enc)
 	}
 }
 

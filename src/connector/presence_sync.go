@@ -519,9 +519,6 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 }
 
 func rosterSourcePreferred(candidate, current rosterPresenceSource) bool {
-	if candidateActive, currentActive := candidate.Summary.ActivelyAvailable(), current.Summary.ActivelyAvailable(); candidateActive != currentActive {
-		return candidateActive
-	}
 	return candidate.Seen > current.Seen
 }
 

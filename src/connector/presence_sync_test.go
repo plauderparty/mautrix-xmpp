@@ -124,14 +124,15 @@ func TestRosterPresenceUsesNewestStatusAcrossLogins(t *testing.T) {
 		return tb.matrix.snapshotGhostPresence()[ghostMXID].StatusMsg == "newest"
 	}, "later login status")
 
-	// A newer away summary must not hide the actively available login.
+	// A newer away summary from another login must be reflected as the latest
+	// change even though the first login still reports online.
 	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Show: "away", Status: "idle"}); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
-		return got.Presence == event.PresenceOnline && got.StatusMsg == "newest"
-	}, "away login hides online login")
+		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "idle"
+	}, "newest away login")
 }
 
 func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {

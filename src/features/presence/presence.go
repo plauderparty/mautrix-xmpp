@@ -143,25 +143,6 @@ type Summary struct {
 	ResourceCount int
 }
 
-// ActivelyAvailable reports whether the summary has an available resource that
-// advertises the default (online) or chat show state. Away, xa and dnd remain
-// reachable in XMPP, but Matrix clients display them as unavailable.
-func (s Summary) ActivelyAvailable() bool {
-	if !s.Known || !s.Online {
-		return false
-	}
-	return showActivelyAvailable(s.Show)
-}
-
-func showActivelyAvailable(show string) bool {
-	switch NormalizeShow(show) {
-	case "", "chat":
-		return true
-	default:
-		return false
-	}
-}
-
 // Entry is one bare JID snapshot from the tracker.
 type Entry struct {
 	Bare    string
@@ -335,12 +316,10 @@ func (t *Tracker) remove(bare, resource string) {
 	delete(t.resources, bare)
 }
 
-// Summary selects the display state for a bare JID. Actively available
-// resources (online or chat) take precedence over away/xa/dnd so a secondary
-// away resource cannot hide the client the user is actively using. Within the
-// same availability class the most recently updated resource wins, ensuring
-// status-message changes propagate regardless of other resources' priorities
-// or resourcepart names.
+// Summary selects the display state for a bare JID. The most recently updated
+// resource always wins, so every user-initiated XMPP state or status change
+// propagates regardless of other resources' shows, priorities or resourcepart
+// names.
 func (t *Tracker) Summary(bare string) Summary {
 	if t == nil || bare == "" {
 		return Summary{}
@@ -358,7 +337,7 @@ func (t *Tracker) Summary(bare string) Summary {
 	var best resourceState
 	first := true
 	for _, res := range byResource {
-		if first || resourcePreferred(res, best) {
+		if first || res.updated > best.updated {
 			first = false
 			best = res
 		}
@@ -367,13 +346,6 @@ func (t *Tracker) Summary(bare string) Summary {
 	out.Show = best.show
 	out.Status = best.status
 	return out
-}
-
-func resourcePreferred(candidate, current resourceState) bool {
-	if candidateActive, currentActive := showActivelyAvailable(candidate.show), showActivelyAvailable(current.show); candidateActive != currentActive {
-		return candidateActive
-	}
-	return candidate.updated > current.updated
 }
 
 // AdvertisedNickname returns the nickname from the highest-priority available

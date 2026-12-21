@@ -48,25 +48,17 @@ func omemoPlaceholder(base *messaging.Event, marker string) *messaging.Event {
 // OMEMO 2 SCE content always wins; outer metadata is only used when no
 // authenticated reply exists.
 func applyOuterReplyMetadata(event *messaging.Event, enc *xmppwire.EncryptedInbound) {
-	if event == nil || enc == nil || enc.Inner == nil || event.Kind != messaging.EventMessage {
-		return
-	}
-	if event.ReplyTo != "" && len(event.ReplyFallback) > 0 {
+	if event == nil || enc == nil || enc.Inner == nil || event.Kind != messaging.EventMessage || len(event.ReplyFallback) > 0 {
 		return
 	}
 	outer := xmppwire.DecodeOuterReply(enc.Inner, event.Body)
-	if outer == nil {
+	if outer == nil || (event.ReplyTo != "" && event.ReplyTo != outer.ID) {
 		return
 	}
 	if event.ReplyTo == "" {
-		event.ReplyTo = outer.ID
-		event.ReplyToJID = outer.To
-		event.ReplyFallback = outer.Fallback
-		return
+		event.ReplyTo, event.ReplyToJID = outer.ID, outer.To
 	}
-	if event.ReplyTo == outer.ID && len(event.ReplyFallback) == 0 {
-		event.ReplyFallback = outer.Fallback
-	}
+	event.ReplyFallback = outer.Fallback
 }
 
 func (e *Engine) omemoInboxItem(event *messaging.Event) (reliability.InboxItem, error) {

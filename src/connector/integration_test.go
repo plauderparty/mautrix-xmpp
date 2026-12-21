@@ -2621,6 +2621,82 @@ func TestBridgeSendFailureNoticePostedInChat(t *testing.T) {
 	}
 }
 
+func TestBridgeIgnoresUnsupportedRetractionOutcome(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	portal.MXID = id.RoomID("!retract-outcome:test")
+	portal.RoomType = database.RoomTypeDM
+	portal.OtherUserID = networkid.UserID(identity.UserID(peer))
+	if err := portal.Save(tb.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventRetraction, Account: client.Account, Chat: chat, Sender: client.Account,
+		OriginID: "retract-origin", MatrixEventID: "$redact:test", Retracts: "remote-1",
+		Timestamp: time.Now().UTC(),
+	}
+	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrRetractionUnsupported)
+	beforeEvents := len(tb.matrix.snapshotEvents())
+	beforeStatuses := len(tb.matrix.snapshotStatuses())
+	client.processSendResult(sendResult{event: ev, state: reliability.JobDead, err: cause})
+	client.queueSendFailureNotice(ev, reliability.JobDead, cause)
+	client.deliverSendFailureNotice(ev, reliability.JobDead, cause)
+	if got := len(tb.matrix.snapshotEvents()); got != beforeEvents {
+		t.Fatalf("unsupported retraction posted %d Matrix event(s)", got-beforeEvents)
+	}
+	if got := len(tb.matrix.snapshotStatuses()); got != beforeStatuses {
+		t.Fatalf("unsupported retraction posted %d Matrix status(es)", got-beforeStatuses)
+	}
+}
+
+func TestBridgeStillShowsUnsupportedEditFailure(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	portal.MXID = id.RoomID("!edit-outcome:test")
+	portal.RoomType = database.RoomTypeDM
+	portal.OtherUserID = networkid.UserID(identity.UserID(peer))
+	if err := portal.Save(tb.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventEdit, Account: client.Account, Chat: chat, Sender: client.Account,
+		OriginID: "edit-origin", MatrixEventID: "$edit:test", Replaces: "remote-1", Body: "edited",
+		Timestamp: time.Now().UTC(),
+	}
+	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrOMEMOUnsupportedContent)
+	client.processSendResult(sendResult{event: ev, state: reliability.JobDead, err: cause})
+	waitForCondition(t, 3*time.Second, func() bool {
+		for _, evt := range tb.matrix.snapshotEvents() {
+			if evt.RoomID != portal.MXID || evt.Type != event.EventMessage {
+				continue
+			}
+			var content struct {
+				MsgType string `json:"msgtype"`
+			}
+			if json.Unmarshal(evt.Content, &content) == nil && content.MsgType == string(event.MsgNotice) {
+				return true
+			}
+		}
+		return false
+	}, "unsupported edit failure notice")
+	statuses := tb.matrix.snapshotStatuses()
+	if len(statuses) != 1 || statuses[0].Status != event.MessageStatusFail || statuses[0].RoomID != portal.MXID {
+		t.Fatalf("unsupported edit statuses = %#v", statuses)
+	}
+}
+
 func TestSendFailureNoticeWording(t *testing.T) {
 	uncertain := sendFailureNoticeBodyForLanguage("en", reliability.JobUncertain, errors.New("ambiguous"))
 	if !strings.Contains(uncertain, "Could not confirm whether the message was sent") {

@@ -45,6 +45,10 @@ func sendFailureNoticeKey(state reliability.JobState, cause error) i18n.Key {
 	}
 }
 
+func isIgnoredSendOutcome(ev *messaging.Event, cause error) bool {
+	return ev != nil && ev.Kind == messaging.EventRetraction && engine.IsIgnoredSendFailure(cause)
+}
+
 func sendFailureNoticeBodyForLanguage(lang string, state reliability.JobState, cause error) string {
 	return i18n.Default().Render(lang, sendFailureNoticeKey(state, cause), nil)
 }
@@ -75,7 +79,7 @@ func (c *XMPPClient) enqueueSendTask(run func()) {
 // never blocked by Matrix I/O. The deterministic transaction ID makes retries
 // idempotent.
 func (c *XMPPClient) queueSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
-	if ev == nil || !ev.Chat.Valid() {
+	if ev == nil || !ev.Chat.Valid() || isIgnoredSendOutcome(ev, cause) {
 		return
 	}
 	c.enqueueSendTask(func() { c.deliverSendFailureNotice(ev, state, cause) })
@@ -117,7 +121,7 @@ func (c *XMPPClient) sendPortalNotice(ctx context.Context, chat messaging.Chat, 
 }
 
 func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
-	if c.UserLogin == nil || c.Main == nil || c.Main.br == nil {
+	if c.UserLogin == nil || c.Main == nil || c.Main.br == nil || isIgnoredSendOutcome(ev, cause) {
 		return
 	}
 	c.UserLogin.Log.Debug().Str("origin_id", ev.OriginID).Str("portal", ev.Chat.PortalID()).Str("state", string(state)).Str("failure_kind", string(engine.ClassifySendFailure(cause))).Msg("Delivering XMPP send failure notice")

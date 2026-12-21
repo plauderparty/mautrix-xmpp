@@ -80,6 +80,19 @@ func (c *XMPPClient) processSendResult(result sendResult) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if isIgnoredSendOutcome(ev, result.err) {
+		// Deletions are best-effort. Remove any parked snapshot and local
+		// pending state, but never present an unsupported retraction as a
+		// failed Matrix message or post a bot notice.
+		c.removeBlockedSend(ctx, ev.OriginID)
+		if pending != nil {
+			pending.msg.RemovePending(pending.txnID)
+		}
+		if c.UserLogin != nil {
+			c.UserLogin.Log.Debug().Err(result.err).Str("origin_id", ev.OriginID).Str("state", string(result.state)).Msg("Ignoring unsupported Matrix retraction")
+		}
+		return
+	}
 	if result.state == reliability.JobBlocked {
 		if c.handleBlockedSendResult(ctx, result, pending) {
 			return

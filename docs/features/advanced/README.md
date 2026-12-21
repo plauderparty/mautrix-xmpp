@@ -4,7 +4,7 @@ Support is **native** only when protocol negotiation and both directions exist; 
 
 | Feature | Support | Limits |
 | --- | --- | --- |
-| replies, reactions, edits, retractions, receipts, markers, typing | native | XEP-0461/0444/0308/0424/0184/0333/0085; encrypted legacy chats support text/attachments only |
+| replies, reactions, edits, retractions, receipts, markers, typing | native | XEP-0461/0444/0308/0424/0184/0333/0085; encrypted legacy chats support text/attachments only and skip Matrix deletions silently |
 | MAM (XEP-0313), carbons (XEP-0280) | native where negotiated | fallback is normal live delivery |
 | MUC (XEP-0045), room avatars (XEP-0486/0054) | native where negotiated | avatars experimental; direct XEP-0249 invites unsupported |
 | formatting | native subset | bounded safe subset with complete plain fallback; unknown markup keeps text |

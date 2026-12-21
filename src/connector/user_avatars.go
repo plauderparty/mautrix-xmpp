@@ -11,6 +11,7 @@ import (
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	bvmatrix "maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
@@ -186,6 +188,36 @@ func (c *Connector) processContactAvatarUpdate(ctx context.Context, update conta
 		avatar = bridgeUserAvatar(avatarContentID(data), data)
 	}
 	ghost.UpdateInfo(ctx, &bridgev2.UserInfo{Avatar: avatar})
+	c.notifyDirectPortalAvatars(ctx, update.jid, avatar)
+}
+
+// notifyDirectPortalAvatars queues an explicit room avatar update for every
+// existing direct portal of the changed XMPP JID. The avatar comes from the
+// shared XMPP ghost, so all logins bridging this peer must update their rooms.
+func (c *Connector) notifyDirectPortalAvatars(ctx context.Context, jid identity.JID, avatar *bridgev2.Avatar) {
+	if c == nil || c.br == nil || jid.IsZero() || avatar == nil {
+		return
+	}
+	info := contactAvatarChatInfo(avatar)
+	if info == nil {
+		return
+	}
+	chat := messaging.DirectChat(jid.Bare())
+	for _, login := range c.br.GetAllCachedUserLogins() {
+		if login == nil || login.User == nil {
+			continue
+		}
+		client, ok := login.Client.(*XMPPClient)
+		if !ok || client == nil || client.purging.Load() {
+			continue
+		}
+		key := portalKey(login.ID, chat)
+		portal, err := c.br.DB.Portal.GetByKey(ctx, key)
+		if err != nil || portal == nil || portal.MXID == "" || portal.RoomType != database.RoomTypeDM {
+			continue
+		}
+		client.queueChatInfoChange(key, info, "contact_avatar_update")
+	}
 }
 
 func avatarContentID(data []byte) string {

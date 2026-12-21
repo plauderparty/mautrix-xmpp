@@ -417,6 +417,7 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 		}
 		info.Name = &name
 		info.Topic = &topic
+		info.Avatar = c.directChatAvatar(ctx, chat.Peer)
 		dm := databaseRoomTypeDM()
 		info.Type = &dm
 		messageRequest := portal.MessageRequest
@@ -559,7 +560,8 @@ func (c *XMPPClient) resolveIdentifier(ctx context.Context, identifier string, c
 			}
 		}
 		info := &bridgev2.ChatInfo{
-			Name: &name, Topic: &topic, Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
+			Name: &name, Topic: &topic, Avatar: c.directChatAvatar(ctx, peer),
+			Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
 			Members: c.directChatMembers(chat),
 		}
 		portal, err := c.Main.br.GetPortalByKey(ctx, key)

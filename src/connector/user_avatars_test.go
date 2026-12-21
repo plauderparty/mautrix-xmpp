@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/provisionutil"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
@@ -392,4 +396,126 @@ func TestContactAvatarPresenceUpdatesGhostAndGetUserInfo(t *testing.T) {
 		avatarID, mxc := ghostAvatarSnapshot(tb, ghostID)
 		return avatarID == "" && mxc == ""
 	}, "contact avatar removal clears ghost")
+}
+
+func roomAvatarEvents(tb *testBridge, roomID id.RoomID) []id.ContentURIString {
+	tb.t.Helper()
+	var urls []id.ContentURIString
+	for _, evt := range tb.matrix.snapshotEvents() {
+		if evt.RoomID != roomID || evt.Type != event.StateRoomAvatar {
+			continue
+		}
+		var content event.RoomAvatarEventContent
+		if err := json.Unmarshal(evt.Content, &content); err != nil {
+			tb.t.Fatalf("decode room avatar event: %v", err)
+		}
+		urls = append(urls, content.URL)
+	}
+	return urls
+}
+
+func TestDirectPortalRoomAvatarTracksPeerAvatar(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	chat := messaging.DirectChat(peer)
+	if err := client.HandleEvent(tb.ctx, &messaging.Event{
+		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
+		RemoteID: "avatar-room-1", RawID: "raw-avatar-room-1", Body: "hello", Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
+	if err != nil || portal == nil || portal.MXID == "" {
+		t.Fatalf("portal = %#v, %v", portal, err)
+	}
+
+	avatar := connectorPNG(t)
+	tb.connector.processContactAvatarUpdate(tb.ctx, contactAvatarUpdate{
+		client: client, jid: peer, data: avatar, mime: "image/png",
+	})
+	waitForCondition(t, 3*time.Second, func() bool {
+		urls := roomAvatarEvents(tb, portal.MXID)
+		if len(urls) == 0 || urls[len(urls)-1] == "" {
+			return false
+		}
+		tb.matrix.mu.Lock()
+		uploaded := append([]byte(nil), tb.matrix.uploads[string(urls[len(urls)-1])]...)
+		tb.matrix.mu.Unlock()
+		return bytes.Equal(uploaded, avatar)
+	}, "direct portal room avatar from peer avatar")
+
+	ghostID := networkid.UserID(identity.UserID(peer))
+	avatarID, _ := ghostAvatarSnapshot(tb, ghostID)
+	if avatarID != networkid.AvatarID(avatarContentID(avatar)) {
+		t.Fatalf("peer ghost avatar = %q, want %q", avatarID, avatarContentID(avatar))
+	}
+
+	// Explicit removal clears the room avatar as well.
+	tb.connector.processContactAvatarUpdate(tb.ctx, contactAvatarUpdate{
+		client: client, jid: peer, remove: true,
+	})
+	waitForCondition(t, 3*time.Second, func() bool {
+		urls := roomAvatarEvents(tb, portal.MXID)
+		return len(urls) >= 2 && urls[len(urls)-1] == ""
+	}, "direct portal room avatar removal")
+}
+
+func TestDirectChatCreationUsesPeerRoomAvatar(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	ghostID := networkid.UserID(identity.UserID(peer))
+	ghost, err := tb.bridge.GetGhostByID(tb.ctx, ghostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	avatar := connectorPNG(t)
+	ghost.UpdateInfo(tb.ctx, &bridgev2.UserInfo{Avatar: bridgeUserAvatar(avatarContentID(avatar), avatar)})
+	_, ghostMXC := ghostAvatarSnapshot(tb, ghostID)
+	if ghostMXC == "" {
+		t.Fatal("peer ghost avatar was not uploaded")
+	}
+
+	resp, err := provisionutil.ResolveIdentifier(tb.ctx, client.UserLogin, peer.String(), true)
+	if err != nil || resp == nil || resp.Portal == nil || resp.Portal.MXID == "" {
+		t.Fatalf("ResolveIdentifier = %#v, %v", resp, err)
+	}
+	rooms := tb.matrix.snapshotCreatedRooms()
+	if len(rooms) != 1 {
+		t.Fatalf("created rooms = %d, want 1", len(rooms))
+	}
+	var initialAvatar id.ContentURIString
+	for _, evt := range rooms[0].InitialState {
+		if evt.Type == event.StateRoomAvatar {
+			if content, ok := evt.Content.Parsed.(*event.RoomAvatarEventContent); ok {
+				initialAvatar = content.URL
+			}
+		}
+	}
+	if initialAvatar != ghostMXC {
+		t.Fatalf("initial room avatar = %q, want %q", initialAvatar, ghostMXC)
+	}
+}
+
+func TestDirectChatAvatarUnknownDoesNotClearExisting(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := &XMPPClient{
+		Account: identity.MustParseJID("me@example.com"),
+		Main:    tb.connector,
+	}
+	peer := identity.MustParseJID("peer@example.org")
+	if avatar := client.directChatAvatar(tb.ctx, peer); avatar != nil {
+		t.Fatalf("unknown peer avatar = %#v, want nil", avatar)
+	}
+	ghost, err := tb.bridge.GetGhostByID(tb.ctx, networkid.UserID(identity.UserID(peer)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ghost.AvatarSet {
+		t.Fatal("fresh ghost unexpectedly has AvatarSet")
+	}
+	if avatar := client.directChatAvatar(tb.ctx, peer); avatar != nil {
+		t.Fatalf("fresh ghost avatar = %#v, want nil", avatar)
+	}
 }

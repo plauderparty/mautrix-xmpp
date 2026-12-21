@@ -49,6 +49,57 @@ func (c *XMPPClient) directChatDisplay(ctx context.Context, peer identity.JID) (
 	return directChatName(c.Account, peer, rosterName, advertisedNick), directChatTopic(peer), nil
 }
 
+// directChatAvatar returns the peer's avatar for an XMPP direct chat room.
+// A nil result means the avatar is not known yet and must leave any existing
+// room avatar untouched. A Remove avatar is returned only when an avatar was
+// explicitly known and is now absent.
+func (c *XMPPClient) directChatAvatar(ctx context.Context, peer identity.JID) *bridgev2.Avatar {
+	if c == nil || peer.IsZero() {
+		return nil
+	}
+	peer = peer.Bare()
+	if peer.EqualBare(c.Account) && c.Main != nil && c.UserLogin != nil && c.UserLogin.User != nil {
+		if avatar, ok := c.Main.cachedMatrixProfileAvatar(c.UserLogin.User.MXID); ok {
+			return avatar
+		}
+		return nil
+	}
+	if eng := c.getEngine(); eng != nil {
+		if avatar, ok := eng.UserAvatar(peer); ok {
+			return bridgeUserAvatar(avatar.ContentID, avatar.Data)
+		}
+	}
+	if c.Main == nil || c.Main.br == nil {
+		return nil
+	}
+	ghost, err := c.Main.br.GetExistingGhostByID(ctx, networkid.UserID(identity.UserID(peer)))
+	if err != nil || ghost == nil {
+		return nil
+	}
+	if ghost.AvatarMXC != "" {
+		return &bridgev2.Avatar{
+			ID:   ghost.AvatarID,
+			MXC:  ghost.AvatarMXC,
+			Hash: ghost.AvatarHash,
+		}
+	}
+	if ghost.AvatarSet && ghost.AvatarID == "" {
+		return &bridgev2.Avatar{Remove: true}
+	}
+	return nil
+}
+
+// contactAvatarChatInfo builds the Matrix-side room avatar update for an
+// observable XMPP peer avatar change. Explicit DM names make bridgev2's
+// ghost-driven metadata update skip those portals, so the connector must push
+// the room avatar itself.
+func contactAvatarChatInfo(avatar *bridgev2.Avatar) *bridgev2.ChatInfo {
+	if avatar == nil {
+		return nil
+	}
+	return &bridgev2.ChatInfo{Avatar: avatar}
+}
+
 func contactNameChatInfo(client *XMPPClient, customName bool, update contactNameUpdate) *bridgev2.ChatInfo {
 	topic := directChatTopic(update.jid)
 	info := &bridgev2.ChatInfo{Topic: &topic}

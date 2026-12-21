@@ -202,6 +202,7 @@ type collectingSink struct {
 	typingEvents   []*messaging.Event
 	groupPresences []*groups.Presence
 	rosterPresence []rosterPresenceEvent
+	userAvatars    []userAvatarEvent
 	blockChanges   []BlockChange
 	fail           int
 	ch             chan struct{}

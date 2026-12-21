@@ -47,12 +47,30 @@ type Engine struct {
 
 	// Own presence is ephemeral live XMPP state: updates are coalesced and
 	// sent only on the current connection, never queued in the durable outbox.
-	ownPresenceMu      sync.Mutex
-	ownPresenceDesired presence.Options
-	ownPresenceLast    presence.Options
-	ownPresenceHasLast bool
-	ownPresenceConn    Connection
-	ownPresenceWake    chan struct{}
+	ownPresenceMu          sync.Mutex
+	ownPresenceDesired     presence.Options
+	ownPresenceLast        presence.Options
+	ownPresenceHasLast     bool
+	ownPresenceLastAvatar  bool
+	ownPresenceLastAvaHash string
+	ownAvatarPresenceKnown bool
+	ownAvatarPresenceHash  string
+	ownPresenceConn        Connection
+	ownPresenceWake        chan struct{}
+
+	// Own avatar state is driven by the Matrix profile (Matrix wins) and
+	// reconciled with live XMPP changes. Contact avatars are cached per bare
+	// JID and fetched asynchronously from vCard/PEP.
+	avatarMu            sync.Mutex
+	avatarCache         map[string]cachedUserAvatar
+	avatarQueue         map[string]avatarFetchRequest
+	avatarSeen          map[string]struct{}
+	avatarWake          chan struct{}
+	ownAvatarMu         sync.Mutex
+	ownAvatarDesired    *ownAvatarPayload
+	ownAvatarDesiredGen uint64
+	ownAvatarRefreshGen uint64
+	ownAvatarWake       chan struct{}
 
 	// Typing notifications are ephemeral: latest state per portal is coalesced
 	// in memory and dropped on disconnect, never persisted in the outbox.
@@ -181,6 +199,11 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		presence:           presence.New(),
 		ownPresenceDesired: cfg.Presence,
 		ownPresenceWake:    make(chan struct{}, 1),
+		avatarCache:        make(map[string]cachedUserAvatar),
+		avatarQueue:        make(map[string]avatarFetchRequest),
+		avatarSeen:         make(map[string]struct{}),
+		avatarWake:         make(chan struct{}, 1),
+		ownAvatarWake:      make(chan struct{}, 1),
 		typingPending:      make(map[string]typingUpdate),
 		rooms:              make(map[string]*mucRoom),
 		joins:              make(map[string][]chan error),
@@ -324,6 +347,7 @@ func (e *Engine) Run(ctx context.Context) {
 		e.mu.Lock()
 		e.conn = conn
 		e.mu.Unlock()
+		e.resetAvatarSession()
 		e.clearOMEMODeviceCache()
 		e.uploadMu.Lock()
 		e.uploadService, e.uploadMax, e.uploadChecked = "", 0, false
@@ -338,6 +362,16 @@ func (e *Engine) Run(ctx context.Context) {
 		go func() {
 			defer close(ownPresenceDone)
 			e.ownPresenceLoop(runCtx, conn)
+		}()
+		avatarDone := make(chan struct{})
+		go func() {
+			defer close(avatarDone)
+			e.avatarLoop(runCtx, conn)
+		}()
+		ownAvatarDone := make(chan struct{})
+		go func() {
+			defer close(ownAvatarDone)
+			e.ownAvatarLoop(runCtx, conn)
 		}()
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
@@ -414,6 +448,8 @@ func (e *Engine) Run(ctx context.Context) {
 		<-results
 		<-ownPresenceDone
 		<-typingDone
+		<-avatarDone
+		<-ownAvatarDone
 		<-contactDone
 		<-historyDone
 		<-blockSyncDone

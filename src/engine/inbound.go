@@ -95,6 +95,11 @@ func (e *Engine) receiveLoop(ctx context.Context, conn Connection) error {
 func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmppwire.Element) error {
 	// Successful paths acknowledge explicitly. The caller only acknowledges
 	// errors, so a stanza is never reported handled twice.
+	if event, ok := xmppwire.DecodeAvatarPEPEvent(stanza); ok {
+		e.handleAvatarPEPEvent(ctx, event)
+		acknowledge(conn, stanza)
+		return nil
+	}
 	if room, subject, ok, err := xmppwire.DecodeMUCSubject(stanza); ok {
 		if err == nil {
 			e.handleMUCSubject(ctx, room, subject)

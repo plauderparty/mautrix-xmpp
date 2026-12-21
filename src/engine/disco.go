@@ -6,22 +6,8 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
-// clientDiscoFeatures lists only extensions implemented on this resource.
-// OMEMO is intentionally omitted: it is per-account state and is discovered
-// through PEP device lists rather than a permanent client feature.
-var clientDiscoFeatures = []string{
-	xmppwire.NSDiscoInfo,
-	xmppwire.NSChatStates,
-	xmppwire.NSReceipts,
-	xmppwire.NSMarkers,
-	xmppwire.NSReply,
-	xmppwire.NSCorrection,
-	xmppwire.NSRetract1,
-	xmppwire.NSReactions,
-	xmppwire.NSStanzaID,
-	xmppwire.NSOOB,
-	xmppwire.NSMUC,
-	xmppwire.NSPing,
+func clientDiscoFeatures() []string {
+	return xmppwire.ClientDiscoFeatures()
 }
 
 func (e *Engine) handleDiscoInfoIQ(ctx context.Context, conn Connection, stanza *xmppwire.Element) bool {
@@ -32,15 +18,24 @@ func (e *Engine) handleDiscoInfoIQ(ctx context.Context, conn Connection, stanza 
 	if query == nil {
 		return false
 	}
+	features := clientDiscoFeatures()
 	if node := query.Attr("node"); node != "" {
-		// This resource has no addressable disco nodes. XEP-0030 requires
-		// item-not-found instead of an empty identity document.
-		if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "cancel", "item-not-found")); err != nil {
-			e.log.Debug().Err(err).Msg("Failed to answer unknown disco node")
+		// Only the advertised XEP-0115 caps node exists on this resource.
+		// XEP-0030 requires item-not-found for every other node instead of an
+		// empty identity document.
+		if node != xmppwire.ClientCapsNode() {
+			if err := conn.Send(ctx, xmppwire.BuildIQError(stanza, "cancel", "item-not-found")); err != nil {
+				e.log.Debug().Err(err).Msg("Failed to answer unknown disco node")
+			}
+			return true
+		}
+		result := xmppwire.BuildDiscoInfoResultWithNode(stanza, features, node)
+		if err := conn.Send(ctx, result); err != nil {
+			e.log.Debug().Err(err).Msg("Failed to answer caps disco#info request")
 		}
 		return true
 	}
-	result := xmppwire.BuildDiscoInfoResult(stanza, clientDiscoFeatures)
+	result := xmppwire.BuildDiscoInfoResult(stanza, features)
 	if err := conn.Send(ctx, result); err != nil {
 		e.log.Debug().Err(err).Msg("Failed to answer disco#info request")
 	}

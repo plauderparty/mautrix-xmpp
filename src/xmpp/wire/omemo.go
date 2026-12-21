@@ -561,7 +561,11 @@ func BuildPubSubPublish(to, node, itemID string, payload *Element, options [][2]
 		iq.SetAttr("to", to)
 	}
 	pubsub := New(NSPubSub, "pubsub")
-	item := New(NSPubSub, "item").SetAttr("id", itemID).Add(payload)
+	item := New(NSPubSub, "item")
+	if itemID != "" {
+		item.SetAttr("id", itemID)
+	}
+	item.Add(payload)
 	pubsub.Add(New(NSPubSub, "publish").SetAttr("node", node).Add(item))
 	if len(options) > 0 {
 		po := New(NSPubSub, "publish-options")

@@ -62,6 +62,14 @@ type AvatarSink interface {
 	HandleMUCAvatar(ctx context.Context, room identity.JID, data []byte, mimeType string, remove bool) error
 }
 
+// UserAvatarSink receives a verified user avatar change or removal. JID is a
+// bare JID; account own-avatar changes are reported with the account JID. Data
+// is nil when remove is true. Implementations must queue their work and return
+// promptly because callbacks may run off the account receive loop.
+type UserAvatarSink interface {
+	HandleUserAvatar(ctx context.Context, jid identity.JID, data []byte, mimeType string, remove bool) error
+}
+
 // RosterPresenceSink is optionally implemented by a Sink to receive changes to
 // aggregated XMPP roster contact availability. A summary with Known=false means
 // the contact is no longer tracked (removed, blocked or reset). Implementations

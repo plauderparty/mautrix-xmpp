@@ -34,6 +34,7 @@ func (e *Engine) AcceptContact(ctx context.Context, jid identity.JID) error {
 	if err != nil {
 		return fmt.Errorf("accept XMPP contact: %w", err)
 	}
+	e.queueContactAvatarFetch(jid.Bare(), "", false, avatarSourceInitial)
 	e.signalContacts()
 	return nil
 }
@@ -59,6 +60,7 @@ func (e *Engine) RemoveContact(ctx context.Context, jid identity.JID) error {
 		e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
 	}
 	e.forgetPresence(ctx, jid)
+	e.forgetCachedUserAvatar(jid)
 	e.signalContacts()
 	return nil
 }

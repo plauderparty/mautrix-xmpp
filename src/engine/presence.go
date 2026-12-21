@@ -70,6 +70,14 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	}
 	bare := info.From.Bare()
 	if bare.EqualBare(e.cfg.Account) {
+		if info.Type == "" {
+			if update, updateErr := xmppwire.DecodePresenceVCardUpdate(stanza); updateErr == nil && update.Supported && update.HasPhoto {
+				expected, known := e.ownAvatarExpectedHash()
+				if !known || update.PhotoHash != expected {
+					e.requestOwnAvatarRefresh()
+				}
+			}
+		}
 		return
 	}
 	blocked, err := e.IsBlocked(ctx, bare)
@@ -95,6 +103,9 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	advertised := ""
 	if available {
 		advertised = contacts.NormalizeDisplayName(nick.DecodePresence(stanza))
+		if update, updateErr := xmppwire.DecodePresenceVCardUpdate(stanza); updateErr == nil {
+			e.observeContactAvatarPresence(ctx, bare, update)
+		}
 	}
 	e.presenceMu.Lock()
 	before := e.presence.Summary(bare.String())

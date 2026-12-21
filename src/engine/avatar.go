@@ -399,7 +399,7 @@ func (e *Engine) processContactAvatarRequest(ctx context.Context, req avatarFetc
 }
 
 func (e *Engine) fetchAvatarWithSources(ctx context.Context, jid identity.JID, source avatarFetchSource, hintPresent bool, hintHash string) (avatarFetchResult, error) {
-	preferPEP := source == avatarSourcePEP
+	preferPEP := source == avatarSourcePEP || source == avatarSourceInitial
 	// Presence vCard hashes usually identify a vCard photo; try vCard first to
 	// avoid an extra PEP round trip. Initial/explicit refresh prefers PEP.
 	if source == avatarSourcePresence && hintPresent && hintHash != "" {

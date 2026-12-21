@@ -26,9 +26,12 @@ This map points an auditor at the implementation and known limits for each imple
 | XEP-0071 / 0004 / 0066 | `features/formatting`, `wire` | formatting/wire tests | bounded subset; unknown markup keeps text |
 | XEP-0363 (HTTP upload) | `src/xmpp/wire/build.go`, `src/engine/upload.go` | upload tests | header allowlist Authorization/Cookie/Expires; FORM_TYPE required |
 | XEP-0191 (blocking) | `features/blocking/xep0191`, `engine/blocking.go` | blocking tests | local enforcement when unsupported |
+| XEP-0054 / 0153 (vCard / vCard avatars) | `wire/avatar.go`, `engine/avatar.go`, `connector/user_avatars.go` | wire/engine/connector avatar tests | passive PNG/JPEG/GIF/WebP ≤ 1 MiB; removal uses empty PHOTO/photo hash |
+| XEP-0084 / 0163 (user avatar / PEP) | `wire/avatar.go`, `engine/avatar.go`, `connector/user_avatars.go` | PEP metadata/data/event tests | up to 1 MiB; data node or SSRF-safe metadata URL; no pointer extension support |
+| XEP-0115 (entity capabilities) | `wire/caps.go`, `engine/disco.go` | caps/disco tests | SHA-1 verification string and static caps node; no caps cache beyond own node |
 | XEP-0384 / 0420 / 0454 (OMEMO 2, SCE, media) | `features/omemo`, `wire/omemo.go`, `engine/omemo*` | OMEMO/interop tests | no PEP subscriptions, heartbeats, opt-out or group OMEMO; standard fingerprint; legacy signature verified |
 | Legacy OMEMO 0.3 | `features/omemo/legacy.go`, `wire/legacy_omemo.go` | legacy/interop tests | transactional staged state |
 
 ## Audit follow-ups
 
-The table intentionally records current gaps rather than claiming full compliance: XEP-0198 resumption ordering/wrap, XEP-0384 §5.2 subscriptions and §6 heartbeats/opt-out, XEP-0249 direct invites, MUC configuration beyond name/topic, and XEP-0363 servers that rely on non-allowlisted slot headers remain known protocol work before an implementation can claim full conformance.
+The table intentionally records current gaps rather than claiming full compliance: XEP-0198 resumption ordering/wrap, XEP-0384 §5.2 subscriptions and §6 heartbeats/opt-out, XEP-0249 direct invites, MUC configuration beyond name/topic, XEP-0363 servers that rely on non-allowlisted slot headers, and XEP-0084 pointer/third-party avatar extensions remain known protocol work before an implementation can claim full conformance.

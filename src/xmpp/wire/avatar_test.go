@@ -218,3 +218,31 @@ func TestBuildAvatarDataBase64HasNoLineBreaks(t *testing.T) {
 		t.Fatal("SHA1Hex mismatch")
 	}
 }
+
+func TestVCardPhotoUpdatePreservesStandardFieldsOnly(t *testing.T) {
+	data := testPNG(t)
+	existing := parseXML(t, `<iq type="result"><vCard xmlns="vcard-temp"><FN>Alice</FN><N><GIVEN>Alice</GIVEN><FAMILY>Example</FAMILY></N><EMAIL><USERID>alice@example.org</USERID><INTERNET/></EMAIL><PHOTO><TYPE>image/png</TYPE><BINVAL>`+base64.StdEncoding.EncodeToString(data)+`</BINVAL></PHOTO><UNKNOWN><X/></UNKNOWN><N attr="bad">oops</N></vCard></iq>`)
+	setIQ := BuildVCardPhotoSetPreserving("alice@example.org", "set-1", existing, data, "image/png")
+	vcard := setIQ.Child(NSVCard, "vCard")
+	if vcard == nil {
+		t.Fatal("built vCard missing")
+	}
+	if vcard.Child(NSVCard, "FN") == nil || vcard.Child(NSVCard, "N") == nil || vcard.Child(NSVCard, "EMAIL") == nil {
+		t.Fatalf("structured fields lost: %#v", vcard)
+	}
+	if vcard.Child(NSVCard, "UNKNOWN") != nil {
+		t.Fatal("unknown remote vCard element was re-emitted")
+	}
+	photos := vcard.ChildrenNamed(NSVCard, "PHOTO")
+	if len(photos) != 1 {
+		t.Fatalf("photo count = %d, want 1", len(photos))
+	}
+	clearIQ := BuildVCardPhotoClearPreserving("alice@example.org", "clear-1", existing)
+	cleared := clearIQ.Child(NSVCard, "vCard")
+	if cleared.Child(NSVCard, "PHOTO") != nil {
+		t.Fatal("clear payload kept PHOTO")
+	}
+	if cleared.Child(NSVCard, "EMAIL") == nil {
+		t.Fatal("clear payload dropped EMAIL")
+	}
+}

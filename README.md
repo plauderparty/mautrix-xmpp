@@ -14,7 +14,8 @@ A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): con
 | Group chats (MUC) | Join/create rooms, membership/roles, topics, names, manual invitations, room avatars and occupant-scoped private messages. |
 | Rich messaging | Replies, edits, retractions, reactions, read receipts, typing indicators and contact display names. |
 | Media | XEP-0363 upload/download previews, OOB attachments and XEP-0454 encrypted direct-chat media. |
-| Presence | Own-presence sync with configurable modes and aggregated roster presence for accepted contacts. |
+| Presence | Own-presence sync with configurable modes, entity capabilities and aggregated roster presence for accepted contacts. |
+| User avatars | Matrix profile avatars sync to all linked XMPP accounts; XMPP contact avatars sync to Matrix ghosts via vCard/XEP-0153 and PEP/XEP-0084; double puppeting propagates live owner XMPP changes back to the Matrix profile. |
 | OMEMO encryption | OMEMO 2 and legacy 0.3 direct chats with trust decisions, fingerprints, fail-closed policy and encrypted history/media. |
 | Reliable delivery | Durable outbox, deduplication, retry, XEP-0198 acknowledgements and bounded MAM history catch-up. |
 | Blocking | Local per-account blocking, optional XEP-0191 server sync and management-room notices. |

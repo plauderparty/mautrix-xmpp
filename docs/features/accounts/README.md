@@ -4,6 +4,8 @@ A Matrix user logs in one or more bare XMPP JIDs through the bridge login form (
 
 Each login is a separate `bridgev2` login and gets its own account-scoped portals: `dm:<peer>`, `muc:<room>`, `pm:<room>/<occupant>`. The same peer reached by two accounts becomes two Matrix rooms. When enabled, each login gets a private filtering space; room removal from the space does not unbridge it. The embedded bridge icon is uploaded by the appservice bot and refreshed on startup/space changes; explicit bot avatar config (`mxc://` or `remove`) wins.
 
+Every XMPP login owned by one Matrix user receives that user's current Matrix profile avatar automatically. Matrix is authoritative on reconnect and conflict. With double puppeting, an XMPP-side avatar change on the owner's account updates the real Matrix profile (and then all linked logins); without double puppeting the Matrix-side avatar is restored and the account's own `xmpp:<bare JID>` ghost avatar is kept as the fallback for mirrored owner messages. See [avatars](../avatars/README.md).
+
 Messages sent from another XMPP client are mirrored to Matrix as the owner (`FromSelf`); messages sent by the bridge carry an origin ID and are suppressed on echo. Updates to direct-chat names/topics come from roster/presence display-name hints. Matrix sends become pending until XEP-0198 acknowledgement or write acceptance; process restarts mark unconfirmed initial sends failed/uncertain rather than replaying an unmapped send.
 
 Optional Matrix double-puppeting follows bridgev2 configuration. Matrix room encryption still terminates at the bridge, which needs plaintext to translate.

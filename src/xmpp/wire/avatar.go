@@ -200,21 +200,52 @@ func BuildVCardPhotoClearPreserving(jid, id string, existing *Element) *Element 
 	return iq
 }
 
+var preservedVCardElements = map[string]struct{}{
+	"VERSION": {}, "FN": {}, "N": {}, "NICKNAME": {}, "BDAY": {},
+	"ADR": {}, "LABEL": {}, "TEL": {}, "EMAIL": {}, "JABBERID": {}, "MAILER": {},
+	"TZ": {}, "GEO": {}, "TITLE": {}, "ROLE": {}, "LOGO": {}, "AGENT": {},
+	"ORG": {}, "CATEGORIES": {}, "NOTE": {}, "PRODID": {}, "REV": {},
+	"SORT-STRING": {}, "SOUND": {}, "UID": {}, "URL": {}, "CLASS": {},
+	"KEY": {}, "DESC": {},
+	// Standard vCard-temp sub-elements.
+	"GIVEN": {}, "FAMILY": {}, "MIDDLE": {}, "PREFIX": {}, "SUFFIX": {},
+	"HOME": {}, "WORK": {}, "POBOX": {}, "EXTADD": {}, "STREET": {},
+	"LOCALITY": {}, "REGION": {}, "PCODE": {}, "CTRY": {}, "NUMBER": {},
+	"USERID": {}, "VOICE": {}, "FAX": {}, "PAGER": {}, "MSG": {},
+	"CELL": {}, "VIDEO": {}, "BBS": {}, "MODEM": {}, "ISDN": {},
+	"PREF": {}, "INTERNET": {}, "X400": {}, "ORGNAME": {}, "ORGUNIT": {},
+	"LAT": {}, "LON": {},
+}
+
 func copyPreservedVCardFields(existing *Element) *Element {
 	vcard := New(NSVCard, "vCard")
 	if existing != nil {
 		if old := existing.Child(NSVCard, "vCard"); old != nil {
-			for _, child := range old.Children {
-				switch child.Name.Local {
-				case "FN", "NICKNAME", "DESC", "URL":
-					if child.Name.Space == NSVCard && len(child.Children) == 0 {
-						vcard.Add(WithText(NSVCard, child.Name.Local, child.Text))
-					}
-				}
-			}
+			copyVCardChildren(vcard, old, 0)
 		}
 	}
 	return vcard
+}
+
+func copyVCardChildren(dst, src *Element, depth int) {
+	if dst == nil || src == nil || depth > 8 {
+		return
+	}
+	for _, child := range src.Children {
+		if child.Name.Space != NSVCard || len(child.Attrs) > 0 {
+			continue
+		}
+		if _, ok := preservedVCardElements[child.Name.Local]; !ok {
+			continue
+		}
+		copied := New(NSVCard, child.Name.Local)
+		if len(child.Children) == 0 {
+			copied.Text = child.Text
+		} else {
+			copyVCardChildren(copied, child, depth+1)
+		}
+		dst.Add(copied)
+	}
 }
 
 // VCardUpdate is the XEP-0153 avatar hash advert in a presence stanza.

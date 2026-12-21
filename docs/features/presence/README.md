@@ -4,4 +4,6 @@
 
 **Roster presence:** accepted contacts' full-resource availability is aggregated per bare JID; highest priority wins. Unavailable removes one resource; bare unavailable removes all. Stale state is cleared on fresh connections. Existing Matrix ghosts receive queued, best-effort updates (`online`, or `unavailable` with away/xa/dnd and status); no portal is created and no fake room state is written. Failed presences are retried. Multi-account contacts aggregate across logins.
 
+**Entity capabilities and PEP:** own presence advertises XEP-0115 caps including `urn:xmpp:avatar:metadata+notify`, and the client answers disco#info for its caps node. This opt-in lets contact PEP services deliver XEP-0084 avatar metadata notifications and last-published items. Contact presence XEP-0153 vCard hashes and PEP events both trigger bounded avatar refreshes.
+
 **Chat states (XEP-0085):** independent of message bodies and always ephemeral. Incoming `composing` sets Matrix typing; other states stop it. Incoming states never create portals or message requests, are not persisted, and are only sent for existing portals. Outgoing Matrix typing is coalesced per portal, sent only on the live connection, never stored in the outbox, and discarded on disconnect. A body and chat state in one stanza both work.

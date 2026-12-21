@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -100,6 +102,8 @@ type fakeAvatarServer struct {
 	pepData    []byte
 	pepMime    string
 	pepHash    string
+	pepURL     string
+	pepURLOnly bool
 	vcardSets  int
 	vcardClear int
 	pepPubs    []string
@@ -165,10 +169,13 @@ func (s *fakeAvatarServer) handleIQ(stanza *xmppwire.Element) *xmppwire.Element 
 				case xmppwire.NSUserAvatarMetadata:
 					if len(s.pepData) > 0 && s.pepHash != "" {
 						meta := xmppwire.BuildAvatarMetadata(s.pepData, s.pepMime)
+						if s.pepURL != "" {
+							meta.Child(xmppwire.NSUserAvatarMetadata, "info").SetAttr("url", s.pepURL)
+						}
 						outItems.Add(xmppwire.New(xmppwire.NSPubSub, "item").SetAttr("id", s.pepHash).Add(meta))
 					}
 				case xmppwire.NSUserAvatarData:
-					if len(s.pepData) > 0 && s.pepHash != "" {
+					if !s.pepURLOnly && len(s.pepData) > 0 && s.pepHash != "" {
 						outItems.Add(xmppwire.New(xmppwire.NSPubSub, "item").SetAttr("id", s.pepHash).Add(xmppwire.BuildAvatarData(s.pepData)))
 					}
 				}
@@ -521,5 +528,44 @@ func TestDiscoInfoAnswersCapsNodeAndUnknownNode(t *testing.T) {
 		default:
 			return false
 		}
+	})
+}
+
+func TestContactAvatarPEPURLFallback(t *testing.T) {
+	data := pngBytes()
+	httpAvatar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/avatar.png" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	defer httpAvatar.Close()
+	conn := newFakeConn()
+	store := newTestContactStore()
+	store.addAccepted(peer)
+	srv := &fakeAvatarServer{}
+	srv.install(conn)
+	srv.mu.Lock()
+	srv.pepData = data
+	srv.pepMime = "image/png"
+	srv.pepHash = xmppwire.SHA1Hex(data)
+	srv.pepURL = httpAvatar.URL + "/avatar.png"
+	srv.pepURLOnly = true
+	srv.mu.Unlock()
+	sink := newSink()
+	e := New(Config{
+		Account: account, AutoReceipts: true, AllowHTTP: true, AllowPrivateHTTP: true,
+		Reconnect:     reliability.BackoffConfig{Base: time.Millisecond, Max: 2 * time.Millisecond},
+		ClaimInterval: 2 * time.Millisecond, MAMPageSize: 10, Now: time.Now,
+		RandomFloat: func() float64 { return 0.5 },
+	}, &fakeDialer{conns: []Connection{conn}}, store, sink, zerolog.Nop())
+	startEngine(t, e)
+	waitConnected(t, e)
+	conn.in <- xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", peer.String()+"/phone")
+	eventually(t, "PEP URL avatar delivered", func() bool {
+		events := sink.avatarEvents()
+		return len(events) == 1 && bytes.Equal(events[0].data, data)
 	})
 }

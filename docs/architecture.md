@@ -22,6 +22,8 @@ Outbound sends become durable jobs in the `mautrix_xmpp_outbox` table before net
 
 Inbound decoded events are persisted before the stanza is acknowledged, delivered through a claim, released on failure and committed only after bridgev2 accepts them. MAM/carbon copies are skipped for blocked JIDs before decryption or inbox persistence.
 
+User avatars are synchronized outside the message pipeline. The engine keeps bounded per-JID avatar caches, fetches vCard/PEP data on its own worker session, publishes the owner's vCard/PEP/presence hash from a desired state, and reports verified changes through queued sink callbacks. The connector coalesces ghost updates and owns Matrix profile reconciliation; Matrix profile avatars are authoritative, with double puppeting as the proper Matrix-profile path for live XMPP-side owner changes and the owner ghost avatar as the no-double-puppet fallback.
+
 ## State
 
 Connector tables use a child database with its own version table, managed through `dbutil`. See `src/store/schema.sql`, numbered `schema_v*.sql` migrations and `src/store/AGENTS.md` for the table list and retention rules. Active queued work, unexpired resumption state and per-account block lists are preserved; terminal rows, stale claims, invitations, capabilities, old echo markers and held OMEMO messages past their window are cleaned periodically. Deletion of a chat/account/space removes connector-owned rows and in-memory caches in the required order; logout cleanup jobs survive login deletion.

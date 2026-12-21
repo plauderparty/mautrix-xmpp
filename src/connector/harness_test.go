@@ -76,6 +76,10 @@ type fakeMatrix struct {
 	userPresence  map[id.UserID]*mautrix.RespPresence
 	ghostPresence map[id.UserID]mautrix.ReqPresence
 	joinedRooms   []id.RoomID
+
+	profileConfigured bool
+	avatarURLs        map[id.UserID]id.ContentURIString
+	doublePuppet      bool
 }
 
 func newFakeMatrix() *fakeMatrix {
@@ -83,7 +87,29 @@ func newFakeMatrix() *fakeMatrix {
 		uploads: make(map[string][]byte), downloads: make(map[id.ContentURIString][]byte),
 		userPresence:  make(map[id.UserID]*mautrix.RespPresence),
 		ghostPresence: make(map[id.UserID]mautrix.ReqPresence),
+		avatarURLs:    make(map[id.UserID]id.ContentURIString),
 	}
+}
+
+func (m *fakeMatrix) enableProfiles(avatarURLs map[id.UserID]id.ContentURIString) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.profileConfigured = true
+	for userID, avatarURL := range avatarURLs {
+		m.avatarURLs[userID] = avatarURL
+	}
+}
+
+func (m *fakeMatrix) setDoublePuppet(enabled bool) {
+	m.mu.Lock()
+	m.doublePuppet = enabled
+	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) avatarURL(userID id.UserID) id.ContentURIString {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.avatarURLs[userID]
 }
 
 func (m *fakeMatrix) setRedactFailures(count int) {
@@ -149,11 +175,12 @@ func (m *fakeMatrix) GhostIntent(userID networkid.UserID) bridgev2.MatrixAPI {
 func (m *fakeMatrix) NewUserIntent(_ context.Context, userID id.UserID, token string) (bridgev2.MatrixAPI, string, error) {
 	m.mu.Lock()
 	userErr := m.userIntentErr
+	dp := m.doublePuppet
 	m.mu.Unlock()
 	if userErr != nil {
 		return nil, "", userErr
 	}
-	return &fakeIntent{matrix: m, mxid: userID}, token, nil
+	return &fakeIntent{matrix: m, mxid: userID, doublePuppet: dp}, token, nil
 }
 
 func (m *fakeMatrix) BotIntent() bridgev2.MatrixAPI {
@@ -281,12 +308,30 @@ func (m *fakeMatrix) contentJSON(content *event.Content) json.RawMessage {
 }
 
 type fakeIntent struct {
-	matrix *fakeMatrix
-	mxid   id.UserID
+	matrix       *fakeMatrix
+	mxid         id.UserID
+	doublePuppet bool
 }
 
 func (i *fakeIntent) GetMXID() id.UserID   { return i.mxid }
-func (i *fakeIntent) IsDoublePuppet() bool { return false }
+func (i *fakeIntent) IsDoublePuppet() bool { return i.doublePuppet }
+
+func (i *fakeIntent) GetProfileFor(_ context.Context, userID id.UserID) (*mautrix.RespUserProfile, error) {
+	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	if !i.matrix.profileConfigured {
+		return nil, errors.New("profile not configured")
+	}
+	resp := &mautrix.RespUserProfile{}
+	if raw := i.matrix.avatarURLs[userID]; raw != "" {
+		parsed, err := id.ParseContentURI(string(raw))
+		if err != nil {
+			return nil, err
+		}
+		resp.AvatarURL = parsed
+	}
+	return resp, nil
+}
 
 func (i *fakeIntent) GetPresenceFor(_ context.Context, userID id.UserID) (*mautrix.RespPresence, error) {
 	i.matrix.mu.Lock()
@@ -355,6 +400,9 @@ func (i *fakeIntent) MarkTyping(context.Context, id.RoomID, bridgev2.TypingType,
 func (i *fakeIntent) DownloadMedia(_ context.Context, uri id.ContentURIString, _ *event.EncryptedFileInfo) ([]byte, error) {
 	i.matrix.mu.Lock()
 	data, ok := i.matrix.downloads[uri]
+	if !ok {
+		data, ok = i.matrix.uploads[string(uri)]
+	}
 	i.matrix.mu.Unlock()
 	if !ok {
 		return nil, errors.New("download not found")
@@ -379,10 +427,15 @@ func (i *fakeIntent) UploadMediaStream(context.Context, id.RoomID, int64, bool, 
 	return "", nil, errors.New("stream upload not supported")
 }
 
-func (i *fakeIntent) SetDisplayName(context.Context, string) error            { return nil }
-func (i *fakeIntent) SetAvatarURL(context.Context, id.ContentURIString) error { return nil }
-func (i *fakeIntent) SetExtraProfileMeta(context.Context, any) error          { return nil }
-func (i *fakeIntent) SetProfile(context.Context, any) error                   { return nil }
+func (i *fakeIntent) SetDisplayName(context.Context, string) error { return nil }
+func (i *fakeIntent) SetAvatarURL(_ context.Context, uri id.ContentURIString) error {
+	i.matrix.mu.Lock()
+	i.matrix.avatarURLs[i.mxid] = uri
+	i.matrix.mu.Unlock()
+	return nil
+}
+func (i *fakeIntent) SetExtraProfileMeta(context.Context, any) error { return nil }
+func (i *fakeIntent) SetProfile(context.Context, any) error          { return nil }
 func (i *fakeIntent) DeleteRoom(_ context.Context, roomID id.RoomID, _ bool) error {
 	i.matrix.mu.Lock()
 	defer i.matrix.mu.Unlock()

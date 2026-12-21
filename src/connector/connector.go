@@ -49,6 +49,15 @@ type Connector struct {
 	contactNames    map[networkid.PortalKey]contactNameUpdate
 	contactNameWake chan struct{}
 
+	contactAvatarMu   sync.Mutex
+	contactAvatars    map[string]contactAvatarUpdate
+	contactAvatarWake chan struct{}
+
+	profileAvatarMu   sync.Mutex
+	matrixProfiles    map[id.UserID]*matrixProfileState
+	profileJobs       map[id.UserID]*profileAvatarJob
+	profileAvatarWake chan struct{}
+
 	matrixPresenceMu       sync.Mutex
 	matrixPresence         map[id.UserID]presence.MatrixState
 	matrixPresenceRooms    map[id.UserID]id.RoomID
@@ -87,6 +96,11 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.rosterDirty = make(map[string]struct{})
 	c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
 	c.contactNameWake = make(chan struct{}, 1)
+	c.contactAvatars = make(map[string]contactAvatarUpdate)
+	c.contactAvatarWake = make(chan struct{}, 1)
+	c.matrixProfiles = make(map[id.UserID]*matrixProfileState)
+	c.profileJobs = make(map[id.UserID]*profileAvatarJob)
+	c.profileAvatarWake = make(chan struct{}, 1)
 	c.matrixPresence = make(map[id.UserID]presence.MatrixState)
 	c.matrixPresenceRooms = make(map[id.UserID]id.RoomID)
 	c.matrixPresenceWake = make(chan struct{}, 1)
@@ -95,6 +109,7 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.installManagementRoomBot()
 	c.registerMatrixLifecycleObservers()
 	c.registerMatrixPresenceObserver()
+	c.registerMatrixProfileObserver()
 	if proc, ok := bridge.Commands.(*commands.Processor); ok {
 		c.registerCommands(proc)
 	}
@@ -125,6 +140,15 @@ func (c *Connector) Start(ctx context.Context) error {
 	go c.rosterPresenceLoop(ctx)
 	go c.contactNameLoop(ctx)
 	go c.matrixPresenceLoop(ctx)
+	go c.contactAvatarLoop(ctx)
+	go c.profileAvatarLoop(ctx)
+	if c.br != nil {
+		for _, login := range c.br.GetAllCachedUserLogins() {
+			if login != nil && login.User != nil {
+				c.queueMatrixProfileSync(login.User.MXID)
+			}
+		}
+	}
 	if cleaner, ok := any(c.Store).(reliability.ExpiredCleanup); ok {
 		go c.maintenanceLoop(ctx, cleaner)
 	}

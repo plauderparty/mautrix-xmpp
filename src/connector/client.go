@@ -307,6 +307,9 @@ func (c *XMPPClient) HandleConnectionState(ctx context.Context, state engine.Sta
 		c.connected.Store(true)
 		if c.Main != nil {
 			c.Main.wakeMatrixPresence()
+			if c.UserLogin != nil && c.UserLogin.User != nil {
+				c.Main.queueMatrixProfileSync(c.UserLogin.User.MXID)
+			}
 		}
 		bs.StateEvent = status.StateConnected
 	case engine.StateConnecting:
@@ -414,15 +417,17 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 	return c.groupChatInfo(chat.Peer), nil
 }
 
-func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
+func (c *XMPPClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
 	raw := string(ghost.ID)
 	var name string
+	var avatarJID identity.JID
 	switch {
 	case strings.HasPrefix(raw, "xmpp:"):
 		jid, err := identity.ParseJID(strings.TrimPrefix(raw, "xmpp:"))
 		if err != nil {
 			return nil, errors.New("invalid XMPP ghost ID")
 		}
+		avatarJID = jid.Bare()
 		name = jid.Local
 		if name == "" {
 			name = jid.Domain
@@ -447,7 +452,35 @@ func (c *XMPPClient) GetUserInfo(_ context.Context, ghost *bridgev2.Ghost) (*bri
 	if name == "" {
 		name = raw
 	}
-	return &bridgev2.UserInfo{Name: &name}, nil
+	info := &bridgev2.UserInfo{Name: &name}
+	if !avatarJID.IsZero() {
+		if avatarJID.EqualBare(c.Account) && c.Main != nil && c.UserLogin != nil && c.UserLogin.User != nil {
+			if avatar, ok := c.Main.cachedMatrixProfileAvatar(c.UserLogin.User.MXID); ok {
+				info.Avatar = avatar
+				return info, nil
+			}
+		}
+		if c.Engine != nil {
+			if avatar, known := c.Engine.UserAvatar(avatarJID); known {
+				if avatar.ContentID == "" {
+					info.Avatar = &bridgev2.Avatar{Remove: true}
+				} else {
+					data := avatar.Data
+					info.Avatar = &bridgev2.Avatar{
+						ID: networkid.AvatarID(avatar.ContentID),
+						Get: func(context.Context) ([]byte, error) {
+							return append([]byte(nil), data...), nil
+						},
+					}
+				}
+			} else {
+				// Refresh asynchronously; the updated ghost profile will be pushed
+				// by the normal user-avatar sink callback.
+				c.Engine.RefreshUserAvatar(avatarJID)
+			}
+		}
+	}
+	return info, nil
 }
 
 // ResolveIdentifier starts a direct chat with a JID entered by the user. MUC

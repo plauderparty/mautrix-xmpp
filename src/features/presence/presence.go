@@ -359,10 +359,8 @@ func (t *Tracker) Summary(bare string) Summary {
 		return out
 	}
 	var best resourceState
-	first := true
 	for _, res := range byResource {
-		if first || res.updated > best.updated {
-			first = false
+		if res.updated > best.updated {
 			best = res
 		}
 	}

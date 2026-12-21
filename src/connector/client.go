@@ -203,12 +203,12 @@ func (c *XMPPClient) Disconnect() {
 	c.runMu.Lock()
 	cancel, done := c.cancel, c.done
 	c.runMu.Unlock()
-	if cancel == nil {
-		return
+	if cancel != nil {
+		cancel()
+		<-done
 	}
-	cancel()
-	<-done
 	c.connected.Store(false)
+	c.clearPendingAll()
 }
 
 func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
@@ -225,6 +225,11 @@ func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 	defer cancel()
 	if err := c.enqueueLogoutCleanup(cleanupCtx); err != nil {
 		c.UserLogin.Log.Error().Err(err).Msg("Failed to record logout cleanup; Matrix rooms may remain")
+	}
+	if c.Main != nil && c.Main.decisions != nil && c.UserLogin != nil && c.UserLogin.User != nil {
+		if err := c.Main.decisions.clearAccount(cleanupCtx, c.UserLogin.User, c.Account.Bare().String()); err != nil {
+			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete pending account decisions during logout")
+		}
 	}
 	if c.Engine != nil {
 		if err := c.Engine.PurgeAccount(cleanupCtx); err != nil {
@@ -263,6 +268,7 @@ func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.M
 		if err := c.Engine.LeaveMUC(ctx, chat.Peer); err != nil {
 			return fmt.Errorf("leave XMPP room: %w", err)
 		}
+		c.clearPendingChat(chat)
 		return nil
 	}
 	if chat.Kind == messaging.ChatDirect {
@@ -270,9 +276,18 @@ func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.M
 			return fmt.Errorf("remove XMPP contact: %w", err)
 		}
 	}
+	// Retire prompts before deleting rows so the edit can reference the
+	// existing prompt event; store cleanup removes any remaining requests too.
+	if c.Main != nil && c.Main.decisions != nil && c.UserLogin != nil && c.UserLogin.User != nil {
+		scopes := c.Main.decisions.scopesForChat(c.Account.Bare().String(), chat)
+		if len(scopes) > 0 {
+			c.Main.decisions.clearScopes(ctx, c.UserLogin.User, scopes, i18n.KeyDecisionRetiredChatDeleted)
+		}
+	}
 	if err := c.Engine.DeletePortalData(ctx, chat); err != nil {
 		return err
 	}
+	c.clearPendingChat(chat)
 	return nil
 }
 

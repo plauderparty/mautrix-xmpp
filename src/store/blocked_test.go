@@ -167,7 +167,7 @@ func TestSQLCleanupExpiresBlockedSendsAndJobs(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newSQLStore(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	old := now.Add(-reliability.QueuedOutboxRetention - time.Hour)
+	old := now.Add(-reliability.BlockedMessageRetention)
 	job := testJob("old-blocked", acct, old)
 	job.Portal = "dm:peer@example.org"
 	job.Payload = []byte(`{"body":"old"}`)

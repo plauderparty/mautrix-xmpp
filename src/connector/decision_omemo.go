@@ -474,7 +474,7 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 	}
 	key := i18n.KeyDecisionSaveFailed
 	commandVerb := ""
-	replayPending := payload.Replay
+	replayPending := payload.Replay && h.hasBlockedSend(ctx, user, req, payload)
 	switch outcome {
 	case decisionApplied:
 		if selection.Reject {
@@ -528,6 +528,22 @@ func (h *omemoDecisionHandler) Acknowledge(ctx context.Context, user *bridgev2.U
 		"commands":        strings.Join(commands, "\n"),
 		"command":         markdownCode(prefix + " omemo devices"),
 	})
+}
+
+func (h *omemoDecisionHandler) hasBlockedSend(ctx context.Context, user *bridgev2.User, req *decisions.Request, payload *omemoDecisionPayload) bool {
+	if h == nil || h.connector == nil || h.connector.Store == nil || user == nil || len(payload.Devices) == 0 {
+		return false
+	}
+	client := h.connector.decisions.clientForAccount(user, req.Account)
+	if client == nil {
+		return false
+	}
+	peer, err := identity.ParseJID(payload.Devices[0].JID)
+	if err != nil {
+		return false
+	}
+	rows, err := h.connector.Store.ListBlockedSendsForPortal(ctx, string(client.UserLogin.ID), messaging.DirectChat(peer.Bare()).PortalID())
+	return err == nil && len(rows) > 0
 }
 
 func omemoDecisionCommand(prefix, verb string, device omemoDecisionDevice, account string) string {

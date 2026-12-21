@@ -123,23 +123,72 @@ func (c *Connector) Start(ctx context.Context) error {
 	return nil
 }
 
+const blockedExpiryInterval = time.Minute
+
+// expireBlockedMessages notifies users and discards held messages whose OMEMO
+// decision window elapsed. It returns the number of expired messages.
+func (c *Connector) expireBlockedMessages(ctx context.Context, now time.Time) int {
+	if c.br == nil || c.Store == nil {
+		return 0
+	}
+	expired := 0
+	for _, login := range c.br.GetAllCachedUserLogins() {
+		if login == nil || login.User == nil {
+			continue
+		}
+		client, ok := login.Client.(*XMPPClient)
+		if !ok || client == nil || client.Engine == nil || client.purging.Load() {
+			continue
+		}
+		count, err := client.expireBlockedMessages(ctx, now, true)
+		if err != nil {
+			c.br.Log.Warn().Err(err).Str("login_id", string(login.ID)).Msg("Failed to expire held XMPP messages")
+			continue
+		}
+		expired += count
+	}
+	if expired > 0 {
+		c.br.Log.Info().Int("expired_messages", expired).Msg("Expired held XMPP messages awaiting OMEMO approval")
+	}
+	return expired
+}
+
 func (c *Connector) maintenanceLoop(ctx context.Context, cleaner reliability.ExpiredCleanup) {
-	run := func() {
+	runCleanup := func() {
 		cleanupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := cleaner.CleanupExpired(cleanupCtx, time.Now().UTC()); err != nil && ctx.Err() == nil {
 			c.br.Log.Warn().Err(err).Msg("Failed to clean expired XMPP connector data")
 		}
 	}
-	run()
-	ticker := time.NewTicker(reliability.MaintenanceInterval)
-	defer ticker.Stop()
+	runBlockedExpiry := func() {
+		expiryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		c.expireBlockedMessages(expiryCtx, time.Now().UTC())
+	}
+	runBlockedExpiry()
+	// Defer the first full cleanup briefly: bridgev2 starts connectors before
+	// loading logins, and Connect/expiry must get a chance to notify users about
+	// messages whose 2-hour approval window elapsed while the process was down.
+	cleanupRan := false
+	blockedTicker := time.NewTicker(blockedExpiryInterval)
+	defer blockedTicker.Stop()
+	cleanupTicker := time.NewTicker(reliability.MaintenanceInterval)
+	defer cleanupTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			run()
+		case <-blockedTicker.C:
+			runBlockedExpiry()
+			if !cleanupRan {
+				runCleanup()
+				cleanupRan = true
+			}
+		case <-cleanupTicker.C:
+			runBlockedExpiry()
+			runCleanup()
+			cleanupRan = true
 		}
 	}
 }

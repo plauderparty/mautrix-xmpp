@@ -179,6 +179,33 @@ func (c *XMPPClient) reportMessageStatus(ctx context.Context, ev *messaging.Even
 	c.Main.br.Matrix.SendMessageStatus(ctx, ms, info)
 }
 
+func (c *XMPPClient) clearPendingWhere(match func(*pendingSend) bool) int {
+	c.pendingMu.Lock()
+	var removed []*pendingSend
+	for key, pending := range c.pending {
+		if pending != nil && match(pending) {
+			removed = append(removed, pending)
+			delete(c.pending, key)
+		}
+	}
+	c.pendingMu.Unlock()
+	for _, pending := range removed {
+		if pending.msg != nil {
+			pending.msg.RemovePending(pending.txnID)
+		}
+	}
+	return len(removed)
+}
+
+func (c *XMPPClient) clearPendingAll() {
+	c.clearPendingWhere(func(*pendingSend) bool { return true })
+}
+
+func (c *XMPPClient) clearPendingChat(chat messaging.Chat) {
+	portalID := chat.PortalID()
+	c.clearPendingWhere(func(pending *pendingSend) bool { return pending.chat.PortalID() == portalID })
+}
+
 func (c *XMPPClient) removePending(key string, txnID networkid.TransactionID, msg *bridgev2.MatrixMessage) {
 	c.pendingMu.Lock()
 	delete(c.pending, key)

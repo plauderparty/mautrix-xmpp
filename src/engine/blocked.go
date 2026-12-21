@@ -18,9 +18,19 @@ func (e *Engine) RequeueBlocked(ctx context.Context, portal string) (int, error)
 	if err != nil {
 		return 0, fmt.Errorf("list blocked sends: %w", err)
 	}
+	now := e.cfg.Now()
+	cutoff := now.Add(-reliability.BlockedMessageRetention)
 	requeued := 0
 	for _, job := range jobs {
-		if err := e.store.RequeueBlocked(ctx, job.ID, e.cfg.Now()); err != nil {
+		if !job.CreatedAt.IsZero() && !job.CreatedAt.After(cutoff) {
+			if err := e.store.DiscardBlocked(ctx, job.ID, "OMEMO approval request expired"); err != nil &&
+				err != reliability.ErrJobFinished && err != reliability.ErrJobNotFound {
+				return requeued, fmt.Errorf("discard expired blocked send: %w", err)
+			}
+			e.log.Debug().Str("job_id", job.ID).Str("portal", job.Portal).Msg("Discarded expired blocked send")
+			continue
+		}
+		if err := e.store.RequeueBlocked(ctx, job.ID, now); err != nil {
 			if err != reliability.ErrJobFinished && err != reliability.ErrJobNotFound {
 				return requeued, fmt.Errorf("requeue blocked send: %w", err)
 			}

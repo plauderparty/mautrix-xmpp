@@ -76,9 +76,6 @@ func (c *XMPPClient) enqueueLogoutCleanup(ctx context.Context) error {
 	if err := c.Main.Store.EnqueueCleanupJob(ctx, job); err != nil {
 		return err
 	}
-	if err := c.Main.decisions.clearAccount(ctx, c.UserLogin.User, c.Account.Bare().String()); err != nil {
-		return fmt.Errorf("delete pending account decisions: %w", err)
-	}
 	c.Main.wakeLifecycle()
 	return nil
 }

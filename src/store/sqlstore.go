@@ -1170,6 +1170,11 @@ func (s *SQLStore) DeletePortalData(ctx context.Context, account identity.JID, p
 			{`DELETE FROM mautrix_xmpp_cursors WHERE account = $1 AND scope = $2`, []any{accountID, "mam:" + portal}},
 			{`DELETE FROM mautrix_xmpp_channels WHERE login_id = $1 AND portal_id = $2`, []any{accountID, portal}},
 		}
+		if strings.HasPrefix(portal, "dm:") {
+			peer := strings.TrimPrefix(portal, "dm:")
+			queries = append(queries,
+				cleanupStatement{`DELETE FROM mautrix_xmpp_decision_request WHERE account = $1 AND direct_peer = $2`, []any{accountID, peer}})
+		}
 		if room != "" {
 			queries = append(queries,
 				cleanupStatement{`DELETE FROM mautrix_xmpp_mucs WHERE account = $1 AND room = $2`, []any{accountID, room}},
@@ -1252,14 +1257,23 @@ func (s *SQLStore) CleanupExpired(ctx context.Context, now time.Time) error {
 		}
 		if _, err := s.Exec(ctx, `UPDATE mautrix_xmpp_outbox
 			SET state = 'dead', payload = '', lease_until = 0, updated_at = $1,
-				last_error = CASE WHEN last_error = '' THEN 'blocked message expired' ELSE last_error END
-			WHERE state = 'blocked' AND created_at < $2`, nowNanos, cutoff(reliability.QueuedOutboxRetention)); err != nil {
+				last_error = CASE WHEN last_error = '' THEN 'OMEMO approval request expired' ELSE last_error END
+			WHERE state = 'blocked' AND created_at <= $2`, nowNanos, cutoff(reliability.BlockedMessageRetention)); err != nil {
 			return err
 		}
 		statements := []cleanupStatement{
 			{`DELETE FROM mautrix_xmpp_outbox WHERE state NOT IN ('queued', 'sending', 'blocked') AND updated_at < $1`, []any{cutoff(reliability.TerminalOutboxRetention)}},
 			{`DELETE FROM mautrix_xmpp_omemo_prepared WHERE job_id NOT IN (SELECT id FROM mautrix_xmpp_outbox WHERE state IN ('queued', 'sending', 'blocked'))`, nil},
-			{`DELETE FROM mautrix_xmpp_blocked_sends WHERE created_at < $1`, []any{cutoff(reliability.QueuedOutboxRetention)}},
+			// Active queued/sending deliveries keep their replay snapshot until
+			// completion; blocked, sent and orphaned snapshots expire after two hours.
+			{`DELETE FROM mautrix_xmpp_blocked_sends
+				WHERE created_at <= $1
+				  AND NOT EXISTS (
+					SELECT 1 FROM mautrix_xmpp_outbox o
+					WHERE o.id = mautrix_xmpp_blocked_sends.job_id
+					  AND o.state IN ('queued', 'sending')
+					  AND o.requeued_at > 0)`,
+				[]any{cutoff(reliability.BlockedMessageRetention)}},
 			{`DELETE FROM mautrix_xmpp_invites WHERE updated_at < $1`, []any{cutoff(reliability.InviteRetention)}},
 			{`DELETE FROM mautrix_xmpp_caps WHERE expires_at <= $1`, []any{nowNanos}},
 			{`DELETE FROM mautrix_xmpp_stream_sessions WHERE expires_at <= $1`, []any{nowNanos}},

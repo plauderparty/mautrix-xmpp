@@ -9,13 +9,16 @@ import (
 
 // Retention windows are deliberately conservative. Active delivery state is
 // never deleted by age; these limits apply to abandoned, terminal or
-// independently expiring data only.
+// independently expiring data only. A message parked for an explicit user
+// decision is deleted after BlockedMessageRetention so held content does not
+// remain indefinitely.
 const (
 	InboxMaxAttempts          = 20
 	InboxRetryMaxAge          = 24 * time.Hour
 	InviteRetention           = 30 * 24 * time.Hour
 	TerminalOutboxRetention   = 7 * 24 * time.Hour
 	QueuedOutboxRetention     = 30 * 24 * time.Hour
+	BlockedMessageRetention   = 2 * time.Hour
 	StaleSendingRetention     = 24 * time.Hour
 	UncommittedClaimRetention = 24 * time.Hour
 	BridgeOriginRetention     = 30 * 24 * time.Hour

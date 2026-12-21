@@ -36,6 +36,10 @@ func blockedPortalPointerTransactionID(account identity.JID, chat messaging.Chat
 	return identity.StableID("blocked-send-pointer", account.Bare().String(), chat.PortalID(), originID)
 }
 
+func blockedExpiredTransactionID(account identity.JID, chat messaging.Chat, originID string) string {
+	return identity.StableID("blocked-send-expired", account.Bare().String(), chat.PortalID(), originID)
+}
+
 // blockedReplayContent snapshots the original Matrix message content so the
 // message can be replayed after an OMEMO decision. The parsed content is
 // preferred because it carries the decrypted message; raw event content is a
@@ -80,6 +84,15 @@ func (c *XMPPClient) blockedSendFromPending(ctx context.Context, jobID string, e
 	matrixEventID := ev.MatrixEventID
 	if matrixEventID == "" && pending.msg.Event != nil {
 		matrixEventID = string(pending.msg.Event.ID)
+	}
+	if c.Main.br != nil {
+		portal, portalErr := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
+		if portalErr != nil {
+			return nil, fmt.Errorf("load blocked-send portal: %w", portalErr)
+		}
+		if portal == nil {
+			return nil, errors.New("blocked-send portal no longer exists")
+		}
 	}
 	rec := store.BlockedSend{
 		OriginID:      ev.OriginID,
@@ -299,12 +312,20 @@ func (c *XMPPClient) removeBlockedSend(ctx context.Context, originID string) {
 }
 
 // requeueBlockedSends makes parked jobs for a conversation claimable after a
-// trust decision or plaintext policy change.
+// trust decision or plaintext policy change. Any message that exceeded the
+// approval window is discarded first instead of being sent late.
 func (c *XMPPClient) requeueBlockedSends(ctx context.Context, chat messaging.Chat) (int, error) {
 	if c.Engine == nil || !chat.Valid() {
 		return 0, nil
 	}
-	return c.Engine.RequeueBlocked(ctx, chat.PortalID())
+	if _, err := c.expireBlockedChat(ctx, chat, time.Now().UTC(), false); err != nil {
+		c.UserLogin.Log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to expire held messages before requeue")
+	}
+	requeued, err := c.Engine.RequeueBlocked(ctx, chat.PortalID())
+	if err == nil && requeued > 0 {
+		c.UserLogin.Log.Debug().Str("portal", chat.PortalID()).Int("requeued", requeued).Msg("Requeued held OMEMO messages")
+	}
+	return requeued, err
 }
 
 // discardBlockedSends terminates parked jobs and removes their replay
@@ -503,6 +524,140 @@ func (c *XMPPClient) replayAndConsumeBlockedSend(ctx context.Context, rec *store
 	return nil
 }
 
+func (c *XMPPClient) blockedExpiredEvent(rec store.BlockedSend, chat messaging.Chat) *messaging.Event {
+	return &messaging.Event{
+		Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
+		OriginID: rec.OriginID, MatrixEventID: rec.MatrixEventID,
+	}
+}
+
+func (c *XMPPClient) queueBlockedExpiredNotice(ev *messaging.Event) {
+	if ev == nil || !ev.Chat.Valid() {
+		return
+	}
+	c.enqueueSendTask(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		body := c.text(ctx, i18n.KeySendOMEMOExpired, nil)
+		txnID := blockedExpiredTransactionID(c.Account, ev.Chat, ev.OriginID)
+		if err := c.sendPortalNotice(ctx, ev.Chat, body, txnID); err != nil {
+			if !errors.Is(err, bridgev2.ErrNotLoggedIn) {
+				c.UserLogin.Log.Warn().Err(err).Str("origin_id", ev.OriginID).Str("portal", ev.Chat.PortalID()).Msg("Failed to deliver expired held-message notice")
+			}
+		}
+	})
+}
+
+func (c *XMPPClient) retireBlockedDecision(ctx context.Context, chat messaging.Chat) {
+	if c.Main == nil || c.Main.decisions == nil || c.UserLogin == nil || c.UserLogin.User == nil || !chat.Valid() {
+		return
+	}
+	scopes := c.Main.decisions.scopesForChat(c.Account.Bare().String(), chat)
+	if len(scopes) > 0 {
+		c.Main.decisions.clearScopes(ctx, c.UserLogin.User, scopes, i18n.KeyDecisionRetiredExpired)
+	}
+}
+
+// expireBlockedSend discards one parked send whose approval window elapsed.
+// It reports true only when a still-parked job was actively expired, so callers
+// can notify the user exactly once and retire the matching decision prompt.
+func (c *XMPPClient) expireBlockedSend(ctx context.Context, rec store.BlockedSend, chat messaging.Chat) (bool, error) {
+	job, err := c.Main.Store.Get(ctx, rec.JobID)
+	if errors.Is(err, reliability.ErrJobNotFound) {
+		c.deleteBlockedSend(ctx, rec.OriginID)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch job.State {
+	case reliability.JobBlocked:
+		if err := c.Main.Store.DiscardBlocked(ctx, rec.JobID, "OMEMO approval request expired after 2 hours"); err != nil {
+			if errors.Is(err, reliability.ErrJobFinished) || errors.Is(err, reliability.ErrJobNotFound) {
+				if updated, getErr := c.Main.Store.Get(ctx, rec.JobID); errors.Is(getErr, reliability.ErrJobNotFound) {
+					c.deleteBlockedSend(ctx, rec.OriginID)
+				} else if getErr == nil && (updated.State == reliability.JobDead || updated.State == reliability.JobAbandoned || updated.State == reliability.JobUncertain) {
+					c.deleteBlockedSend(ctx, rec.OriginID)
+				}
+				return false, nil
+			}
+			return false, err
+		}
+		c.deleteBlockedSend(ctx, rec.OriginID)
+		c.queueBlockedExpiredNotice(c.blockedExpiredEvent(rec, chat))
+		c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("job_id", rec.JobID).Str("portal", rec.Portal).Msg("Expired held OMEMO message")
+		return true, nil
+	case reliability.JobDead, reliability.JobAbandoned, reliability.JobUncertain, reliability.JobSent:
+		c.deleteBlockedSend(ctx, rec.OriginID)
+		return false, nil
+	case reliability.JobQueued, reliability.JobSending:
+		// A job requeued after an answer keeps its snapshot for active delivery
+		// until the send finishes; an unrelated/stale queued snapshot expires.
+		if job.RequeuedAt.IsZero() {
+			c.deleteBlockedSend(ctx, rec.OriginID)
+		}
+		return false, nil
+	default:
+		return false, nil
+	}
+}
+
+func (c *XMPPClient) expireBlockedRecs(ctx context.Context, recs []store.BlockedSend, now time.Time, retirePrompt bool) (int, error) {
+	if c.Main == nil || c.Main.Store == nil || c.UserLogin == nil {
+		return 0, nil
+	}
+	cutoff := now.Add(-reliability.BlockedMessageRetention)
+	expired := 0
+	retire := make(map[string]messaging.Chat)
+	for _, rec := range recs {
+		if rec.CreatedAt.After(cutoff) {
+			continue
+		}
+		chat, err := parsePortalID(networkid.PortalID(rec.Portal))
+		if err != nil {
+			c.deleteBlockedSend(ctx, rec.OriginID)
+			continue
+		}
+		didExpire, err := c.expireBlockedSend(ctx, rec, chat)
+		if err != nil {
+			c.UserLogin.Log.Warn().Err(err).Str("origin_id", rec.OriginID).Str("job_id", rec.JobID).Msg("Failed to expire held OMEMO message")
+			continue
+		}
+		if didExpire {
+			expired++
+			retire[rec.Portal] = chat
+		}
+	}
+	if retirePrompt {
+		for _, chat := range retire {
+			c.retireBlockedDecision(ctx, chat)
+		}
+	}
+	return expired, nil
+}
+
+func (c *XMPPClient) expireBlockedMessages(ctx context.Context, now time.Time, retirePrompt bool) (int, error) {
+	if c.Main == nil || c.Main.Store == nil || c.UserLogin == nil || c.Account.IsZero() {
+		return 0, nil
+	}
+	recs, err := c.Main.Store.ListBlockedSendsByLogin(ctx, string(c.UserLogin.ID))
+	if err != nil {
+		return 0, fmt.Errorf("list blocked sends for expiry: %w", err)
+	}
+	return c.expireBlockedRecs(ctx, recs, now, retirePrompt)
+}
+
+func (c *XMPPClient) expireBlockedChat(ctx context.Context, chat messaging.Chat, now time.Time, retirePrompt bool) (int, error) {
+	if c.Main == nil || c.Main.Store == nil || c.UserLogin == nil || !chat.Valid() {
+		return 0, nil
+	}
+	recs, err := c.Main.Store.ListBlockedSendsForPortal(ctx, string(c.UserLogin.ID), chat.PortalID())
+	if err != nil {
+		return 0, fmt.Errorf("list blocked sends for portal expiry: %w", err)
+	}
+	return c.expireBlockedRecs(ctx, recs, now, retirePrompt)
+}
+
 // reconcileBlockedSends repairs durable blocked-send state after a restart:
 // it retries redaction, restores missing prompts, requeues jobs that are now
 // deliverable, replays sends that completed before their Matrix message was
@@ -510,6 +665,9 @@ func (c *XMPPClient) replayAndConsumeBlockedSend(ctx context.Context, rec *store
 func (c *XMPPClient) reconcileBlockedSends(ctx context.Context) {
 	if c.Main == nil || c.Main.Store == nil || c.UserLogin == nil || c.Account.IsZero() {
 		return
+	}
+	if _, err := c.expireBlockedMessages(ctx, time.Now().UTC(), true); err != nil {
+		c.UserLogin.Log.Warn().Err(err).Msg("Failed to expire held messages during reconciliation")
 	}
 	recs, err := c.Main.Store.ListBlockedSendsByLogin(ctx, string(c.UserLogin.ID))
 	if err != nil {

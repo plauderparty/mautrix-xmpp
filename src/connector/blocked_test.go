@@ -504,3 +504,194 @@ func TestOMEMOTrustCommandRequeuesAndRejectDiscardsBlockedSends(t *testing.T) {
 		}
 	})
 }
+
+func backdateBlockedSend(t *testing.T, tb *testBridge, jobID, originID string, at time.Time) {
+	t.Helper()
+	if _, err := tb.connector.Store.Exec(tb.ctx,
+		`UPDATE mautrix_xmpp_outbox SET created_at = $1, updated_at = $1 WHERE id = $2`,
+		at.UTC().UnixNano(), jobID); err != nil {
+		t.Fatalf("backdate blocked job: %v", err)
+	}
+	if _, err := tb.connector.Store.Exec(tb.ctx,
+		`UPDATE mautrix_xmpp_blocked_sends SET created_at = $1, updated_at = $1 WHERE origin_id = $2`,
+		at.UTC().UnixNano(), originID); err != nil {
+		t.Fatalf("backdate blocked send: %v", err)
+	}
+}
+
+func TestExpiredBlockedMessageIsDiscardedNotifiedAndPromptRetired(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 201, "Expiring device")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	jobID, queued := sendBlockedTestMessage(t, tb, client, portal, "$expire:test", "expiring secret body")
+	cause := &engine.OMEMOUntrustedError{Devices: []engine.OMEMOUntrustedDevice{{
+		JID: peer.String(), DeviceID: 201, Protocol: omemo.Protocol2,
+	}}}
+	failBlockedJob(t, tb, client, jobID, &queued, cause)
+	waitBlockedSendRedacted(t, tb, queued.OriginID)
+	waitForCondition(t, 3*time.Second, func() bool { return len(decisionNotices(tb, portal.MXID)) >= 1 }, "decision prompt")
+
+	backdateBlockedSend(t, tb, jobID, queued.OriginID, time.Now().UTC().Add(-reliability.BlockedMessageRetention-time.Minute))
+	expired := tb.connector.expireBlockedMessages(tb.ctx, time.Now().UTC())
+	if expired != 1 {
+		t.Fatalf("expired messages = %d, want 1", expired)
+	}
+	job, err := tb.connector.Store.Get(tb.ctx, jobID)
+	if err != nil || job.State != reliability.JobDead || len(job.Payload) != 0 {
+		t.Fatalf("expired blocked job = %#v, err=%v", job, err)
+	}
+	if rec, err := tb.connector.Store.GetBlockedSend(tb.ctx, queued.OriginID); err != nil || rec != nil {
+		t.Fatalf("expired blocked snapshot = %#v, err=%v", rec, err)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		for _, body := range snapshotMessageBodies(tb, portal.MXID, "@xmppbot:test") {
+			if strings.Contains(body, "within 2 hours") && strings.Contains(body, "will not be sent") {
+				return true
+			}
+		}
+		return false
+	}, "expired message notice")
+	for _, body := range snapshotMessageBodies(tb, portal.MXID, "") {
+		if strings.Contains(body, "expiring secret body") {
+			t.Fatalf("expiry notice leaked message content: %q", body)
+		}
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		edits := decisionEdits(tb, portal.MXID)
+		return len(edits) == 1 && strings.Contains(edits[0].Body, "expired after 2 hours") && strings.Contains(edits[0].Body, "was not sent")
+	}, "expired decision prompt retirement")
+	if requests, err := tb.connector.Store.ListDecisionRequestsForScope(tb.ctx, string(client.UserLogin.User.MXID), contactDecisionScope(client.Account.Bare().String(), peer.String())); err != nil || len(requests) != 0 {
+		t.Fatalf("expired decision requests = %#v, err=%v", requests, err)
+	}
+}
+
+func TestLateApprovalAfterExpiryDoesNotSendHeldMessage(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	seedUntrustedOMEMODevice(t, tb, client, peer, 202, "Late device")
+	portal := directPortalWithMembers(t, tb, client, peer, false)
+	jobID, queued := sendBlockedTestMessage(t, tb, client, portal, "$late:test", "late approval body")
+	cause := &engine.OMEMOUntrustedError{Devices: []engine.OMEMOUntrustedDevice{{
+		JID: peer.String(), DeviceID: 202, Protocol: omemo.Protocol2,
+	}}}
+	failBlockedJob(t, tb, client, jobID, &queued, cause)
+	waitBlockedSendRedacted(t, tb, queued.OriginID)
+	waitForCondition(t, 3*time.Second, func() bool { return len(decisionNotices(tb, portal.MXID)) >= 1 }, "decision prompt")
+
+	backdateBlockedSend(t, tb, jobID, queued.OriginID, time.Now().UTC().Add(-reliability.BlockedMessageRetention-time.Minute))
+	if err := sendDecisionPortalMessage(t, tb, client, portal, "$late-approve:test", "all"); err == nil {
+		t.Fatal("late approval answer should be consumed locally")
+	}
+	job, err := tb.connector.Store.Get(tb.ctx, jobID)
+	if err != nil || job.State != reliability.JobDead || len(job.Payload) != 0 {
+		t.Fatalf("late-approved expired job = %#v, err=%v", job, err)
+	}
+	if rec, err := tb.connector.Store.GetBlockedSend(tb.ctx, queued.OriginID); err != nil || rec != nil {
+		t.Fatalf("late-approved expired snapshot = %#v, err=%v", rec, err)
+	}
+	edits := decisionEdits(tb, portal.MXID)
+	if len(edits) != 1 || strings.Contains(edits[0].Body, "sent again automatically") || !strings.Contains(edits[0].Body, "was not sent") {
+		t.Fatalf("late approval acknowledgement = %#v", edits)
+	}
+	waitForCondition(t, 3*time.Second, func() bool {
+		for _, body := range snapshotMessageBodies(tb, portal.MXID, "@xmppbot:test") {
+			if strings.Contains(body, "within 2 hours") {
+				return true
+			}
+		}
+		return false
+	}, "late approval expiry notice")
+}
+
+func TestDeleteChatAndLogoutRemoveBlockedMessageCaches(t *testing.T) {
+	t.Run("delete chat", func(t *testing.T) {
+		tb := newTestBridge(t, nil)
+		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+		peer := identity.MustParseJID("peer@example.org")
+		seedUntrustedOMEMODevice(t, tb, client, peer, 203, "Delete chat device")
+		portal := directPortalWithMembers(t, tb, client, peer, false)
+
+		// Queue a second message so a live pending cache entry exists too.
+		if _, err := client.HandleMatrixMessage(tb.ctx, &bridgev2.MatrixMessage{
+			MatrixEventBase: bridgev2.MatrixEventBase[*event.MessageEventContent]{
+				Event:   &event.Event{ID: "$pending-second:test", Sender: client.UserLogin.User.MXID, RoomID: portal.MXID, Type: event.EventMessage},
+				Content: &event.MessageEventContent{MsgType: event.MsgText, Body: "second cached body"}, Portal: portal,
+			},
+		}); err != nil {
+			t.Fatalf("second HandleMatrixMessage: %v", err)
+		}
+		jobID, queued := sendBlockedTestMessage(t, tb, client, portal, "$delete-orig:test", "delete cached body")
+		cause := &engine.OMEMOUntrustedError{Devices: []engine.OMEMOUntrustedDevice{{
+			JID: peer.String(), DeviceID: 203, Protocol: omemo.Protocol2,
+		}}}
+		failBlockedJob(t, tb, client, jobID, &queued, cause)
+		waitBlockedSendRedacted(t, tb, queued.OriginID)
+		waitForCondition(t, 3*time.Second, func() bool { return len(decisionNotices(tb, portal.MXID)) >= 1 }, "decision prompt")
+		if len(client.pending) == 0 {
+			t.Fatal("expected one pending message before chat deletion")
+		}
+		if err := client.HandleMatrixDeleteChat(tb.ctx, &bridgev2.MatrixDeleteChat{Portal: portal}); err != nil {
+			t.Fatalf("HandleMatrixDeleteChat: %v", err)
+		}
+		if len(client.pending) != 0 {
+			t.Fatalf("pending message cache survived chat deletion: %d", len(client.pending))
+		}
+		if rec, err := tb.connector.Store.GetBlockedSend(tb.ctx, queued.OriginID); err != nil || rec != nil {
+			t.Fatalf("blocked snapshot survived chat deletion: %#v, err=%v", rec, err)
+		}
+		if _, err := tb.connector.Store.Get(tb.ctx, jobID); !errors.Is(err, reliability.ErrJobNotFound) {
+			t.Fatalf("blocked outbox job survived chat deletion: %v", err)
+		}
+		requests, err := tb.connector.Store.ListDecisionRequestsForScope(tb.ctx, string(client.UserLogin.User.MXID), contactDecisionScope(client.Account.Bare().String(), peer.String()))
+		if err != nil || len(requests) != 0 {
+			t.Fatalf("decision request survived chat deletion: %#v, err=%v", requests, err)
+		}
+		waitForCondition(t, 3*time.Second, func() bool {
+			edits := decisionEdits(tb, portal.MXID)
+			return len(edits) == 1 && strings.Contains(edits[0].Body, "chat was deleted")
+		}, "deleted-chat prompt retirement")
+	})
+
+	t.Run("logout", func(t *testing.T) {
+		tb := newTestBridge(t, nil)
+		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+		peer := identity.MustParseJID("peer@example.org")
+		seedUntrustedOMEMODevice(t, tb, client, peer, 204, "Logout device")
+		portal := directPortalWithMembers(t, tb, client, peer, false)
+		if _, err := client.HandleMatrixMessage(tb.ctx, &bridgev2.MatrixMessage{
+			MatrixEventBase: bridgev2.MatrixEventBase[*event.MessageEventContent]{
+				Event:   &event.Event{ID: "$logout-pending:test", Sender: client.UserLogin.User.MXID, RoomID: portal.MXID, Type: event.EventMessage},
+				Content: &event.MessageEventContent{MsgType: event.MsgText, Body: "logout cached body"}, Portal: portal,
+			},
+		}); err != nil {
+			t.Fatalf("pending HandleMatrixMessage: %v", err)
+		}
+		jobID, queued := sendBlockedTestMessage(t, tb, client, portal, "$logout-orig:test", "logout blocked body")
+		cause := &engine.OMEMOUntrustedError{Devices: []engine.OMEMOUntrustedDevice{{
+			JID: peer.String(), DeviceID: 204, Protocol: omemo.Protocol2,
+		}}}
+		failBlockedJob(t, tb, client, jobID, &queued, cause)
+		waitBlockedSendRedacted(t, tb, queued.OriginID)
+		waitForCondition(t, 3*time.Second, func() bool { return len(decisionNotices(tb, portal.MXID)) >= 1 }, "decision prompt")
+		if len(client.pending) == 0 {
+			t.Fatal("expected pending message before logout")
+		}
+		client.LogoutRemote(tb.ctx)
+		if len(client.pending) != 0 {
+			t.Fatalf("pending message cache survived logout: %d", len(client.pending))
+		}
+		if rec, err := tb.connector.Store.GetBlockedSend(tb.ctx, queued.OriginID); err != nil || rec != nil {
+			t.Fatalf("blocked snapshot survived logout: %#v, err=%v", rec, err)
+		}
+		if _, err := tb.connector.Store.Get(tb.ctx, jobID); !errors.Is(err, reliability.ErrJobNotFound) {
+			t.Fatalf("blocked outbox job survived logout: %v", err)
+		}
+		requests, err := tb.connector.Store.ListDecisionRequestsForScope(tb.ctx, string(client.UserLogin.User.MXID), contactDecisionScope(client.Account.Bare().String(), peer.String()))
+		if err != nil || len(requests) != 0 {
+			t.Fatalf("decision request survived logout: %#v, err=%v", requests, err)
+		}
+	})
+}

@@ -102,7 +102,12 @@ when the XMPP send succeeds, the saved content is posted again as a new Matrix
 message at the newest position and the snapshot is deleted. Redaction is
 retried on reconnect if the Matrix request failed. Rejecting the devices
 discards the parked job and its snapshot; non-replayable control events such as
-edits or reactions fall back to the normal failure notice and status.
+edits or reactions fall back to the normal failure notice and status. If no
+answer arrives within 2 hours, the saved content and payload are deleted
+automatically, the decision prompt is retired, and the portal receives a
+localized notice that the message was not sent because no approval response
+arrived in time. Deleting a chat or logging out removes snapshots, pending
+message cache entries and decision requests for that conversation or account.
 
 Incoming messages from a newly seen device may be decrypted (so the user sees
 them) while the device remains untrusted. Identity changes and messages from
@@ -150,8 +155,9 @@ a pin and session so a reinstalled device can be pinned again.
 
 State lives in `mautrix_xmpp_omemo_accounts`, `mautrix_xmpp_omemo_prepared`,
 `mautrix_xmpp_omemo_chats`, `mautrix_xmpp_deferred_inbound` and
-`mautrix_xmpp_blocked_sends`. Blocked outbox jobs retain their payload until
-approved, rejected or expired by retention cleanup. Identity keys,
+`mautrix_xmpp_blocked_sends`. Blocked outbox jobs retain their payload only
+while an approval decision is pending; they are cleared on approval delivery,
+rejection or automatic expiry after 2 hours. Identity keys,
 legacy keys, ratchet sessions and skipped keys are sealed as one account blob
 under a key derived from `encryption_key_file`; AAD binds the ciphertext to the
 account JID. Prepared

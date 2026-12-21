@@ -63,7 +63,7 @@ Retention calls remove only rows permitted by the reliability contracts.
   `bridgev2`.
 - Use `PutRef`/`ResolveRef` instead of scanning bridge message JSON for XMPP
   stanza IDs.
-- Blocked outbox jobs keep their payload until requeued or discarded. Expiry cleanup may retire blocked jobs and replay snapshots only after the 30-day queued retention window; portal/account cleanup and rejection discard snapshots with their job. SaveBlockedSend never clears an existing redaction flag.
+- Blocked outbox jobs keep their payload only until requeued, discarded or expired after `BlockedMessageRetention` (2 hours). Expiry cleanup retires blocked jobs and deletes blocked, sent or orphaned replay snapshots after 2 hours while preserving snapshots for active queued/sending deliveries; portal/account cleanup, chat deletion and rejection discard snapshots and matching decision requests. SaveBlockedSend never clears an existing redaction flag.
 - Run `go test -race ./src/store/...`; tests use a real SQLite file, including
   concurrent claims.
 - Do not import the engine into production store files to assert interface

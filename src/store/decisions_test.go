@@ -61,3 +61,26 @@ func TestSQLDecisionRequestsQueueAndPersistence(t *testing.T) {
 		t.Fatalf("list after account delete = %+v, err=%v", list, err)
 	}
 }
+
+func TestSQLDeletePortalDataRemovesMatchingDecisionRequests(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	for _, req := range []decisions.Request{
+		{ID: "dm-peer", Owner: "@alice:test", Account: "me@example.com", Kind: "example", Scope: "scope-a", Payload: json.RawMessage(`{}`), DirectPeer: "peer@example.org", DestinationRoom: "!dm:test", CreatedAt: now},
+		{ID: "dm-other", Owner: "@alice:test", Account: "me@example.com", Kind: "example", Scope: "scope-b", Payload: json.RawMessage(`{}`), DirectPeer: "other@example.org", DestinationRoom: "!other:test", CreatedAt: now},
+	} {
+		if err := s.PutDecisionRequest(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeletePortalData(ctx, acct, "dm:peer@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.ListDecisionRequestsForScope(ctx, "@alice:test", "scope-a"); err != nil || len(left) != 0 {
+		t.Fatalf("deleted portal decision requests = %+v, err=%v", left, err)
+	}
+	if left, err := s.ListDecisionRequestsForScope(ctx, "@alice:test", "scope-b"); err != nil || len(left) != 1 {
+		t.Fatalf("unrelated decision requests = %+v, err=%v", left, err)
+	}
+}

@@ -73,6 +73,8 @@ const (
 	KeyDecisionRetiredResolved              Key = "decision.retired.resolved"
 	KeyDecisionRetiredMissing               Key = "decision.retired.missing"
 	KeyDecisionRetiredMoved                 Key = "decision.retired.moved"
+	KeyDecisionRetiredExpired               Key = "decision.retired.expired"
+	KeyDecisionRetiredChatDeleted           Key = "decision.retired.chat_deleted"
 	KeyDecisionRetiredDetailsChanged        Key = "decision.retired.details_changed"
 	KeyDecisionDuplicateBot                 Key = "decision.duplicate.bot"
 	KeyDecisionDetailsChangedBot            Key = "decision.details_changed.bot"
@@ -196,6 +198,7 @@ const (
 	KeySendGeneric                  Key = "send.generic"
 	KeySendOMEMOPortalPointer       Key = "send.omemo_portal_pointer"
 	KeySendOMEMOReplayPortalPointer Key = "send.omemo_replay_portal_pointer"
+	KeySendOMEMOExpired             Key = "send.omemo_expired"
 	KeySendCleartextMarker          Key = "send.cleartext_marker"
 	KeySinkUnsupportedContent       Key = "sink.unsupported_content"
 

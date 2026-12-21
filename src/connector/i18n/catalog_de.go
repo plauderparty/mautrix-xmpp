@@ -132,6 +132,8 @@ var germanCatalog = Catalog{
 	KeyDecisionRetiredResolved:        Text("Diese OMEMO-Entscheidung wurde bereits an anderer Stelle getroffen."),
 	KeyDecisionRetiredMissing:         Text("Die OMEMO-Geräte aus dieser Aufforderung sind nicht mehr im OMEMO-Status des Kontos vorhanden."),
 	KeyDecisionRetiredMoved:           Text("Diese Entscheidung wurde in deinen privaten Chat mit dem Bridge-Bot verschoben."),
+	KeyDecisionRetiredExpired:         Text("Diese OMEMO-Entscheidung ist nach 2 Stunden ohne Antwort abgelaufen. Die gespeicherte Nachricht wurde gelöscht und nicht gesendet."),
+	KeyDecisionRetiredChatDeleted:     Text("Diese OMEMO-Entscheidung wurde entfernt, weil der Chat gelöscht wurde."),
 	KeyDecisionRetiredDetailsChanged:  Text("Diese Entscheidung wurde ersetzt, weil sich ihre Geräteliste geändert hat."),
 	KeyDecisionDuplicateBot:           Text("Diese Entscheidung wurde bereits beantwortet, daher wurde diese Nachricht nicht gesendet."),
 	KeyDecisionDetailsChangedBot:      Text("Die Details der Entscheidung haben sich geändert, nachdem die Aufforderung angezeigt wurde. Deine vorherige Antwort wurde daher nicht angewendet. Prüfe die aktualisierte Aufforderung."),
@@ -257,6 +259,7 @@ var germanCatalog = Catalog{
 	KeySendGeneric:                  Text("Die Nachricht konnte wegen eines Problems mit der XMPP-Verbindung oder dem Server nicht gesendet werden. Bitte versuche es später erneut."),
 	KeySendOMEMOPortalPointer:       Text("Deine Nachricht wurde nicht gesendet. Eine OMEMO-Entscheidung erfordert deine Antwort in deinem privaten Chat mit dem Bridge-Bot."),
 	KeySendOMEMOReplayPortalPointer: Text("Deine Nachricht wurde entfernt, weil eine OMEMO-Entscheidung deine Antwort in deinem privaten Chat mit dem Bridge-Bot erfordert. Nach der Freigabe eines Geräts wird sie erneut gesendet."),
+	KeySendOMEMOExpired:             Text("Die Nachricht konnte nicht gesendet werden, weil innerhalb von 2 Stunden keine Antwort auf die OMEMO-Freigabeanfrage eingegangen ist. Die gespeicherte Nachricht wurde gelöscht und wird nicht gesendet."),
 	KeySendCleartextMarker:          Text("🔓"),
 	KeySinkUnsupportedContent:       Text("[Nicht unterstützter XMPP-Inhalt: {types}]"),
 

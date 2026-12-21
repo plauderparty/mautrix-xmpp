@@ -132,6 +132,8 @@ var englishCatalog = Catalog{
 	KeyDecisionRetiredResolved:        Text("This OMEMO decision was already resolved elsewhere."),
 	KeyDecisionRetiredMissing:         Text("The OMEMO devices in this prompt are no longer present in the account's OMEMO state."),
 	KeyDecisionRetiredMoved:           Text("This decision was moved to your private chat with the bridge bot."),
+	KeyDecisionRetiredExpired:         Text("This OMEMO decision expired after 2 hours without an answer. The saved message was deleted and was not sent."),
+	KeyDecisionRetiredChatDeleted:     Text("This OMEMO decision was removed because the chat was deleted."),
 	KeyDecisionRetiredDetailsChanged:  Text("This decision was replaced because its device list changed."),
 	KeyDecisionDuplicateBot:           Text("That decision was already answered, so this message was not sent."),
 	KeyDecisionDetailsChangedBot:      Text("The decision details changed after the prompt was shown, so your previous answer was not applied. Review the updated prompt."),
@@ -257,6 +259,7 @@ var englishCatalog = Catalog{
 	KeySendGeneric:                  Text("Could not send the message because of a problem with the XMPP connection or server. Please try again later."),
 	KeySendOMEMOPortalPointer:       Text("Your message was not sent. An OMEMO decision needs your answer in your private chat with the bridge bot."),
 	KeySendOMEMOReplayPortalPointer: Text("Your message was removed because an OMEMO decision needs your answer in your private chat with the bridge bot. It will be sent again after you approve a device."),
+	KeySendOMEMOExpired:             Text("Could not send the message because there was no response to the OMEMO approval request within 2 hours. The saved message was deleted and will not be sent."),
 	KeySendCleartextMarker:          Text("🔓"),
 	KeySinkUnsupportedContent:       Text("[Unsupported XMPP content: {types}]"),
 

@@ -159,6 +159,12 @@ func (c *XMPPClient) setEngine(eng *engine.Engine) {
 // Connect starts the account runtime. It returns immediately; bridge state
 // reports the actual connection result.
 func (c *XMPPClient) Connect(ctx context.Context) {
+	// Connect is called after bridgev2 has registered the login, unlike
+	// LoadUserLogin. Repair is Matrix-side only, so queue it even if the XMPP
+	// credentials are missing or the account cannot connect.
+	if c.Main != nil {
+		c.Main.queueDirectPortalRepair()
+	}
 	eng := c.getEngine()
 	if !c.loggedIn.Load() || eng == nil {
 		c.UserLogin.BridgeState.Send(status.BridgeState{
@@ -523,7 +529,11 @@ func (c *XMPPClient) ResolveIdentifier(ctx context.Context, identifier string, c
 		portal.UpdateBridgeInfo(ctx)
 	}
 	if portal.MXID != "" {
-		c.Main.repairExistingDirectPortal(ctx, portal)
+		if row, err := c.Main.br.DB.Portal.GetByKey(ctx, portal.PortalKey); err != nil {
+			c.Main.br.Log.Warn().Err(err).Str("portal_id", string(portal.ID)).Msg("Failed to load direct portal for repair")
+		} else if row != nil {
+			c.Main.repairExistingDirectPortal(ctx, row)
+		}
 	}
 	return resp, nil
 }

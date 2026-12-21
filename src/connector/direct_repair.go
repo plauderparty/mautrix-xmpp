@@ -34,9 +34,9 @@ func (c *Connector) directRepairLoop(ctx context.Context) {
 }
 
 // repairExistingDirectPortals queues one idempotent metadata/member sync for
-// every existing direct portal. It runs on startup/login load so rooms created
-// before the direct-chat member and avatar fixes are reconciled without
-// changing message request state, blocks, encryption, or timeline content.
+// every existing direct portal. It is triggered once the login is registered
+// (when Connect starts) so legacy rooms are reconciled without changing message
+// request state, blocks, encryption, or timeline content.
 func (c *Connector) repairExistingDirectPortals(ctx context.Context) {
 	if c == nil || c.br == nil || c.br.DB == nil || c.br.DB.Portal == nil {
 		return
@@ -55,20 +55,14 @@ func (c *Connector) repairExistingDirectPortals(ctx context.Context) {
 		if row == nil || row.MXID == "" || row.Receiver == "" {
 			continue
 		}
-		portal, err := c.br.GetExistingPortalByKey(ctx, row.PortalKey)
-		if err != nil {
-			if ctx.Err() == nil {
-				c.br.Log.Warn().Err(err).
-					Str("portal_id", string(row.ID)).
-					Msg("Failed to load direct portal for repair")
-			}
-			continue
-		}
-		c.repairExistingDirectPortal(ctx, portal)
+		c.repairExistingDirectPortal(ctx, row)
 	}
 }
 
-func (c *Connector) repairExistingDirectPortal(ctx context.Context, portal *bridgev2.Portal) {
+// repairExistingDirectPortal uses a database snapshot rather than a live
+// portal pointer, because the repair worker runs outside the portal event
+// queue. Only the queued chat-info update touches live portal state.
+func (c *Connector) repairExistingDirectPortal(ctx context.Context, portal *database.Portal) {
 	if c == nil || c.br == nil || portal == nil || portal.MXID == "" || portal.Receiver == "" {
 		return
 	}
@@ -94,7 +88,7 @@ func (c *Connector) repairExistingDirectPortal(ctx context.Context, portal *brid
 	client.queueChatInfoChange(portal.PortalKey, info, "direct_portal_repair")
 }
 
-func (c *XMPPClient) directPortalRepairInfo(ctx context.Context, portal *bridgev2.Portal, chat messaging.Chat) *bridgev2.ChatInfo {
+func (c *XMPPClient) directPortalRepairInfo(ctx context.Context, portal *database.Portal, chat messaging.Chat) *bridgev2.ChatInfo {
 	if c == nil || portal == nil || c.Main == nil || c.Main.br == nil || !chat.Valid() {
 		return nil
 	}
@@ -122,6 +116,11 @@ func (c *XMPPClient) directPortalRepairInfo(ctx context.Context, portal *bridgev
 			}
 		}
 		info.Avatar = c.directChatAvatar(ctx, chat.Peer)
+		if info.Avatar == nil && !chat.Peer.EqualBare(c.Account) {
+			if eng := c.getEngine(); eng != nil {
+				eng.RefreshUserAvatar(chat.Peer)
+			}
+		}
 	} else if !customName {
 		name := chat.Peer.String()
 		info.Name = &name

@@ -1,6 +1,8 @@
 package connector
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -12,24 +14,24 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-func legacyDirectPortal(t *testing.T, tb *testBridge, client *XMPPClient, chat messaging.Chat, roomID id.RoomID) *bridgev2.Portal {
+func legacyDirectPortal(t *testing.T, tb *testBridge, client *XMPPClient, chat messaging.Chat, roomID id.RoomID) *database.Portal {
 	t.Helper()
-	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
-	if err != nil {
-		t.Fatal(err)
+	portal := &database.Portal{
+		PortalKey:      portalKey(client.UserLogin.ID, chat),
+		MXID:           roomID,
+		RoomType:       database.RoomTypeDM,
+		MessageRequest: true,
+		UserBlocked:    true,
 	}
-	portal.MXID = roomID
-	portal.RoomType = database.RoomTypeDM
-	portal.MessageRequest = true
-	portal.UserBlocked = true
 	if chat.Kind == messaging.ChatDirect && !chat.Peer.EqualBare(client.Account) {
 		portal.OtherUserID = networkid.UserID(identity.UserID(chat.Peer))
 	}
-	if err := portal.Save(tb.ctx); err != nil {
+	if err := tb.bridge.DB.Portal.Insert(tb.ctx, portal); err != nil {
 		t.Fatal(err)
 	}
 	return portal
@@ -113,12 +115,6 @@ func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	if err := client.HandleEvent(tb.ctx, &messaging.Event{
-		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
-		RemoteID: "repair-msg-1", RawID: "repair-raw-1", Body: "legacy", Timestamp: time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
 	roomID := id.RoomID("!legacy_repaired:test")
 	portal := legacyDirectPortal(t, tb, client, chat, roomID)
 
@@ -170,7 +166,11 @@ func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T
 	if !hasUserID(services, otherBot) || !hasUserID(services, bot) {
 		t.Fatalf("functional members = %v, want existing other bot and bridge bot preserved", services)
 	}
-	if tb.connector.ensureDirectFunctionalMember(tb.ctx, portal) {
+	livePortal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portal.PortalKey)
+	if err != nil || livePortal == nil {
+		t.Fatalf("load repaired portal = %#v, %v", livePortal, err)
+	}
+	if tb.connector.ensureDirectFunctionalMember(tb.ctx, livePortal) {
 		t.Fatal("functional members repair was not idempotent")
 	}
 
@@ -193,12 +193,6 @@ func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	if err := client.HandleEvent(tb.ctx, &messaging.Event{
-		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
-		RemoteID: "avatar-repair-1", RawID: "avatar-repair-raw-1", Body: "legacy", Timestamp: time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
 	ghostID := networkid.UserID(identity.UserID(peer))
 	ghost, err := tb.bridge.GetGhostByID(tb.ctx, ghostID)
 	if err != nil {
@@ -212,14 +206,18 @@ func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
 	}
 
 	roomID := id.RoomID("!legacy_avatar_drift:test")
-	portal := legacyDirectPortal(t, tb, client, chat, roomID)
+	portalRow := legacyDirectPortal(t, tb, client, chat, roomID)
 	// Simulate a portal cache that believes the avatar is already set while
 	// the actual Matrix room state points elsewhere.
-	portal.AvatarID = ghostAvatarID
-	portal.AvatarMXC = ghostMXC
-	portal.AvatarSet = true
-	if err := portal.Save(tb.ctx); err != nil {
+	portalRow.AvatarID = ghostAvatarID
+	portalRow.AvatarMXC = ghostMXC
+	portalRow.AvatarSet = true
+	if err := tb.bridge.DB.Portal.Update(tb.ctx, portalRow); err != nil {
 		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portalRow.PortalKey)
+	if err != nil || portal == nil {
+		t.Fatalf("load repair portal = %#v, %v", portal, err)
 	}
 	owner := client.UserLogin.UserMXID
 	bot := tb.matrix.BotIntent().GetMXID()
@@ -343,12 +341,6 @@ func TestDirectPortalRepairInvitesMissingOwnerWithoutSelfGhost(t *testing.T) {
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
-	if err := client.HandleEvent(tb.ctx, &messaging.Event{
-		Kind: messaging.EventMessage, Account: client.Account, Chat: chat, Sender: peer,
-		RemoteID: "missing-owner-1", RawID: "missing-owner-raw-1", Body: "legacy", Timestamp: time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
 	roomID := id.RoomID("!legacy_missing_owner:test")
 	_ = legacyDirectPortal(t, tb, client, chat, roomID)
 	owner := client.UserLogin.UserMXID
@@ -403,5 +395,69 @@ func TestDirectChatCreationWithDoublePuppetOmitsSelfGhost(t *testing.T) {
 	}
 	if got := membershipOf(t, tb, resp.Portal.MXID, peerGhost); !got.IsInviteOrJoin() {
 		t.Fatalf("double-puppeted DM peer ghost membership = %q", got)
+	}
+}
+
+func TestConnectRepairsLegacyDirectRoomAndFetchesUnknownAvatar(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	if _, err := tb.connector.Store.MutateContact(tb.ctx, client.Account, peer, func(rec *contacts.Record) {
+		rec.Accepted = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roomID := id.RoomID("!legacy_connect_repair:test")
+	portal := legacyDirectPortal(t, tb, client, messaging.DirectChat(peer), roomID)
+	owner := client.UserLogin.UserMXID
+	bot := tb.matrix.BotIntent().GetMXID()
+	peerGhost := tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(peer)))
+	selfGhost := tb.matrix.FormatGhostMXID(networkid.UserID(identity.UserID(client.Account)))
+	setFakeMembers(tb, roomID, map[id.UserID]event.Membership{
+		owner:     event.MembershipJoin,
+		peerGhost: event.MembershipJoin,
+		selfGhost: event.MembershipJoin,
+		bot:       event.MembershipJoin,
+	})
+	setFakeState(t, tb, roomID, event.StateElementFunctionalMembers, "", event.ElementFunctionalMembersContent{
+		ServiceMembers: []id.UserID{bot},
+	})
+
+	avatar := connectorPNG(t)
+	conn := newTestEngineConnection()
+	client.setEngine(newEngineForTest(tb, client, conn))
+	server := newConnectorAvatarServer(conn)
+	server.mu.Lock()
+	server.vcardData = avatar
+	server.vcardMime = "image/png"
+	server.mu.Unlock()
+
+	runCtx, cancel := context.WithCancel(tb.ctx)
+	client.Connect(runCtx)
+	t.Cleanup(func() {
+		cancel()
+		client.Disconnect()
+	})
+	waitForCondition(t, 3*time.Second, func() bool {
+		return client.connected.Load() && membershipOf(t, tb, roomID, selfGhost) == event.MembershipLeave
+	}, "connect-triggered direct repair")
+	waitForCondition(t, 3*time.Second, func() bool {
+		urls := roomAvatarEvents(tb, roomID)
+		if len(urls) == 0 || urls[len(urls)-1] == "" {
+			return false
+		}
+		tb.matrix.mu.Lock()
+		uploaded := append([]byte(nil), tb.matrix.uploads[string(urls[len(urls)-1])]...)
+		tb.matrix.mu.Unlock()
+		return bytes.Equal(uploaded, avatar)
+	}, "connect-triggered unknown peer avatar refresh")
+	for _, userID := range []id.UserID{owner, peerGhost, bot} {
+		if got := membershipOf(t, tb, roomID, userID); got != event.MembershipJoin {
+			t.Fatalf("member %s membership = %q, want join", userID, got)
+		}
+	}
+	stored, err := tb.bridge.DB.Portal.GetByKey(tb.ctx, portal.PortalKey)
+	if err != nil || stored == nil || !stored.MessageRequest || !stored.UserBlocked {
+		t.Fatalf("repair changed portal metadata: %#v, %v", stored, err)
 	}
 }

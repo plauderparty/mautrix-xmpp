@@ -1343,6 +1343,10 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 		if !c.smActive() {
 			return &protocolError{condition: "unexpected-request", text: "stream acknowledgement request while management is disabled"}
 		}
+		// Serialize with Acknowledge and transport-handled updates so the
+		// advertised handled count can never move backwards on the wire.
+		c.ackMu.Lock()
+		defer c.ackMu.Unlock()
 		c.inboundMu.Lock()
 		h := c.inboundAcked
 		c.inboundMu.Unlock()

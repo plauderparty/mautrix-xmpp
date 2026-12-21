@@ -617,6 +617,61 @@ func TestLiveSessionAnswersServerAcknowledgementRequest(t *testing.T) {
 	}
 }
 
+func TestLiveSessionAcknowledgementsNeverMoveBackwards(t *testing.T) {
+	srv := newScriptedXMPPServer(t, defaultPeerConfig())
+	dialer := srv.dialer("secret")
+	dialer.PingInterval = time.Hour
+	dialer.AckTimeout = time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := dialer.Dial(ctx, identity.MustParseJID("me@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ackConn := conn.(xmppconn.AckConnection)
+
+	const count = 24
+	stanzas := make([]*xmppwire.Element, 0, count)
+	for len(stanzas) < count {
+		srv.sendMessage("a", "peer@example.com", "message")
+		readCtx, readCancel := context.WithTimeout(ctx, time.Second)
+		stanza, err := conn.Next(readCtx)
+		readCancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stanza.Name.Local == "message" {
+			stanzas = append(stanzas, stanza)
+		} else {
+			_ = ackConn.Acknowledge(stanza)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, stanza := range stanzas {
+			_ = ackConn.Acknowledge(stanza)
+		}
+	}()
+	for i := 0; i < count; i++ {
+		srv.requestAck()
+	}
+	<-done
+	if !srv.waitFor(3*time.Second, func() bool {
+		acks := srv.incomingAcks()
+		return len(acks) > 0 && acks[len(acks)-1] == count+1
+	}) {
+		t.Fatalf("client did not deliver final handled count: %v", srv.incomingAcks())
+	}
+	acks := srv.incomingAcks()
+	for i := 1; i < len(acks); i++ {
+		if acks[i] < acks[i-1] {
+			t.Fatalf("handled count moved backwards: %v", acks)
+		}
+	}
+}
+
 func TestLiveSessionSkipsExpiredStoredResumption(t *testing.T) {
 	srv := newScriptedXMPPServer(t, defaultPeerConfig())
 	account := identity.MustParseJID("me@example.com")

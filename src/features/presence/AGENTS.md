@@ -11,6 +11,8 @@ Invariants:
 - Unavailable presence removes only that resource. A bare-JID unavailable
   removes all resources for that bare JID.
 - Presence maps are bounded so arbitrary senders cannot exhaust memory.
+- XEP-0172 nickname decoding and per-resource nickname tracking live in the
+  nested `nick` package and stay separate from availability summaries.
 - Show, status and priority are display hints. Invalid values degrade to the
   neutral default and never reject an otherwise valid available/unavailable
   transition.

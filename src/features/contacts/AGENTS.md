@@ -46,5 +46,8 @@ and the connector changes acceptance only through explicit user actions.
 - Validation must reject inconsistent records instead of repairing them into a
   less restrictive state. All persistence goes through `MutateContact` so
   concurrent transitions cannot overwrite each other.
+- Roster names and last advertised XEP-0172 nicknames are normalized,
+  single-line display hints, bounded before persistence. They never identify a
+  contact and clearing a contact or roster item clears both hints.
 - The `roster` codec parses and builds stanzas only. It must not update records,
   send anything or accept a hidden MUC JID as a contact.

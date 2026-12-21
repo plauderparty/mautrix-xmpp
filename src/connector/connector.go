@@ -11,6 +11,7 @@ import (
 
 	up "go.mau.fi/util/configupgrade"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
@@ -43,6 +44,10 @@ type Connector struct {
 	rosterApplied      map[string]rosterPresenceTarget
 	rosterDirty        map[string]struct{}
 	rosterPresenceWake chan struct{}
+
+	contactNameMu   sync.Mutex
+	contactNames    map[networkid.PortalKey]contactNameUpdate
+	contactNameWake chan struct{}
 
 	matrixPresenceMu       sync.Mutex
 	matrixPresence         map[id.UserID]presence.MatrixState
@@ -80,6 +85,8 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.rosterDesired = make(map[string]rosterPresenceTarget)
 	c.rosterApplied = make(map[string]rosterPresenceTarget)
 	c.rosterDirty = make(map[string]struct{})
+	c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
+	c.contactNameWake = make(chan struct{}, 1)
 	c.matrixPresence = make(map[id.UserID]presence.MatrixState)
 	c.matrixPresenceRooms = make(map[id.UserID]id.RoomID)
 	c.matrixPresenceWake = make(chan struct{}, 1)
@@ -116,6 +123,7 @@ func (c *Connector) Start(ctx context.Context) error {
 	c.ensureNetworkIcon(ctx)
 	go c.lifecycleLoop(ctx)
 	go c.rosterPresenceLoop(ctx)
+	go c.contactNameLoop(ctx)
 	go c.matrixPresenceLoop(ctx)
 	if cleaner, ok := any(c.Store).(reliability.ExpiredCleanup); ok {
 		go c.maintenanceLoop(ctx, cleaner)

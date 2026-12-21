@@ -15,6 +15,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence/nick"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
@@ -44,6 +45,12 @@ type Engine struct {
 	// Presence is bounded roster availability learned on the current session.
 	presenceMu sync.Mutex
 	presence   *presence.Tracker
+
+	// Advertised nicknames are XEP-0172 display hints learned from available
+	// resource presence. They are kept separately from availability so a
+	// nickname update does not masquerade as a Matrix presence change.
+	advertisedNickMu sync.Mutex
+	advertisedNicks  *nick.Tracker
 
 	// Own presence is ephemeral live XMPP state: updates are coalesced and
 	// sent only on the current connection, never queued in the durable outbox.
@@ -177,6 +184,7 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		blockWake:          make(chan struct{}, 1),
 		typingWake:         make(chan struct{}, 1),
 		presence:           presence.New(),
+		advertisedNicks:    nick.NewTracker(),
 		ownPresenceDesired: cfg.Presence,
 		ownPresenceWake:    make(chan struct{}, 1),
 		typingPending:      make(map[string]typingUpdate),

@@ -11,6 +11,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts/roster"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence/nick"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
@@ -342,5 +343,56 @@ func TestRosterPushStoresNameAndNotifiesOnlyOnChange(t *testing.T) {
 	}
 	if len(sink.updates) != 2 || sink.updates[1].roster != "" {
 		t.Fatalf("removal updates = %#v", sink.updates)
+	}
+}
+
+func presenceWithNick(from, nickName string) *xmppwire.Element {
+	stanza := xmppwire.New(xmppwire.NSClient, "presence").SetAttr("from", from)
+	if nickName != "" {
+		stanza.Add(xmppwire.WithText(nick.NS, "nick", nickName))
+	}
+	return stanza
+}
+
+func TestPresenceAdvertisedNickUpdatesContactWithoutChangingOnOffline(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	sink := &contactNameSink{}
+	eng.sink = sink
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+		rec.SetRosterName("Roster Name")
+	})
+	phone := peer.String() + "/phone"
+	eng.handleRosterPresence(context.Background(), presenceWithNick(phone, "  Advertised   Alice "))
+	rec, _ := store.GetContact(context.Background(), account, peer)
+	if rec == nil || rec.AdvertisedNick != "Advertised Alice" {
+		t.Fatalf("advertised nickname = %#v", rec)
+	}
+	if len(sink.updates) != 1 || sink.updates[0].roster != "Roster Name" || sink.updates[0].advertised != "Advertised Alice" {
+		t.Fatalf("name updates = %#v", sink.updates)
+	}
+	// Going offline must keep the last nickname so room names do not flap.
+	eng.handleRosterPresence(context.Background(), xmppwire.New(xmppwire.NSClient, "presence").
+		SetAttr("from", phone).SetAttr("type", "unavailable"))
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedNick != "Advertised Alice" {
+		t.Fatalf("offline cleared nickname: %#v", rec)
+	}
+	// A fresh session does not know presence yet and must also keep it.
+	eng.resetPresence(context.Background())
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedNick != "Advertised Alice" {
+		t.Fatalf("session reset cleared nickname: %#v", rec)
+	}
+	// An online presence that explicitly replaces the nickname clears it.
+	eng.handleRosterPresence(context.Background(), presenceWithNick(phone, ""))
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedNick != "" {
+		t.Fatalf("online presence without nickname kept it: %#v", rec)
+	}
+	if len(sink.updates) != 2 || sink.updates[1].advertised != "" {
+		t.Fatalf("clearing updates = %#v", sink.updates)
 	}
 }

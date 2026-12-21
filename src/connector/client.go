@@ -390,6 +390,12 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 		return info, nil
 	}
 	if chat.Kind == messaging.ChatDirect {
+		name, topic, err := c.directChatDisplay(ctx, chat.Peer)
+		if err != nil {
+			return nil, err
+		}
+		info.Name = &name
+		info.Topic = &topic
 		dm := databaseRoomTypeDM()
 		info.Type = &dm
 		messageRequest := portal.MessageRequest
@@ -495,7 +501,10 @@ func (c *XMPPClient) resolveIdentifier(ctx context.Context, identifier string, c
 	if createChat {
 		chat := messaging.DirectChat(peer)
 		key := portalKey(c.UserLogin.ID, chat)
-		name := peer.String()
+		name, topic, err := c.directChatDisplay(ctx, peer)
+		if err != nil {
+			return nil, err
+		}
 		dm := databaseRoomTypeDM()
 		messageRequest := false
 		blocked := false
@@ -509,7 +518,7 @@ func (c *XMPPClient) resolveIdentifier(ctx context.Context, identifier string, c
 			}
 		}
 		info := &bridgev2.ChatInfo{
-			Name: &name, Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
+			Name: &name, Topic: &topic, Type: &dm, MessageRequest: &messageRequest, UserBlocked: &blocked,
 			Members: c.directChatMembers(chat),
 		}
 		portal, err := c.Main.br.GetPortalByKey(ctx, key)

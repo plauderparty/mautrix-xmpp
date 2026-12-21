@@ -81,6 +81,37 @@ func (e *Engine) ContactNameHints(ctx context.Context, jid identity.JID) (roster
 	return rec.RosterName, rec.AdvertisedNick, nil
 }
 
+func (e *Engine) updateAdvertisedNick(ctx context.Context, jid identity.JID, advertisedNick string) {
+	store := e.contactStore()
+	if store == nil {
+		return
+	}
+	current, err := store.GetContact(ctx, e.cfg.Account, jid.Bare())
+	if err != nil {
+		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to read XMPP contact for advertised nickname")
+		return
+	}
+	if current == nil || (!current.Accepted && !current.SubscribedTo) {
+		return
+	}
+	changed := false
+	result, err := store.MutateContact(ctx, e.cfg.Account, jid.Bare(), func(rec *contacts.Record) {
+		if !rec.Exists || (!rec.Accepted && !rec.SubscribedTo) {
+			return
+		}
+		before := rec.AdvertisedNick
+		rec.SetAdvertisedNick(advertisedNick)
+		changed = rec.AdvertisedNick != before
+	})
+	if err != nil {
+		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to store XMPP advertised nickname")
+		return
+	}
+	if changed && result != nil {
+		e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
+	}
+}
+
 func (e *Engine) notifyContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) {
 	if e == nil || e.sink == nil || jid.IsZero() {
 		return

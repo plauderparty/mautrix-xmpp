@@ -49,9 +49,11 @@ func (c *XMPPClient) replyAuthorJIDForEvent(ev *messaging.Event) string {
 		}
 		return ev.Chat.Peer.String()
 	case messaging.ChatGroup, messaging.ChatPM:
-		occupant := ev.OccupantID
+		// The addressable MUC author JID uses the room nick, which may differ
+		// from a separate XEP-0421 occupant-id tracked for identity policy.
+		occupant := ev.OccupantNick
 		if occupant == "" {
-			occupant = ev.OccupantNick
+			occupant = ev.OccupantID
 		}
 		if occupant != "" {
 			return ev.Chat.Peer.Bare().String() + "/" + occupant
@@ -284,18 +286,25 @@ func (c *XMPPClient) persistSuppressedEchoMetadata(ev *messaging.Event) {
 				*updated = *meta
 				updated.StanzaIDs = append([]messaging.StanzaID(nil), meta.StanzaIDs...)
 			}
+			changed := false
 			if updated.OriginID == "" {
 				updated.OriginID = ev.OriginID
+				changed = true
 			}
 			if updated.RemoteID == "" {
 				updated.RemoteID = ev.OriginID
+				changed = true
 			}
 			if updated.AuthorJID == "" {
 				updated.AuthorJID = c.replyAuthorJIDForOutbound(ev.Chat)
+				changed = true
 			}
 			before := len(updated.StanzaIDs)
 			updated.StanzaIDs = mergeStanzaIDs(updated.StanzaIDs, ev.StanzaIDs)
-			if len(updated.StanzaIDs) == before {
+			if len(updated.StanzaIDs) != before {
+				changed = true
+			}
+			if !changed {
 				return
 			}
 			msg.Metadata = updated

@@ -206,7 +206,7 @@ func TestBridgeMatrixReplyToGroupUsesRoomStanzaID(t *testing.T) {
 		t.Fatalf("group target = %#v, %v", target, err)
 	}
 	meta, _ := target.Metadata.(*MessageMetadata)
-	if meta == nil || len(meta.StanzaIDs) != 1 || meta.StanzaIDs[0].ID != "room-stanza-base" || meta.AuthorJID != room.String()+"/"+occupant.ID {
+	if meta == nil || len(meta.StanzaIDs) != 1 || meta.StanzaIDs[0].ID != "room-stanza-base" || meta.AuthorJID != room.String()+"/"+occupant.Nick {
 		t.Fatalf("stored group metadata = %#v", meta)
 	}
 	portal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, chat))
@@ -232,7 +232,7 @@ func TestBridgeMatrixReplyToGroupUsesRoomStanzaID(t *testing.T) {
 	if err := json.Unmarshal(jobs[0].Payload, &queued); err != nil {
 		t.Fatal(err)
 	}
-	if queued.ReplyTo != "room-stanza-base" || queued.ReplyToJID.String() != room.String()+"/"+occupant.ID {
+	if queued.ReplyTo != "room-stanza-base" || queued.ReplyToJID.String() != room.String()+"/"+occupant.Nick {
 		t.Fatalf("queued group reply = %q / %q", queued.ReplyTo, queued.ReplyToJID)
 	}
 	stanza, err := xmppwire.BuildMessage(&queued)
@@ -240,7 +240,7 @@ func TestBridgeMatrixReplyToGroupUsesRoomStanzaID(t *testing.T) {
 		t.Fatal(err)
 	}
 	replyEl := stanza.Child(xmppwire.NSReply, "reply")
-	if replyEl == nil || replyEl.Attr("id") != "room-stanza-base" || replyEl.Attr("to") != room.String()+"/"+occupant.ID {
+	if replyEl == nil || replyEl.Attr("id") != "room-stanza-base" || replyEl.Attr("to") != room.String()+"/"+occupant.Nick {
 		t.Fatalf("built group reply = %#v", replyEl)
 	}
 }
@@ -363,9 +363,6 @@ func TestBridgeMetadataCopyAndReplyTargetFallbacks(t *testing.T) {
 		t.Fatalf("author target = %q / %q", id, to)
 	}
 }
-
-// Keep database import used even if reply tests are trimmed.
-var _ = database.Message{}
 
 func TestBridgeInboundGroupReplyUsesAuthorOccupantOverCollidingRawID(t *testing.T) {
 	tb := newTestBridge(t, nil)

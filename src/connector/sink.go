@@ -398,10 +398,12 @@ func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal
 	if replyTarget != "" {
 		stripped := ev.WithoutReplyFallback()
 		// Only remove the fallback when real content remains. A reply whose
-		// entire body was fallback text should keep the quote rather than turn
-		// into an empty Matrix message.
+		// entire body was fallback text should keep the quote as an ordinary
+		// message instead of becoming empty while still claiming a reply.
 		if strings.TrimSpace(stripped.Body) != "" || len(stripped.Attachments) > 0 || len(stripped.Unsupported) > 0 {
 			displayEv = &stripped
+		} else {
+			replyTarget = ""
 		}
 	}
 	converted := &bridgev2.ConvertedMessage{}

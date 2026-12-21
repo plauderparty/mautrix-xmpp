@@ -23,6 +23,7 @@ func testEvent(t *testing.T, body string) *messaging.Event {
 func TestSCEEnvelopeRoundTripAndValidation(t *testing.T) {
 	ev := testEvent(t, "hello **world**")
 	ev.ReplyTo = "target-1"
+	ev.ReplyToJID = identity.MustParseJID("bob@example.org/phone")
 	content, err := BuildMessageContent(ev)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestSCEEnvelopeRoundTripAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Body != ev.Body || decoded.ReplyTo != "target-1" {
+	if decoded.Body != ev.Body || decoded.ReplyTo != "target-1" || decoded.ReplyToJID != ev.ReplyToJID {
 		t.Fatalf("decoded = %+v", decoded)
 	}
 	// Wrong sender or group target must fail.

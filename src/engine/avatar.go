@@ -489,19 +489,7 @@ func (e *Engine) fetchPEPAvatar(ctx context.Context, jid identity.JID, preferred
 	if err != nil {
 		return avatarFetchResult{}, err
 	}
-	infos := sortedAvatarInfos(meta)
-	if preferredHash != "" {
-		for i := range infos {
-			if infos[i].ID == preferredHash {
-				if i > 0 {
-					preferred := infos[i]
-					copy(infos[1:i+1], infos[0:i])
-					infos[0] = preferred
-				}
-				break
-			}
-		}
-	}
+	infos := xmppwire.OrderAvatarInfos(meta, preferredHash)
 	if len(infos) == 0 {
 		return avatarFetchResult{}, nil
 	}
@@ -543,33 +531,6 @@ func (e *Engine) fetchPEPAvatar(ctx context.Context, jid identity.JID, preferred
 		lastErr = errors.New("no usable XEP-0084 avatar data")
 	}
 	return avatarFetchResult{}, lastErr
-}
-
-func sortedAvatarInfos(meta *xmppwire.AvatarMetadata) []xmppwire.AvatarInfo {
-	if meta == nil || len(meta.Infos) == 0 {
-		return nil
-	}
-	rank := func(mime string) int {
-		switch mime {
-		case "image/png":
-			return 0
-		case "image/jpeg":
-			return 1
-		case "image/gif":
-			return 2
-		case "image/webp":
-			return 3
-		default:
-			return 99
-		}
-	}
-	infos := append([]xmppwire.AvatarInfo(nil), meta.Infos...)
-	for i := 1; i < len(infos); i++ {
-		for j := i; j > 0 && rank(infos[j].MIMEType) < rank(infos[j-1].MIMEType); j-- {
-			infos[j], infos[j-1] = infos[j-1], infos[j]
-		}
-	}
-	return infos
 }
 
 func (e *Engine) fetchAvatarURL(ctx context.Context, rawURL, wantID string) ([]byte, string, error) {

@@ -327,8 +327,6 @@ type AvatarInfo struct {
 	ID       string
 	MIMEType string
 	Bytes    int
-	Width    int
-	Height   int
 	URL      string
 }
 
@@ -403,16 +401,6 @@ func DecodeAvatarMetadata(el *Element) (*AvatarMetadata, error) {
 		}
 		seen[key] = struct{}{}
 		info := AvatarInfo{ID: id, MIMEType: mime, Bytes: bytesLen}
-		if raw := strings.TrimSpace(child.Attr("width")); raw != "" {
-			if width, err := strconv.ParseUint(raw, 10, 16); err == nil {
-				info.Width = int(width)
-			}
-		}
-		if raw := strings.TrimSpace(child.Attr("height")); raw != "" {
-			if height, err := strconv.ParseUint(raw, 10, 16); err == nil {
-				info.Height = int(height)
-			}
-		}
 		if raw := strings.TrimSpace(child.Attr("url")); raw != "" && (strings.HasPrefix(strings.ToLower(raw), "http://") || strings.HasPrefix(strings.ToLower(raw), "https://")) {
 			if len(raw) <= 2048 && !hasControlBytes(raw) {
 				info.URL = raw
@@ -432,12 +420,13 @@ func hasControlBytes(value string) bool {
 	return false
 }
 
-// SelectAvatarInfo chooses the best supported XEP-0084 info entry. PNG is
-// preferred because XEP-0084 requires it, followed by the other allowed
-// passive image types.
-func SelectAvatarInfo(meta *AvatarMetadata) (AvatarInfo, bool) {
-	if meta == nil {
-		return AvatarInfo{}, false
+// OrderAvatarInfos returns supported XEP-0084 info entries ordered by
+// preference (PNG first, then JPEG/GIF/WebP). If preferredID matches a usable
+// entry, that entry is moved to the front so a notification hash selects the
+// current metadata rather than a stale item on the same node.
+func OrderAvatarInfos(meta *AvatarMetadata, preferredID string) []AvatarInfo {
+	if meta == nil || len(meta.Infos) == 0 {
+		return nil
 	}
 	rank := func(mime string) int {
 		switch mime {
@@ -452,18 +441,39 @@ func SelectAvatarInfo(meta *AvatarMetadata) (AvatarInfo, bool) {
 		}
 		return 99
 	}
-	bestRank := 99
-	var best AvatarInfo
+	infos := make([]AvatarInfo, 0, len(meta.Infos))
 	for _, info := range meta.Infos {
-		if info.Bytes <= 0 || info.Bytes > MaxAvatarBytes {
-			continue
-		}
-		if r := rank(info.MIMEType); r < bestRank {
-			bestRank = r
-			best = info
+		if info.Bytes > 0 && info.Bytes <= MaxAvatarBytes {
+			infos = append(infos, info)
 		}
 	}
-	return best, bestRank != 99
+	for i := 1; i < len(infos); i++ {
+		for j := i; j > 0 && rank(infos[j].MIMEType) < rank(infos[j-1].MIMEType); j-- {
+			infos[j], infos[j-1] = infos[j-1], infos[j]
+		}
+	}
+	if preferred, ok := normalizeSHA1Hex(preferredID); ok {
+		for i := range infos {
+			if infos[i].ID == preferred {
+				if i > 0 {
+					preferredInfo := infos[i]
+					copy(infos[1:i+1], infos[0:i])
+					infos[0] = preferredInfo
+				}
+				break
+			}
+		}
+	}
+	return infos
+}
+
+// SelectAvatarInfo chooses the best supported XEP-0084 info entry.
+func SelectAvatarInfo(meta *AvatarMetadata) (AvatarInfo, bool) {
+	infos := OrderAvatarInfos(meta, "")
+	if len(infos) == 0 {
+		return AvatarInfo{}, false
+	}
+	return infos[0], true
 }
 
 // DecodePubSubAvatarMetadata extracts metadata from a PEP/pubsub items
@@ -595,15 +605,4 @@ func DecodeAvatarPEPEvent(el *Element) (*AvatarPEPEvent, bool) {
 		return evt, true
 	}
 	return nil, false
-}
-
-// BuildPubSubSubscribe requests a subscription to one pubsub/PEP node.
-func BuildPubSubSubscribe(to, node, jid, id string) *Element {
-	iq := New(NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
-	if to != "" {
-		iq.SetAttr("to", to)
-	}
-	subscribe := New(NSPubSub, "subscribe").SetAttr("node", node).SetAttr("jid", jid)
-	iq.Add(New(NSPubSub, "pubsub").Add(subscribe))
-	return iq
 }

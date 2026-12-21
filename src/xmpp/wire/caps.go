@@ -53,9 +53,11 @@ func CapsVerification(features []string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
+var cachedClientCapsVer = CapsVerification(clientDiscoFeatures)
+
 // ClientCaps returns the XEP-0115 node and verification string of this client.
 func ClientCaps() (node, ver string) {
-	return CapsNode, CapsVerification(clientDiscoFeatures)
+	return CapsNode, cachedClientCapsVer
 }
 
 // ClientCapsNode returns the full node#ver value for disco#info queries.

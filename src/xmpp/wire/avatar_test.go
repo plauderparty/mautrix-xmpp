@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestXEP0084MetadataSelectsSafeSupportedInfo(t *testing.T) {
 	raw := `<metadata xmlns="urn:xmpp:avatar:metadata">` +
 		`<info id="bad" type="image/png" bytes="10"/>` +
 		`<info id="` + hash + `" type="image/svg+xml" bytes="10"/>` +
-		`<info id="` + strings.ToUpper(hash) + `" type="image/png" bytes="` + itoa(len(data)) + `" url="javascript:alert(1)"/>` +
+		`<info id="` + strings.ToUpper(hash) + `" type="image/png" bytes="` + strconv.Itoa(len(data)) + `" url="javascript:alert(1)"/>` +
 		`</metadata>`
 	meta, err := DecodeAvatarMetadata(parseXML(t, raw))
 	if err != nil || len(meta.Infos) != 1 {
@@ -139,20 +140,6 @@ func TestXEP0084MetadataSelectsSafeSupportedInfo(t *testing.T) {
 	if err != nil || len(empty.Infos) != 0 {
 		t.Fatalf("empty metadata = %#v, %v", empty, err)
 	}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [20]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(b[i:])
 }
 
 func TestDecodeAvatarPEPEvent(t *testing.T) {
@@ -189,8 +176,6 @@ func TestClientCapsVerificationAndDiscoResult(t *testing.T) {
 	if node == "" || ver == "" || strings.ContainsAny(ver, " \n") {
 		t.Fatalf("caps = %q %q", node, ver)
 	}
-	h := sha1.Sum([]byte("client/pc//mautrix-xmpp<" + NSUserAvatarMetadata + "+notify<"))
-	_ = h // full ordering is covered by the presence builder test below.
 	req := parseXML(t, `<iq type="get" id="d1"><query xmlns="http://jabber.org/protocol/disco#info" node="`+ClientCapsNode()+`"/></iq>`)
 	res := BuildDiscoInfoResultWithNode(req, features, ClientCapsNode())
 	query := res.Child(NSDiscoInfo, "query")

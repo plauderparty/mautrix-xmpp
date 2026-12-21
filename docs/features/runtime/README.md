@@ -1,17 +1,7 @@
-# XMPP runtime
+# XMPP runtime and transport
 
-`src/engine` runs one XMPP account independently of Matrix. It reconnects, drains the durable outbox, delivers inbound events through a two-phase dedup claim, answers receipts and fetches MAM pages.
+`src/engine` runs one account independently of Matrix: reconnect with backoff, setup, durable outbox/inbox workers, archives, MUC joins, blocking and OMEMO continuity. It has no bridgev2 dependency and is tested with fake connections for disconnects, duplicates, failures, echoes and archive ordering. `src/xmpp/wire` owns bounded namespace-aware XML and shared stanza codecs; movable codecs live with their feature (`blocking/xep0191`, `contacts/roster`).
 
-The runtime has no `bridgev2` dependency. A fake connection can simulate disconnects, duplicate copies, failed Matrix handoffs, reflected MUC messages and archive pages deterministically.
+`src/xmpp/client` adapts Mellium: TLS before SASL, SCRAM/PLAIN, resource binding, stream I/O, XEP-0198 acknowledgements/resumption and liveness. Transport write failures after a write was attempted are ambiguous and never blindly retried; every written stanza uses unified sequence/persistence/serialization accounting. Resumable state is encrypted by the connector store.
 
-`src/xmpp/wire` owns the XML core and shared stanza codecs; standalone XEP codecs live with their feature, such as `src/features/blocking/xep0191` and `src/features/contacts/roster`. Forwarded carbon/MAM messages are unwrapped before identity is decided. Encrypted XMPP payloads never expose their fallback body as a plaintext message.
-
-The runtime filters direct and MUC-private traffic from blocked JIDs before decryption or inbox persistence. Matrix block changes are persisted and applied locally immediately; a serialized background worker reconciles the per-account block list with XEP-0191 on every connection and after local changes, handles server pushes, and retries pending changes after reconnecting. Servers without XEP-0191 continue to use local enforcement.
-
-`src/xmpp/client` is the Mellium transport. It requires TLS before SASL, supports SCRAM and PLAIN-under-TLS, sends initial presence and enables carbons.
-
-## Tests
-
-```sh
-go test -race ./src/engine ./src/xmpp/wire ./src/xmpp/client
-```
+Archived/carbon wrappers are unwrapped and authenticated before identity/decryption decisions. Blocked traffic is filtered before decryption; MUC roster presence is buffered until self-presence 110. Current transport limits: pre-auth XEP-0198 resumption is not RFC-compliant (see [protocols](../../protocols.md)).

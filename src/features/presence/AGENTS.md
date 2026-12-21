@@ -1,20 +1,3 @@
-# Presence — roster availability state
+# Presence model
 
-Scope: protocol-neutral aggregation of XMPP resource presence. It does not do
-XML, I/O or Matrix conversion.
-
-Invariants:
-
-- One resource is one availability record. A bare JID is online only while at
-  least one observed resource is available; priority selects the summary
-  resource but never discards other resources.
-- Unavailable presence removes only that resource. A bare-JID unavailable
-  removes all resources for that bare JID.
-- Presence maps are bounded so arbitrary senders cannot exhaust memory.
-- XEP-0172 nickname decoding lives in the nested `nick` package. The main
-  tracker stores the nickname on each resource and aggregates it separately
-  from availability summaries so nickname changes do not become Matrix
-  presence updates.
-- Show, status and priority are display hints. Invalid values degrade to the
-  neutral default and never reject an otherwise valid available/unavailable
-  transition.
+Pure availability tracking and policy: bounded per-resource tracker, priority-based aggregation, own-presence mapping (`Matrix offline/unavailable → available XMPP with show=away`, never unavailable), XML-safe bounded status normalization, Matrix summary conversion and bounded show/priority validation. No XML, network or Matrix API. Engine handles delivery/typing; connector maps updates to existing ghosts only. `nick` is a separate pure XEP-0172 decoder with bounded/normalized text passed to contact hints. Tests cover resource add/remove/reset, aggregation/priority/status bounds and own-mode mapping.

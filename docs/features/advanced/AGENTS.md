@@ -1,17 +1,5 @@
-# Advanced features — instructions for contributors and AI agents
+# Advanced-feature contributor rules
 
-Scope: explicit capability reporting and fallback behavior for optional XEPs and features that do not map cleanly between protocols. Matrix-facing capability flags live in `src/connector/client.go`; unsupported payloads are recognized in `src/xmpp/wire` and converted to placeholders in `src/connector/sink.go`.
+Capabilities are honest per room/server: native only when both inbound conversion and outgoing handler exist and negotiation allows it; unknown is unsupported. Fallback must state what the user sees; never claim content is preserved when it becomes text/placeholder. OMEMO terminates at the bridge, not end-to-end across protocols.
 
-Invariants:
-
-- Never report a feature as native unless this bridge has an implementation and the current room/server negotiated it.
-- A fallback must state what the user will see. Do not claim an edit, deletion or poll is preserved when it becomes a normal message or a placeholder.
-- OMEMO does not provide end-to-end encryption through the bridge. Do not describe it as such.
-- Adding a native feature requires a per-room capability test, a matrix conversion test and an update to this directory's README.
-- Unknown features are unsupported, never native.
-
-- Formatting uses the protocol-neutral AST in `src/features/formatting`; never pass input HTML or XML through. Receiving clients re-sanitize generated markup.
-- Capability evidence is scoped per entity and expires. Unknown is never supported, and an advertisement never grants permission or changes privacy policy.
-- Private-message portals are scoped to a room occupancy and must not use a disclosed real JID. Sending follows the live roster and fails when the occupant is gone.
-- Invitation passwords are encrypted before entering the inbound spool and cleared after acceptance or decline. An invitation never joins a room before explicit acceptance.
-- A resumable stream identifier and unacknowledged outbound stanza queue are credentials/content: encrypt at rest, never log them, and delete them on logout or server refusal. Resumption must not replay presence or room joins, and may retransmit only unacknowledged stanzas using their exact persisted bytes and original sequence numbers after reconciling the server handled count.
+Formatting uses the neutral AST/safe renderers, never raw HTML injection. Candidate/attachment URLs use safe fetchers; private-message portals are occupancy-scoped and fail closed if the occupant is gone. Invitations require explicit acceptance and encrypted passwords until accepted/declined. Resumable-stream IDs/queues are encrypted/never logged/deleted on logout/refusal; no presence/room replay on resumption and only persisted unacknowledged bytes retransmit. Keep `docs/features/advanced/README.md` and `docs/protocols.md` updated with tests.

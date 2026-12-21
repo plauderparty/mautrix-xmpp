@@ -1,9 +1,5 @@
-# Security
+# Security secrets
 
-XMPP passwords are recoverable secrets because the bridge must log in as the user. They are encrypted before storage using the versioned authenticated-encryption format defined in `src/features/security`, bound to the account JID with associated data.
+Passwords, invitation passwords, XEP-0198 resumption state and OMEMO private/ratchet state are recoverable secrets encrypted with versioned AES-256-GCM via `src/features/security`. Ciphertext is bound to its account/purpose via AAD where callers supply it (`InviteAAD`, OMEMO account AAD); OMEMO uses a purpose-derived subkey from the master key file.
 
-The same key file protects OMEMO 2 and legacy OMEMO 0.3 private keys, sessions and skipped keys. OMEMO uses a purpose-derived subkey and an account-bound AAD; its state is sealed as one account blob. A missing or unmatched key file disables OMEMO rather than creating a new identity.
-
-The key is stored separately from the database in a dedicated file whose format and permissions are enforced by the security package. Backups must include the key; losing it requires all users to log in again and prevents decrypting saved OMEMO state. Do not store it in the bridge database.
-
-The bridge is a plaintext endpoint for translation. See [the security model](../../security.md).
+The master key is a base64 32-byte value stored in a separate regular file with group/other permissions removed. Missing/mismatched keys disable OMEMO and prevent restoring saved logins; they never silently regenerate identity. Back up database and key separately. The bridge is a translation endpoint and trust boundary; see [the security model](../../security.md).

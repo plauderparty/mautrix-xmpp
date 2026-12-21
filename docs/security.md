@@ -1,43 +1,30 @@
 # Security model
 
-## The bridge sees plaintext
+The bridge translates content, so it sees plaintext. OMEMO terminates here: XMPP TLS protects the bridge–server hop, Matrix encryption protects up to the bridge, and neither provides end-to-end encryption between an XMPP user and a Matrix user. Treat the host, config and key file as one trust boundary.
 
-Translation requires message content. OMEMO 2 and legacy OMEMO 0.3 are enabled by default per XMPP account, and the bridge is an OMEMO endpoint for that account: it decrypts before translating. Matrix appservice delivery or a double-puppeting client session likewise makes the content available to the bridge. Consequently:
+## Credentials and stored data
 
-- XMPP TLS protects the bridge-to-server hop.
-- Matrix encryption protects the Matrix side up to the bridge.
-- Neither provides end-to-end encryption between an XMPP client and a Matrix client through the bridge.
+XMPP passwords, invitation passwords, resumable XEP-0198 session IDs/queues and OMEMO private/ratchet state are encrypted at rest with AES-256-GCM using a key kept outside the database. AAD binds secrets to account/purpose; OMEMO uses a purpose-derived subkey. Lose the key and saved logins cannot be restored (users log in again) and OMEMO stays disabled rather than regenerating identity. Back up database and key separately.
 
-Treat the bridge host, its configuration and its database encryption key as one trust boundary. Self-host it if that boundary matters to you. Never describe it as end-to-end encrypted across protocols.
+XEP-0198 resumption requires authenticated TLS/SASL; the client validates server features and handled counters. Resumption state is deleted on logout or server refusal. Never log passwords, tokens, stanza payloads, key material or full URLs; `src/internal/logsafe` redacts URL credentials/query/fragments and secret assignments. Info logs cover lifecycle/operational transitions; identifiers stay at debug.
 
-## Credentials
+## Transport and identity
 
-XMPP passwords are stored encrypted at rest using a key supplied separately from the database. The versioned ciphertext format and key requirements are defined in `src/features/security`. A backup without the key cannot restore logins; a backup of both the database and the key has the same sensitivity as the passwords.
-
-The bridge must use STARTTLS or direct TLS with certificate verification before sending SASL credentials. TLS 1.2 is the minimum, certificate verification cannot be disabled, and caller TLS configuration is rejected if it weakens policy or names a different service domain. Channel binding is preferred when advertised. PLAIN authentication is never attempted without TLS. Certificate revocation (CRL/OCSP) is not fetched online; operators should monitor certificate validity and server configuration.
-
-XEP-0198 resumption identifiers and the associated unacknowledged outbound stanza queue can continue an authenticated stream without SASL and contain message content, so they are encrypted with the same key and bound to the account. They are never logged and are removed on logout or server refusal. Invitation passwords are encrypted before entering the inbound spool, bound to the account and room, and cleared after acceptance or decline.
-
-## Sender identity
-
-- Sender identity for a direct message comes from the authenticated `from` bare JID, never from message text or a requested nickname.
-- In a MUC the authenticated `from` room/nick address identifies the sender. Occupant IDs, nicks and real JIDs carried in a message's own extension elements are never trusted; the runtime resolves them against presence learned from the room service. A disclosed real JID is used only when the room's anonymity policy allows disclosure and configuration permits using it.
-- A sender cannot mark a message as coming from the bridge account by copying its nick or supplying another occupant ID. Self-detection uses the account's confirmed occupant ID.
-- An occupant cannot choose a ghost ID that collides with another ghost's real-JID identity.
-- Matrix users cannot send as an arbitrary XMPP account. The connector looks up which login owns the portal and the message is sent through that login only.
+- STARTTLS or direct TLS with certificate verification is mandatory before SASL; TLS 1.2 minimum, no insecure suites/renegotiation, verified service domain matches the account. Certificate revocation is not fetched online.
+- Sender identity comes from the authenticated stanza `from`; direct messages use the bare JID, MUC messages use the room/nick or authenticated occupant identity. Message content, occupant IDs, nicks and embedded XML never prove identity.
+- A MUC real JID is exposed only when disclosed by the server and `allow_real_jid` permits it. Hidden JIDs never enter portal identity.
+- One login ID is one account owner; a Matrix user cannot send through another user's login.
 
 ## Input handling
 
-All XML is parsed with namespace-aware tokenization and explicit depth, node, attribute and byte limits enforced by the session layer. Parsed stanzas enter a bounded queue; when it fills, reading pauses so the stream and TCP connection provide backpressure instead of allowing memory to grow without limit. Stream-management acknowledgements are validated and cannot advance past the number of stanzas sent.
+XML uses namespace-aware parsing with depth, node, attribute and size limits; comments, processing instructions and directives are rejected per RFC 6120 §11.1. Inbound queues provide backpressure; stream-management counters cannot exceed sent stanzas. Attachment URLs allow only configured HTTP(S) schemes, reject credentials/private/loopback/special-purpose addresses (including IPv4-mapped/NAT64), re-check every redirect and disable proxies. Formatting goes through a restricted allowlist, never raw HTML injection.
 
-File URLs are validated and restricted to configured schemes; the bridge does not fetch arbitrary local, loopback or special-purpose addresses, including IPv4-mapped and NAT64 forms, on behalf of a room member. Redirects are revalidated and proxies are disabled. Formatted text is converted through a restricted formatter, not injected as raw HTML.
+## OMEMO trust and media
 
-## Logging
+OMEMO 2 and legacy 0.3 are enabled by default per account and fail closed. Setup/verification failures disable an account with one notice per generation; reconnects never retry user-disabled or integrity-failed accounts. Unknown/new devices are pinned but block outbound content until trusted; wire-round trip verification compares full fingerprint snapshots atomically in the engine. Explicit rejection persists; identity changes are hard errors. Inbound messages may be decrypted from a new device for display but never auto-trust it. Other devices of the same account are trusted on first sight.
 
-Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. URL paths, credentials, query strings and fragments are removed from transport errors before they are logged or returned. A centralized log redactor additionally replaces credential, token, password, secret, key and signature assignments (for example `client-key=...`) with placeholders such as `<client-key>`, `<token>` or `<password>` before any error field is serialized. Info logging is limited to lifecycle and operational transitions; detailed identifiers and diagnostics are logged only at debug level. Operational metrics contain counts and latencies, not content.
+Unsupported or failed decryption never exposes fallback bodies or cleartext attachments. Direct encrypted mail is never downgraded: sticky per-chat encryption survives restarts, while explicit plaintext choice remains authoritative. Archived/carbon copies addressed to other devices are skipped silently. Held approval messages are deleted after two hours, and logout/chat deletion removes their snapshots and pending decisions. Device fingerprints and trust state are shown only in the owner's private bot chat, never in portals/groups.
 
-## Stored data
+## Failure and cleanup
 
-XMPP passwords, invitation passwords, resumable stream identifiers, unacknowledged resumption stanzas and OMEMO private keys/ratchet sessions are encrypted with the separately stored key (OMEMO uses a purpose-derived subkey and account-bound AAD). OMEMO 2 and legacy OMEMO state is deleted on logout after a best-effort removal of this bridge device from PEP.
-
-OMEMO device identities are pinned on first sight, but new or changed devices cannot receive outbound content until trusted. A changed identity or a rejected device blocks encrypted traffic rather than replacing the pinned key. Unknown devices blocking a conversation are grouped into one durable decision listing numbered device identifiers and fingerprints: private one-to-one chats may show those details locally, while groups and shared rooms only receive a detail-free pointer to the owner's private bot chat. Answers select `all` listed devices, a comma- or space-separated set of prompt numbers, or `no` for all of them. Answers are local Matrix input and never sent over XMPP; without an answer, outbound content in the affected scope remains blocked. A prompt is presented only in response to an action in its affected conversation, and resolving one decision never exposes another queued prompt to an immediate repeated answer. The engine applies an answer only after validating the complete fingerprint snapshot of the selected devices, atomically across that selection; any changed, missing or conflicting device leaves the selection untouched. Unselected devices remain untrusted and are prompted on the next send, and an explicit rejection persists until changed by a command. Failed decryption and unsupported encrypted content never expose fallback bodies or clear-text attachments. Disabling OMEMO for a chat is sticky: plaintext is not sent in a conversation that has used OMEMO. Automatic disable notices are sent once per failure generation and contain no keys, ciphertext or message content. Inbound OMEMO may trigger one asynchronous recovery attempt per failure generation for accounts auto-disabled by unsupported PEP or setup failure; it never overrides explicit user disablement or integrity failures and never auto-trusts a peer device. Chat-enabled notices are local Matrix notices in the direct chat and contain no account JID, device identifier or trust details. Message content in pending queues is deleted when its delivery reaches a terminal outcome, not merely hidden from the user. A message held for an OMEMO approval decision retains its payload only until the decision resolves or 2 hours pass; expiry deletes the saved content and payload, retires the prompt and notifies the portal that the message was not sent. Leaving a room, having room membership ended, deleting a chat and logging out remove the connector-owned rows and in-memory pending caches scoped to that room or account. Expired invitations, capabilities, stream sessions, abandoned retry state and old echo markers are removed regularly, while active queued deliveries, unexpired resumable sessions and per-account block lists are preserved.
+Message-request state, block state, portal membership and pending caches are derived from durable state; callbacks queue Matrix work rather than blocking the XMPP receive loop. Terminal failures notify locally without leaking JIDs, device IDs, fingerprints or trust details. Logout/chat deletion removes connector-owned rows in the documented order while preserving required cleanup jobs.

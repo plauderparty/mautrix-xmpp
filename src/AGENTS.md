@@ -1,51 +1,17 @@
 # Source map and dependency rules
 
-The code is split by responsibility, not by external project. Read the
-`AGENTS.md` inside a directory before changing it; operator documentation lives
-under `docs/` and must not duplicate the local invariants.
-
 ```text
 src/
   cmd/mautrix-xmpp/   process entry point and composition
-  connector/          Matrix/bridgev2 adapter; no protocol or storage logic
-    i18n/             pure catalogs, locale matching and template rendering
-  engine/             per-account orchestration, ordering and lifecycle
+  connector/          Matrix/bridgev2 adapter (no protocol/storage logic)
+    i18n/             pure catalogs, locale matching, rendering
+  engine/             per-account lifecycle, queues, ordering, archives, OMEMO orchestration
   store/              SQL implementations of consumer-owned contracts
-  xmpp/
-    conn/             transport contract, errors and resumable session data
-    client/           RFC 6120/6121 session, TLS/SASL and XEP-0198 transport
-    wire/             XML core and shared stanza codecs
-  features/           feature models and policy; media's strict fetch is isolated
-    <feature>/        optional xep*/roster subpackages hold pure codecs
-  internal/archtest/  executable package-boundary rules
+  xmpp/conn|client|wire  transport contract, Mellium session, bounded XML/stanza codecs
+  features/           protocol-neutral models/policy; nested packages are pure XML codecs
+  internal/archtest/  executable boundary rules
 ```
 
-## Direction
+Direction: `cmd → connector → engine → features, xmpp/{conn,client,wire}`. `store` implements consumer contracts and may import feature models, never engine/connector/XMPP. Engine has no Matrix dependency; transport has no engine/connector/store/feature-policy dependency beyond shared identity types. Only connector/cmd import bridgev2. Feature roots depend on lower features/stdlib; nested codecs may import `xmpp/wire` one-way. No generic `utils`/`common` package for cycles.
 
-`cmd` → `connector` → `engine` → features and `xmpp/{conn,client,wire}`.
-`store` implements contracts declared by consumers and may import feature models,
-but never `engine`, `connector` or XMPP packages. The engine has no Matrix
-dependency; the transport has no engine, connector, store or feature policy
-dependency beyond the shared address type. Only `connector` and `cmd` may import
-bridgev2.
-
-Features depend only on lower-level features and standard libraries unless a
-nested protocol package imports `xmpp/wire` to translate XML. A new independent
-XEP codec belongs under its owning feature, not in `xmpp/wire`. Keep a codec in
-`xmpp/wire` when message parsing calls it directly and moving it would create an
-import cycle; document that reason in the owning feature guide. Never create a
-generic `utils` or `common` package to break a cycle.
-
-Runtime state, locks, retries, callbacks and transaction ordering stay in
-`engine`. Matrix room/user/ghost semantics stay in `connector`. XML security
-limits and namespace handling stay in `xmpp/wire`. Database migrations stay in
-`store` and must remain backwards compatible.
-
-## Local guides
-
-- Core: `connector/AGENTS.md`, `engine/AGENTS.md`, `store/AGENTS.md`,
-  `xmpp/conn/AGENTS.md`, `xmpp/client/AGENTS.md`, `xmpp/wire/AGENTS.md`.
-- Features: one `AGENTS.md` per directory under `features/`.
-- The architecture tests fail if a feature lacks a guide or a package imports
-  across a forbidden layer. Move tests with code they exercise, and update the
-  owning guide in the same change.
+Runtime state/locks/retries/callbacks/order stay in `engine`; Matrix semantics in `connector`; XML/size/namespace security in `xmpp/wire`; migrations in `store` (forward-only). Keep codec placement documented when a shared codec must stay in `xmpp/wire`. Every package directory has an `AGENTS.md` and architecture tests enforce boundaries and ownership docs. Update the owning guide with code changes.

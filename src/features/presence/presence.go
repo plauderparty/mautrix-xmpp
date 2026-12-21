@@ -143,6 +143,25 @@ type Summary struct {
 	ResourceCount int
 }
 
+// ActivelyAvailable reports whether the summary has an available resource that
+// advertises the default (online) or chat show state. Away, xa and dnd remain
+// reachable in XMPP, but Matrix clients display them as unavailable.
+func (s Summary) ActivelyAvailable() bool {
+	if !s.Known || !s.Online {
+		return false
+	}
+	return showActivelyAvailable(s.Show)
+}
+
+func showActivelyAvailable(show string) bool {
+	switch NormalizeShow(show) {
+	case "", "chat":
+		return true
+	default:
+		return false
+	}
+}
+
 // Entry is one bare JID snapshot from the tracker.
 type Entry struct {
 	Bare    string
@@ -155,6 +174,7 @@ type resourceState struct {
 	status   string
 	nickname string
 	priority int
+	updated  uint64
 }
 
 // Tracker is a bounded in-memory presence table. It is not safe for concurrent
@@ -163,6 +183,7 @@ type Tracker struct {
 	known     map[string]struct{}
 	resources map[string]map[string]resourceState
 	total     int
+	sequence  uint64
 }
 
 // New returns an empty presence tracker.
@@ -285,11 +306,13 @@ func (t *Tracker) Update(bare, resource string, available bool, show, status, ni
 		}
 		t.total++
 	}
+	t.sequence++
 	byResource[resource] = resourceState{
 		show:     NormalizeShow(show),
 		status:   NormalizeStatus(status),
 		nickname: nickname,
 		priority: priority,
+		updated:  t.sequence,
 	}
 }
 
@@ -312,9 +335,13 @@ func (t *Tracker) remove(bare, resource string) {
 	delete(t.resources, bare)
 }
 
-// Summary selects the highest-priority available resource for a bare JID.
-// Equal priorities prefer the resource with the lexicographically smallest
-// resourcepart so the result is deterministic.
+// Summary selects the display state for a bare JID. Actively available
+// resources (online or chat) take precedence over away/xa/dnd so a secondary
+// away resource cannot hide the client the user is actively using. Within the
+// same availability class the most recently updated resource wins, ensuring
+// status-message changes propagate even when another resource has a higher
+// priority or a lexicographically smaller resourcepart. Priority and then the
+// resourcepart break ties for states restored from equal observations.
 func (t *Tracker) Summary(bare string) Summary {
 	if t == nil || bare == "" {
 		return Summary{}
@@ -330,18 +357,34 @@ func (t *Tracker) Summary(bare string) Summary {
 		return out
 	}
 	bestName := ""
+	var best resourceState
 	first := true
 	for name, res := range byResource {
-		if first || res.priority > out.Priority ||
-			(res.priority == out.Priority && name < bestName) {
+		if first || resourcePreferred(res, name, best, bestName) {
 			first = false
 			bestName = name
-			out.Priority = res.priority
-			out.Show = res.show
-			out.Status = res.status
+			best = res
 		}
 	}
+	out.Priority = best.priority
+	out.Show = best.show
+	out.Status = best.status
 	return out
+}
+
+func resourcePreferred(candidate resourceState, candidateName string, current resourceState, currentName string) bool {
+	candidateActive := showActivelyAvailable(candidate.show)
+	currentActive := showActivelyAvailable(current.show)
+	if candidateActive != currentActive {
+		return candidateActive
+	}
+	if candidate.updated != current.updated {
+		return candidate.updated > current.updated
+	}
+	if candidate.priority != current.priority {
+		return candidate.priority > current.priority
+	}
+	return candidateName < currentName
 }
 
 // AdvertisedNickname returns the nickname from the highest-priority available

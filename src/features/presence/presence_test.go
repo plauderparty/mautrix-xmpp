@@ -29,6 +29,76 @@ func TestTrackerAggregatesResourcesAndPriority(t *testing.T) {
 	}
 }
 
+func TestTrackerPrefersActiveResourceOverAway(t *testing.T) {
+	tr := New()
+	// An older, high-priority away resource must not hide a newer online client.
+	tr.Update("alice@example.org", "a-away", true, "away", "old", "", 100)
+	tr.Update("alice@example.org", "phone", true, "", "here", "", -10)
+	got := tr.Summary("alice@example.org")
+	if !got.Online || got.Show != "" || got.Status != "here" || got.Priority != -10 {
+		t.Fatalf("online resource was masked by away resource: %+v", got)
+	}
+	// A newer away resource still does not hide another online resource.
+	tr.Update("alice@example.org", "phone", true, "away", "idle", "", -10)
+	tr.Update("alice@example.org", "laptop", true, "chat", "available", "", -20)
+	got = tr.Summary("alice@example.org")
+	if got.Show != "chat" || got.Status != "available" {
+		t.Fatalf("away transition masked online resource: %+v", got)
+	}
+	// Once no actively available resource remains, the newest away state wins.
+	tr.Update("alice@example.org", "laptop", true, "dnd", "busy", "", -20)
+	tr.Update("alice@example.org", "phone", true, "away", "idle", "", -10)
+	got = tr.Summary("alice@example.org")
+	if got.Show != "away" || got.Status != "idle" {
+		t.Fatalf("newest away state was not selected: %+v", got)
+	}
+}
+
+func TestTrackerNewestResourceProvidesStatusMessage(t *testing.T) {
+	tr := New()
+	// Equal priorities: lexical resource order must not pin an old status.
+	tr.Update("alice@example.org", "a-old", true, "", "old status", "", 0)
+	tr.Update("alice@example.org", "z-phone", true, "", "new status", "", 0)
+	got := tr.Summary("alice@example.org")
+	if got.Status != "new status" || got.Show != "" {
+		t.Fatalf("status message did not follow newest resource: %+v", got)
+	}
+	// Even a higher priority on the older resource cannot hide later changes.
+	tr.Update("alice@example.org", "a-old", true, "", "high priority status", "", 50)
+	got = tr.Summary("alice@example.org")
+	if got.Status != "high priority status" || got.Priority != 50 {
+		t.Fatalf("newest online update was not selected: %+v", got)
+	}
+	tr.Update("alice@example.org", "z-phone", true, "chat", "latest", "", -50)
+	got = tr.Summary("alice@example.org")
+	if got.Status != "latest" || got.Show != "chat" || got.Priority != -50 {
+		t.Fatalf("latest update was not selected: %+v", got)
+	}
+	// Removing the newest resource falls back to the remaining one.
+	tr.Update("alice@example.org", "z-phone", false, "", "", "", 0)
+	got = tr.Summary("alice@example.org")
+	if got.Status != "high priority status" || got.Show != "" || got.Priority != 50 {
+		t.Fatalf("fallback summary = %+v", got)
+	}
+}
+
+func TestSummaryActivelyAvailable(t *testing.T) {
+	cases := map[Summary]bool{
+		{}:                                    false,
+		{Known: true}:                         false,
+		{Known: true, Online: true, Show: ""}: true,
+		{Known: true, Online: true, Show: "chat"}: true,
+		{Known: true, Online: true, Show: "away"}: false,
+		{Known: true, Online: true, Show: "xa"}:   false,
+		{Known: true, Online: true, Show: "dnd"}:  false,
+	}
+	for summary, want := range cases {
+		if got := summary.ActivelyAvailable(); got != want {
+			t.Errorf("ActivelyAvailable(%+v) = %v, want %v", summary, got, want)
+		}
+	}
+}
+
 func TestTrackerNormalizesAndBoundsInput(t *testing.T) {
 	tr := New()
 	tr.Update("alice@example.org", "desktop", true, "bogus", strings.Repeat("x", MaxStatusBytes+50), "", 999)

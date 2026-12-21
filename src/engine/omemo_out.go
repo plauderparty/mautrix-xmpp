@@ -224,6 +224,9 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 
 	plan, err := e.resolveOMEMOOutbound(ctx, store, event.Chat)
 	if err != nil {
+		if event.Kind == messaging.EventRetraction && errors.Is(err, ErrOMEMOUnsupportedContent) {
+			return nil, true, fmt.Errorf("%w: %w", ErrRetractionUnsupported, err)
+		}
 		return nil, true, err
 	}
 	if plan == nil {

@@ -167,6 +167,35 @@ type omemoTestSink struct {
 	chatNotices []omemoChatNotice
 	failNotices int
 	attempts    int
+	results     []omemoSendResult
+}
+
+type omemoSendResult struct {
+	jobID string
+	event *messaging.Event
+	state reliability.JobState
+	err   error
+}
+
+func (s *omemoTestSink) HandleSendResult(_ context.Context, jobID string, event *messaging.Event, state reliability.JobState, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var eventCopy messaging.Event
+	if event != nil {
+		eventCopy = *event
+	}
+	s.results = append(s.results, omemoSendResult{jobID: jobID, event: &eventCopy, state: state, err: err})
+}
+
+func (s *omemoTestSink) resultForJob(jobID string) (omemoSendResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, result := range s.results {
+		if result.jobID == jobID {
+			return result, true
+		}
+	}
+	return omemoSendResult{}, false
 }
 
 func (s *omemoTestSink) HandleOMEMOChatEnabled(_ context.Context, account identity.JID, chat messaging.Chat) error {
@@ -1142,6 +1171,125 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	server.mu.Unlock()
 	if after != before {
 		t.Fatalf("unsupported legacy reaction was sent anyway (%d new stanzas)", after-before)
+	}
+}
+
+func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, _, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	clearOMEMO2DeviceLists(server, account, peer)
+
+	server.mu.Lock()
+	before := len(server.messages)
+	server.mu.Unlock()
+	chat := messaging.DirectChat(peer)
+	job, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: chat, Sender: account,
+		OriginID: "legacy-retract", Kind: messaging.EventRetraction, Retracts: "legacy-target",
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result omemoSendResult
+	waitFor(t, 2*time.Second, "legacy retraction result", func() bool {
+		var ok bool
+		result, ok = sinkA.resultForJob(job)
+		return ok
+	})
+	if result.state != reliability.JobDead || !errors.Is(result.err, ErrRetractionUnsupported) {
+		t.Fatalf("legacy retraction result = state %q err %v", result.state, result.err)
+	}
+	stored, err := storeA.Get(context.Background(), job)
+	if err != nil || stored.State != reliability.JobDead {
+		t.Fatalf("stored legacy retraction job = %+v err=%v", stored, err)
+	}
+	server.mu.Lock()
+	after := len(server.messages)
+	server.mu.Unlock()
+	if after != before {
+		t.Fatalf("legacy retraction sent %d stanza(s)", after-before)
+	}
+	mode, err := storeA.GetOMEMOChatMode(context.Background(), account, chat.PortalID())
+	if err != nil || mode != "" {
+		t.Fatalf("legacy retraction changed chat mode to %q (err=%v)", mode, err)
+	}
+}
+
+func TestOMEMOModernRetractionIsEncryptedAndDelivered(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, sinkA, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+
+	chat := messaging.DirectChat(peer)
+	firstJob, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: chat, Sender: account,
+		OriginID: "modern-1", Kind: messaging.EventMessage, Body: "first",
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "modern first send blocks for trust", func() bool {
+		j, err := storeA.Get(context.Background(), firstJob)
+		return err == nil && j.State == reliability.JobBlocked
+	})
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: chat, Sender: account,
+		OriginID: "modern-2", Kind: messaging.EventMessage, Body: "second",
+		Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "peer receives modern message", func() bool { return sinkB.count() == 1 })
+
+	retractJob, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: chat, Sender: account,
+		OriginID: "modern-retract", Kind: messaging.EventRetraction, Retracts: "modern-2",
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "modern retraction result", func() bool {
+		result, ok := sinkA.resultForJob(retractJob)
+		return ok && result.state == reliability.JobSent
+	})
+	waitFor(t, 3*time.Second, "peer receives modern retraction", func() bool { return sinkB.count() == 2 })
+	events := sinkB.eventsSnapshot()
+	if len(events) != 2 || events[1].Kind != messaging.EventRetraction || events[1].Retracts != "modern-2" {
+		t.Fatalf("inbound modern retraction = %#v", events)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	for _, msg := range server.messages {
+		if msg.Child(xmppwire.NSClient, "body") != nil || msg.Child(xmppwire.NSRetract1, "retract") != nil {
+			t.Fatalf("modern OMEMO retraction leaked clear content: %+v", msg)
+		}
 	}
 }
 

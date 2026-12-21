@@ -315,13 +315,14 @@ func (c *XMPPClient) removeBlockedSend(ctx context.Context, originID string) {
 // trust decision or plaintext policy change. Any message that exceeded the
 // approval window is discarded first instead of being sent late.
 func (c *XMPPClient) requeueBlockedSends(ctx context.Context, chat messaging.Chat) (int, error) {
-	if c.Engine == nil || !chat.Valid() {
+	eng := c.getEngine()
+	if eng == nil || !chat.Valid() {
 		return 0, nil
 	}
 	if _, err := c.expireBlockedChat(ctx, chat, time.Now().UTC(), false); err != nil {
 		c.UserLogin.Log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to expire held messages before requeue")
 	}
-	requeued, err := c.Engine.RequeueBlocked(ctx, chat.PortalID())
+	requeued, err := eng.RequeueBlocked(ctx, chat.PortalID())
 	if err == nil && requeued > 0 {
 		c.UserLogin.Log.Debug().Str("portal", chat.PortalID()).Int("requeued", requeued).Msg("Requeued held OMEMO messages")
 	}
@@ -331,7 +332,8 @@ func (c *XMPPClient) requeueBlockedSends(ctx context.Context, chat messaging.Cha
 // discardBlockedSends terminates parked jobs and removes their replay
 // snapshots after the user rejects the devices that blocked them.
 func (c *XMPPClient) discardBlockedSends(ctx context.Context, chat messaging.Chat, cause string) (int, error) {
-	if c.Engine == nil || c.Main == nil || c.Main.Store == nil || !chat.Valid() {
+	eng := c.getEngine()
+	if eng == nil || c.Main == nil || c.Main.Store == nil || !chat.Valid() {
 		return 0, nil
 	}
 	blockedJobs, listErr := c.Main.Store.ListBlocked(ctx, c.Account, chat.PortalID())
@@ -342,7 +344,7 @@ func (c *XMPPClient) discardBlockedSends(ctx context.Context, chat messaging.Cha
 	for _, job := range blockedJobs {
 		blockedIDs[job.ID] = struct{}{}
 	}
-	discarded, discardErr := c.Engine.DiscardBlocked(ctx, chat.PortalID(), cause)
+	discarded, discardErr := eng.DiscardBlocked(ctx, chat.PortalID(), cause)
 	if len(blockedIDs) == 0 {
 		return discarded, discardErr
 	}
@@ -385,10 +387,11 @@ func (c *XMPPClient) discardBlockedSends(ctx context.Context, chat messaging.Cha
 // trusted/verified pinned device. It is used to decide whether rejecting a
 // different device still leaves the conversation usable.
 func (c *XMPPClient) peerHasTrustedOMEMODevice(ctx context.Context, peer string) bool {
-	if c.Engine == nil || peer == "" {
+	eng := c.getEngine()
+	if eng == nil || peer == "" {
 		return false
 	}
-	devices, err := c.Engine.OMEMODevices(ctx)
+	devices, err := eng.OMEMODevices(ctx)
 	if err != nil {
 		return false
 	}
@@ -401,14 +404,15 @@ func (c *XMPPClient) peerHasTrustedOMEMODevice(ctx context.Context, peer string)
 }
 
 func (c *XMPPClient) blockedSendReady(ctx context.Context, chat messaging.Chat) bool {
-	if c.Engine == nil || chat.Kind != messaging.ChatDirect {
+	eng := c.getEngine()
+	if eng == nil || chat.Kind != messaging.ChatDirect {
 		return false
 	}
-	mode, _ := c.Engine.OMEMOChatMode(ctx, chat)
+	mode, _ := eng.OMEMOChatMode(ctx, chat)
 	if mode == omemo.ChatPlaintext {
 		return true
 	}
-	status, err := c.Engine.OMEMOStatus(ctx)
+	status, err := eng.OMEMOStatus(ctx)
 	if err == nil && status.Status != omemo.StatusActive {
 		return mode != omemo.ChatEncrypted
 	}
@@ -416,10 +420,11 @@ func (c *XMPPClient) blockedSendReady(ctx context.Context, chat messaging.Chat) 
 }
 
 func (c *XMPPClient) blockedSendCause(ctx context.Context, chat messaging.Chat) error {
-	if c.Engine == nil || chat.Kind != messaging.ChatDirect {
+	eng := c.getEngine()
+	if eng == nil || chat.Kind != messaging.ChatDirect {
 		return nil
 	}
-	devices, err := c.Engine.OMEMODevices(ctx)
+	devices, err := eng.OMEMODevices(ctx)
 	if err != nil {
 		return nil
 	}

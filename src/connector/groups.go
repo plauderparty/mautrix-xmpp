@@ -31,12 +31,13 @@ var (
 func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 	name := room.Local
 	var topic *string
-	if c.Engine != nil {
-		subject := c.Engine.Subject(room)
+	eng := c.getEngine()
+	if eng != nil {
+		subject := eng.Subject(room)
 		if subject != "" {
 			topic = &subject
 		}
-		if configured := c.Engine.RoomName(room); configured != "" {
+		if configured := eng.RoomName(room); configured != "" {
 			name = configured
 		} else if subject != "" {
 			name = subject
@@ -46,8 +47,8 @@ func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 		Name: &name, Topic: topic,
 		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: bridgev2.ChatMemberMap{}},
 	}
-	if c.Engine != nil {
-		for _, occ := range c.Engine.Occupants(room) {
+	if eng != nil {
+		for _, occ := range eng.Occupants(room) {
 			if !c.isSelfMUCOccupant(room, occ) {
 				info.Members.MemberMap.Set(c.mucChatMember(room, occ, event.MembershipJoin))
 			}
@@ -69,12 +70,13 @@ func (c *XMPPClient) resolveMUC(ctx context.Context, identifier string, createCh
 	if err != nil || room.Local == "" || !room.IsBare() {
 		return nil, bridgev2.RespError(mautrix.MInvalidParam.WithMessage("%s", c.text(ctx, i18n.KeyGroupRoomAddress, nil)))
 	}
-	if c.Engine == nil || !c.loggedIn.Load() {
+	eng := c.getEngine()
+	if eng == nil || !c.loggedIn.Load() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	joinCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := c.Engine.JoinMUC(joinCtx, room, c.MUCNick); err != nil {
+	if err := eng.JoinMUC(joinCtx, room, c.MUCNick); err != nil {
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyGroupJoinFailed, nil))
 	}
 	chat := messaging.GroupChat(room)
@@ -188,12 +190,13 @@ func (c *XMPPClient) resolveNewMUC(ctx context.Context, identifier string, creat
 			cfg.MembersOnly = members
 		}
 	}
-	if c.Engine == nil || !c.loggedIn.Load() {
+	eng := c.getEngine()
+	if eng == nil || !c.loggedIn.Load() {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	createCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := c.Engine.CreateMUC(createCtx, room, nick, cfg); err != nil {
+	if err := eng.CreateMUC(createCtx, room, nick, cfg); err != nil {
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyGroupCreateFailed, nil))
 	}
 	chat := messaging.GroupChat(room)
@@ -209,8 +212,8 @@ func (c *XMPPClient) resolveNewMUC(ctx context.Context, identifier string, creat
 // when no separate configured room name exists.
 func (c *XMPPClient) HandleMUCSubject(ctx context.Context, room identity.JID, subject string) error {
 	name := ""
-	if c.Engine != nil {
-		name = c.Engine.RoomName(room)
+	if eng := c.getEngine(); eng != nil {
+		name = eng.RoomName(room)
 	}
 	if name == "" {
 		name = subject

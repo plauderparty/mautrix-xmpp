@@ -122,7 +122,7 @@ func TestRemovingDirectChannelRevokesContactAndReopensRequest(t *testing.T) {
 	if err := portal.Save(tb.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Engine.AcceptContact(tb.ctx, peer); err != nil {
+	if err := client.getEngine().AcceptContact(tb.ctx, peer); err != nil {
 		t.Fatal(err)
 	}
 	spaceKey := "!dm:test"

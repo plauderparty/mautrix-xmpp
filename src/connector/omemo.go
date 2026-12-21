@@ -178,7 +178,7 @@ func (c *Connector) omemoReply(ce *commands.Event, text string) {
 func omemoClients(user *bridgev2.User) []*XMPPClient {
 	var out []*XMPPClient
 	for _, login := range user.GetUserLogins() {
-		if client, ok := login.Client.(*XMPPClient); ok && client.Engine != nil {
+		if client, ok := login.Client.(*XMPPClient); ok && client.getEngine() != nil {
 			out = append(out, client)
 		}
 	}
@@ -305,7 +305,11 @@ func (c *Connector) commandOMEMOStatus(ce *commands.Event, args []string) {
 	defer cancel()
 	var lines []string
 	for _, client := range clients {
-		st, err := client.Engine.OMEMOStatus(ctx)
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		st, err := eng.OMEMOStatus(ctx)
 		if err != nil {
 			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOStatusUnavailable, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 			continue
@@ -336,9 +340,14 @@ func (c *Connector) commandOMEMOEnable(ce *commands.Event, args []string, enable
 	}
 	ctx, cancel := context.WithTimeout(ce.Ctx, 40*time.Second)
 	defer cancel()
+	eng := client.getEngine()
+	if eng == nil {
+		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyNoAccounts, nil))
+		return
+	}
 	if enable {
-		if err := client.Engine.EnableOMEMO(ctx); err != nil {
-			st, _ := client.Engine.OMEMOStatus(ctx)
+		if err := eng.EnableOMEMO(ctx); err != nil {
+			st, _ := eng.OMEMOStatus(ctx)
 			if st.Status != "" {
 				c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotEnableWithStatus, i18n.Params{"account": client.Account.Bare().String(), "error": err, "status": formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st)}))
 			} else {
@@ -347,15 +356,15 @@ func (c *Connector) commandOMEMOEnable(ce *commands.Event, args []string, enable
 			return
 		}
 		// If the account is offline, setup starts on the next connection.
-		st, _ := client.Engine.OMEMOStatus(ctx)
+		st, _ := eng.OMEMOStatus(ctx)
 		c.omemoReply(ce, formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st))
 		return
 	}
-	if err := client.Engine.DisableOMEMO(ctx); err != nil {
+	if err := eng.DisableOMEMO(ctx); err != nil {
 		c.omemoReply(ce, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOCouldNotDisable, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 		return
 	}
-	st, _ := client.Engine.OMEMOStatus(ctx)
+	st, _ := eng.OMEMOStatus(ctx)
 	c.omemoReply(ce, formatOMEMOStatusLineForLanguage(c.effectiveLanguageForUser(ce.Ctx, ce.User), st))
 }
 
@@ -379,7 +388,11 @@ func (c *Connector) commandOMEMODevices(ce *commands.Event, args []string) {
 	defer cancel()
 	var lines []string
 	for _, client := range clients {
-		devices, err := client.Engine.OMEMODevices(ctx)
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		devices, err := eng.OMEMODevices(ctx)
 		if err != nil {
 			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOJustifications, i18n.Params{"account": client.Account.Bare().String(), "error": err}))
 			continue
@@ -489,7 +502,11 @@ func (c *Connector) commandOMEMOTrust(ce *commands.Event, action string, args []
 	var lastErr error
 	var changed []*XMPPClient
 	for _, client := range clients {
-		if err := client.Engine.SetOMEMOTrustProtocol(ctx, jid, device, protocol, state); err == nil {
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		if err := eng.SetOMEMOTrustProtocol(ctx, jid, device, protocol, state); err == nil {
 			applied++
 			changed = append(changed, client)
 		} else {
@@ -591,8 +608,12 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 	defer cancel()
 	var lines []string
 	for _, client := range clients {
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
 		if setMode {
-			if err := client.Engine.SetOMEMOChatMode(ctx, chat, mode); err != nil {
+			if err := eng.SetOMEMOChatMode(ctx, chat, mode); err != nil {
 				lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPolicyUpdateFailed, i18n.Params{"account": client.Account.Bare().String(), "peer": peer.String(), "error": err}))
 				continue
 			}
@@ -605,7 +626,7 @@ func (c *Connector) commandOMEMOChat(ce *commands.Event, args []string) {
 				}
 			}
 		}
-		current, err := client.Engine.OMEMOChatMode(ctx, chat)
+		current, err := eng.OMEMOChatMode(ctx, chat)
 		if err != nil {
 			lines = append(lines, c.text(ce.Ctx, ce.User, i18n.KeyOMEMOChatPolicyReadFailed, i18n.Params{"account": client.Account.Bare().String(), "peer": peer.String(), "error": err}))
 			continue
@@ -638,7 +659,11 @@ func (c *Connector) commandOMEMOReset(ce *commands.Event, args []string) {
 	var applied int
 	var lastErr error
 	for _, client := range clients {
-		if err := client.Engine.ResetOMEMODevice(ctx, jid, device); err == nil {
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		if err := eng.ResetOMEMODevice(ctx, jid, device); err == nil {
 			applied++
 		} else {
 			lastErr = err

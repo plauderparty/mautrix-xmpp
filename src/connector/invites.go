@@ -82,7 +82,8 @@ func (c *XMPPClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		if pending == nil {
 			return nil, nil
 		}
-		if c.Engine == nil || !c.loggedIn.Load() {
+		eng := c.getEngine()
+		if eng == nil || !c.loggedIn.Load() {
 			return nil, bridgev2.ErrNotLoggedIn
 		}
 		password, err := engine.InvitePassword(c.Main.box, c.Account.Bare().String(), chat.Peer.Bare().String(), pending.Password)
@@ -90,7 +91,7 @@ func (c *XMPPClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 			return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyInvitePasswordFailed, nil))
 		}
 		joinCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err = c.Engine.JoinMUCWithPassword(joinCtx, chat.Peer, c.MUCNick, password)
+		err = eng.JoinMUCWithPassword(joinCtx, chat.Peer, c.MUCNick, password)
 		cancel()
 		if err != nil {
 			return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyInviteJoinFailed, nil))
@@ -103,9 +104,9 @@ func (c *XMPPClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		if pending == nil {
 			return nil, nil
 		}
-		if c.Engine != nil && c.loggedIn.Load() {
+		if eng := c.getEngine(); eng != nil && c.loggedIn.Load() {
 			declineCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := c.Engine.DeclineMUC(declineCtx, chat.Peer, pending.Inviter, "Declined in Matrix")
+			err := eng.DeclineMUC(declineCtx, chat.Peer, pending.Inviter, "Declined in Matrix")
 			cancel()
 			if err != nil && !errors.Is(err, engine.ErrNotConnected) {
 				return nil, err

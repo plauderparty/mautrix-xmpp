@@ -711,7 +711,7 @@ func (c *testEngineConnection) snapshot() []*xmppwire.Element {
 func (tb *testBridge) replaceEngineWithTestConnection(client *XMPPClient) *testEngineConnection {
 	tb.t.Helper()
 	conn := newTestEngineConnection()
-	client.Engine = engine.New(engine.Config{
+	client.setEngine(engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
 		Presence: presence.Options{
 			Show: tb.connector.Config.PresenceShow, Status: tb.connector.Config.PresenceStatus,
@@ -722,7 +722,7 @@ func (tb *testBridge) replaceEngineWithTestConnection(client *XMPPClient) *testE
 		AllowHTTP:        tb.connector.Config.AllowHTTPAttachments,
 		AllowPrivateHTTP: true,
 		UploadService:    tb.connector.Config.UploadService,
-	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop()))
 	tb.connector.applyPresenceToClient(tb.ctx, client)
 	return conn
 }

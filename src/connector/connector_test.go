@@ -2,14 +2,17 @@ package connector
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"gopkg.in/yaml.v3"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -271,6 +274,33 @@ func TestPrivateMessagePortalAndGhostStayRoomScoped(t *testing.T) {
 	if strings.Contains(string(sender.Sender), "alice@example.org") {
 		t.Fatal("private message ghost used the disclosed real JID")
 	}
+}
+
+func TestXMPPClientEngineAccessSynchronized(t *testing.T) {
+	client := &XMPPClient{}
+	eng := engine.New(engine.Config{}, nil, nil, nil, zerolog.Nop())
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 2000 {
+				if got := client.getEngine(); got != nil && got != eng {
+					t.Errorf("unexpected engine pointer %p", got)
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 2000 {
+			client.setEngine(eng)
+			client.setEngine(nil)
+		}
+	}()
+	wg.Wait()
 }
 
 func TestFormattingSurvivesConnectorContentConversion(t *testing.T) {

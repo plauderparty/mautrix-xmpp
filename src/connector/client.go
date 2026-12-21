@@ -32,7 +32,7 @@ type XMPPClient struct {
 	UserLogin *bridgev2.UserLogin
 	Account   identity.JID
 	MUCNick   string
-	Engine    *engine.Engine
+	enginePtr atomic.Pointer[engine.Engine]
 
 	runMu     sync.Mutex
 	cancel    context.CancelFunc
@@ -128,7 +128,7 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 			Jitter: reliability.DefaultBackoffJitter,
 		},
 	}
-	client.Engine = engine.New(cfg, dialer, c.Store, client, login.Log)
+	client.setEngine(engine.New(cfg, dialer, c.Store, client, login.Log))
 	c.applyPresenceToClient(ctx, client)
 	if c.Store != nil && login.SpaceRoom != "" {
 		if err := c.Store.EnsureSpace(ctx, string(login.ID), string(login.SpaceRoom)); err != nil {
@@ -139,10 +139,25 @@ func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 	return nil
 }
 
+func (c *XMPPClient) getEngine() *engine.Engine {
+	if c == nil {
+		return nil
+	}
+	return c.enginePtr.Load()
+}
+
+func (c *XMPPClient) setEngine(eng *engine.Engine) {
+	if c == nil {
+		return
+	}
+	c.enginePtr.Store(eng)
+}
+
 // Connect starts the account runtime. It returns immediately; bridge state
 // reports the actual connection result.
 func (c *XMPPClient) Connect(ctx context.Context) {
-	if !c.loggedIn.Load() || c.Engine == nil {
+	eng := c.getEngine()
+	if !c.loggedIn.Load() || eng == nil {
 		c.UserLogin.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateBadCredentials,
 			Message:    c.text(ctx, i18n.KeyStateCredentialsMissing, nil),
@@ -173,7 +188,7 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 				case <-flushCtx.Done():
 					return
 				case <-ticker.C:
-					c.Engine.FlushOMEMONotice(flushCtx)
+					eng.FlushOMEMONotice(flushCtx)
 				}
 			}
 		}()
@@ -183,7 +198,7 @@ func (c *XMPPClient) Connect(ctx context.Context) {
 			close(resultDone)
 		}()
 		go c.reconcileBlockedSends(runCtx)
-		c.Engine.Run(runCtx)
+		eng.Run(runCtx)
 		// Engine.Run does not return until its send workers have finished, so no
 		// sender can enqueue another result once the channel is closed.
 		close(results)
@@ -216,9 +231,10 @@ func (c *XMPPClient) IsLoggedIn() bool { return c.loggedIn.Load() }
 
 func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 	c.purging.Store(true)
-	if c.Engine != nil && c.loggedIn.Load() {
+	eng := c.getEngine()
+	if eng != nil && c.loggedIn.Load() {
 		unpubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		c.Engine.UnpublishOMEMO(unpubCtx)
+		eng.UnpublishOMEMO(unpubCtx)
 		cancel()
 	}
 	c.Disconnect()
@@ -232,8 +248,8 @@ func (c *XMPPClient) LogoutRemote(ctx context.Context) {
 			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete pending account decisions during logout")
 		}
 	}
-	if c.Engine != nil {
-		if err := c.Engine.PurgeAccount(cleanupCtx); err != nil {
+	if eng != nil {
+		if err := eng.PurgeAccount(cleanupCtx); err != nil {
 			c.UserLogin.Log.Warn().Err(err).Msg("Failed to delete XMPP account data during logout")
 		}
 	} else if c.Main != nil && c.Main.Store != nil {
@@ -262,18 +278,19 @@ func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.M
 	if err != nil {
 		return fmt.Errorf("invalid XMPP portal for deletion: %w", err)
 	}
-	if c.Engine == nil {
+	eng := c.getEngine()
+	if eng == nil {
 		return nil
 	}
 	if chat.Kind == messaging.ChatGroup && c.loggedIn.Load() {
-		if err := c.Engine.LeaveMUC(ctx, chat.Peer); err != nil {
+		if err := eng.LeaveMUC(ctx, chat.Peer); err != nil {
 			return fmt.Errorf("leave XMPP room: %w", err)
 		}
 		c.clearPendingChat(chat)
 		return nil
 	}
 	if chat.Kind == messaging.ChatDirect {
-		if err := c.Engine.RemoveContact(ctx, chat.Peer); err != nil {
+		if err := eng.RemoveContact(ctx, chat.Peer); err != nil {
 			return fmt.Errorf("remove XMPP contact: %w", err)
 		}
 	}
@@ -285,7 +302,7 @@ func (c *XMPPClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.M
 			c.Main.decisions.clearScopes(ctx, c.UserLogin.User, scopes, i18n.KeyDecisionRetiredChatDeleted)
 		}
 	}
-	if err := c.Engine.DeletePortalData(ctx, chat); err != nil {
+	if err := eng.DeletePortalData(ctx, chat); err != nil {
 		return err
 	}
 	c.clearPendingChat(chat)
@@ -405,8 +422,8 @@ func (c *XMPPClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 		messageRequest := portal.MessageRequest
 		info.MessageRequest = &messageRequest
 		blocked := false
-		if c.Engine != nil {
-			blocked, err = c.Engine.IsBlocked(ctx, chat.Peer.Bare())
+		if eng := c.getEngine(); eng != nil {
+			blocked, err = eng.IsBlocked(ctx, chat.Peer.Bare())
 			if err != nil {
 				return nil, fmt.Errorf("load XMPP block state: %w", err)
 			}
@@ -460,13 +477,13 @@ func (c *XMPPClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 				return info, nil
 			}
 		}
-		if c.Engine != nil {
-			if avatar, known := c.Engine.UserAvatar(avatarJID); known {
+		if eng := c.getEngine(); eng != nil {
+			if avatar, known := eng.UserAvatar(avatarJID); known {
 				info.Avatar = bridgeUserAvatar(avatar.ContentID, avatar.Data)
 			} else {
 				// Refresh asynchronously; the updated ghost profile will be pushed
 				// by the normal user-avatar sink callback.
-				c.Engine.RefreshUserAvatar(avatarJID)
+				eng.RefreshUserAvatar(avatarJID)
 			}
 		}
 	}
@@ -532,12 +549,12 @@ func (c *XMPPClient) resolveIdentifier(ctx context.Context, identifier string, c
 		dm := databaseRoomTypeDM()
 		messageRequest := false
 		blocked := false
-		if c.Engine != nil {
-			blocked, err = c.Engine.IsBlocked(ctx, peer.Bare())
+		if eng := c.getEngine(); eng != nil {
+			blocked, err = eng.IsBlocked(ctx, peer.Bare())
 			if err != nil {
 				return nil, fmt.Errorf("load XMPP block state: %w", err)
 			}
-			if err := c.Engine.AcceptContact(ctx, peer); err != nil {
+			if err := eng.AcceptContact(ctx, peer); err != nil {
 				return nil, fmt.Errorf("accept XMPP contact: %w", err)
 			}
 		}

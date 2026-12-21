@@ -40,8 +40,8 @@ func directChatName(account, peer identity.JID, rosterName, advertisedNick strin
 
 func (c *XMPPClient) directChatDisplay(ctx context.Context, peer identity.JID) (name, topic string, err error) {
 	rosterName, advertisedNick := "", ""
-	if c.Engine != nil {
-		rosterName, advertisedNick, err = c.Engine.ContactNameHints(ctx, peer.Bare())
+	if eng := c.getEngine(); eng != nil {
+		rosterName, advertisedNick, err = eng.ContactNameHints(ctx, peer.Bare())
 		if err != nil {
 			return "", "", err
 		}

@@ -153,7 +153,11 @@ func (c *Connector) presenceModeForUser(ctx context.Context, user *bridgev2.User
 }
 
 func (c *Connector) applyPresenceToClient(ctx context.Context, client *XMPPClient) {
-	if client == nil || client.Engine == nil {
+	if client == nil {
+		return
+	}
+	eng := client.getEngine()
+	if eng == nil {
 		return
 	}
 	mode := presence.ModeAuto
@@ -162,7 +166,7 @@ func (c *Connector) applyPresenceToClient(ctx context.Context, client *XMPPClien
 		mode = c.presenceModeForUser(ctx, client.UserLogin.User)
 		state = c.cachedMatrixPresence(client.UserLogin.User.MXID)
 	}
-	client.Engine.SetOwnPresence(presence.OwnPresence(mode, state, c.presenceBaseOptions()))
+	eng.SetOwnPresence(presence.OwnPresence(mode, state, c.presenceBaseOptions()))
 }
 
 func (c *Connector) applyMatrixPresenceToUser(ctx context.Context, user *bridgev2.User) {
@@ -173,7 +177,9 @@ func (c *Connector) applyMatrixPresenceToUser(ctx context.Context, user *bridgev
 	state := c.cachedMatrixPresence(user.MXID)
 	base := c.presenceBaseOptions()
 	for _, client := range omemoClients(user) {
-		client.Engine.SetOwnPresence(presence.OwnPresence(mode, state, base))
+		if eng := client.getEngine(); eng != nil {
+			eng.SetOwnPresence(presence.OwnPresence(mode, state, base))
+		}
 	}
 }
 

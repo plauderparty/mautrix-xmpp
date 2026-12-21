@@ -261,7 +261,7 @@ func TestBlockedControlEventFallsBackToFailureNotice(t *testing.T) {
 		Kind: messaging.EventEdit, Account: client.Account, Chat: messaging.DirectChat(peer), Sender: client.Account,
 		OriginID: "edit-origin", MatrixEventID: "$edit:test", Replaces: "remote-1", Body: "edited", Timestamp: time.Now().UTC(),
 	}
-	jobID, err := client.Engine.Enqueue(tb.ctx, ev)
+	jobID, err := client.getEngine().Enqueue(tb.ctx, ev)
 	if err != nil {
 		t.Fatal(err)
 	}

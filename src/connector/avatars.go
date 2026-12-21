@@ -69,13 +69,14 @@ func (c *XMPPClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 	if err != nil || chat.Kind != messaging.ChatGroup {
 		return false, nil
 	}
-	if c.Engine == nil || !c.loggedIn.Load() {
+	eng := c.getEngine()
+	if eng == nil || !c.loggedIn.Load() {
 		return false, bridgev2.ErrNotLoggedIn
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if msg.Content.URL == "" {
-		if err := c.Engine.ClearMUCAvatar(runCtx, chat.Peer); err != nil {
+		if err := eng.ClearMUCAvatar(runCtx, chat.Peer); err != nil {
 			return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyAvatarRemoveFailed, nil))
 		}
 		return true, nil
@@ -88,7 +89,7 @@ func (c *XMPPClient) HandleMatrixRoomAvatar(ctx context.Context, msg *bridgev2.M
 	if err := xmppwire.ValidateAvatarImage(data, mimeType); err != nil {
 		return false, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyAvatarInvalid, nil)))
 	}
-	if err := c.Engine.SetMUCAvatar(runCtx, chat.Peer, data, mimeType); err != nil {
+	if err := eng.SetMUCAvatar(runCtx, chat.Peer, data, mimeType); err != nil {
 		return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyAvatarPublishFailed, nil))
 	}
 	return true, nil

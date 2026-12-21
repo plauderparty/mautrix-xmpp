@@ -66,7 +66,11 @@ func (h *omemoDecisionHandler) CaptureFailure(ctx context.Context, client *XMPPC
 	if !errors.As(cause, &untrusted) || len(untrusted.Devices) == 0 || chat.Kind != messaging.ChatDirect {
 		return nil
 	}
-	statuses, err := client.Engine.OMEMODevices(ctx)
+	eng := client.getEngine()
+	if eng == nil {
+		return nil
+	}
+	statuses, err := eng.OMEMODevices(ctx)
 	if err != nil {
 		return nil
 	}
@@ -184,18 +188,22 @@ func (h *omemoDecisionHandler) Reconcile(ctx context.Context, user *bridgev2.Use
 	if client == nil {
 		return decisionUpdate{Keep: true}, nil
 	}
+	eng := client.getEngine()
+	if eng == nil {
+		return decisionUpdate{Keep: true}, nil
+	}
 	peer, _ := identity.ParseJID(payload.Devices[0].JID)
-	if mode, modeErr := client.Engine.OMEMOChatMode(ctx, messaging.DirectChat(peer.Bare())); modeErr == nil && mode == omemo.ChatPlaintext {
+	if mode, modeErr := eng.OMEMOChatMode(ctx, messaging.DirectChat(peer.Bare())); modeErr == nil && mode == omemo.ChatPlaintext {
 		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredPlaintext, nil)}, nil
 	}
-	status, statusErr := client.Engine.OMEMOStatus(ctx)
+	status, statusErr := eng.OMEMOStatus(ctx)
 	if statusErr != nil {
 		return decisionUpdate{}, statusErr
 	}
 	if status.Status != omemo.StatusActive {
 		return decisionUpdate{RetiredReason: h.connector.text(ctx, user, i18n.KeyDecisionRetiredInactive, nil)}, nil
 	}
-	devices, err := client.Engine.OMEMODevices(ctx)
+	devices, err := eng.OMEMODevices(ctx)
 	if err != nil {
 		return decisionUpdate{}, err
 	}
@@ -314,7 +322,11 @@ func (h *omemoDecisionHandler) Apply(ctx context.Context, user *bridgev2.User, r
 			ExpectedFingerprint: device.Fingerprint,
 		})
 	}
-	result, err := client.Engine.ApplyOMEMOTrustDecisions(ctx, targets, state)
+	eng := client.getEngine()
+	if eng == nil {
+		return decisionFailed, errors.New("XMPP account for this decision is not initialized")
+	}
+	result, err := eng.ApplyOMEMOTrustDecisions(ctx, targets, state)
 	if err != nil {
 		return decisionFailed, err
 	}
@@ -353,7 +365,11 @@ func (h *omemoDecisionHandler) decisionLabels(ctx context.Context, user *bridgev
 	if client == nil {
 		return labels
 	}
-	devices, err := client.Engine.OMEMODevices(ctx)
+	eng := client.getEngine()
+	if eng == nil {
+		return labels
+	}
+	devices, err := eng.OMEMODevices(ctx)
 	if err != nil {
 		return labels
 	}

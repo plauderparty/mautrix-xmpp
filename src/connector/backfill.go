@@ -21,7 +21,8 @@ var (
 // attached to their targets here. Live messages keep their full conversion.
 func (c *XMPPClient) FetchMessages(ctx context.Context, params bridgev2.FetchMessagesParams) (*bridgev2.FetchMessagesResponse, error) {
 	empty := &bridgev2.FetchMessagesResponse{}
-	if c.Engine == nil || !c.loggedIn.Load() || c.Main.Config.BackfillCount == 0 {
+	eng := c.getEngine()
+	if eng == nil || !c.loggedIn.Load() || c.Main.Config.BackfillCount == 0 {
 		return empty, nil
 	}
 	chat, err := parsePortalID(params.Portal.ID)
@@ -60,7 +61,7 @@ func (c *XMPPClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		}
 	}
 
-	events, page, err := c.Engine.FetchMAMPage(ctx, chat, before, after)
+	events, page, err := eng.FetchMAMPage(ctx, chat, before, after)
 	if err != nil {
 		return nil, err
 	}

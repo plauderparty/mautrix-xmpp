@@ -229,7 +229,7 @@ func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Loading the cache now sees the two server-originated entries.
-	if blocked, err := client.Engine.IsBlocked(tb.ctx, identity.MustParseJID("any@blocked.example")); err != nil || !blocked {
+	if blocked, err := client.getEngine().IsBlocked(tb.ctx, identity.MustParseJID("any@blocked.example")); err != nil || !blocked {
 		t.Fatalf("domain block state = %v, %v", blocked, err)
 	}
 	waitPortalBlocked := func(peer identity.JID, want bool) {
@@ -269,10 +269,10 @@ func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
 		return count
 	}
 	beforeNotices := noticeCount()
-	if err := client.Engine.SetBlocked(tb.ctx, peers[0], true); err != nil {
+	if err := client.getEngine().SetBlocked(tb.ctx, peers[0], true); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Engine.SetBlocked(tb.ctx, peers[0], false); err != nil {
+	if err := client.getEngine().SetBlocked(tb.ctx, peers[0], false); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -604,7 +604,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err != nil || !fresh.UserBlocked {
 		t.Fatalf("portal after block = %#v, %v", fresh, err)
 	}
-	if blocked, err := client.Engine.IsBlocked(tb.ctx, peer); err != nil || !blocked {
+	if blocked, err := client.getEngine().IsBlocked(tb.ctx, peer); err != nil || !blocked {
 		t.Fatalf("engine block state = %v, %v", blocked, err)
 	}
 	waitForNotice("XMPP block entry added for account me@example.com: peer@example.org")
@@ -676,7 +676,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	// server push or reconnect reconciliation) and verify both Matrix state
 	// and the bot notice follow it.
 	beforeExternalNotice := len(noticeBodies())
-	if err := client.Engine.SetBlocked(tb.ctx, peer, true); err != nil {
+	if err := client.getEngine().SetBlocked(tb.ctx, peer, true); err != nil {
 		t.Fatal(err)
 	}
 	waitBlocked := func(want bool) {
@@ -710,7 +710,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if len(noticeBodies()) < waitForNoticeCount {
 		t.Fatalf("external block notice not sent; notices=%v", noticeBodies())
 	}
-	if err := client.Engine.SetBlocked(tb.ctx, peer, false); err != nil {
+	if err := client.getEngine().SetBlocked(tb.ctx, peer, false); err != nil {
 		t.Fatal(err)
 	}
 	waitBlocked(false)
@@ -977,8 +977,8 @@ func TestLoadUserLoginHandlesCredentialsAndNeverNeedsNetwork(t *testing.T) {
 		t.Fatalf("NewLogin without credentials failed: %v", err)
 	}
 	client := ul.Client.(*XMPPClient)
-	if client.IsLoggedIn() || client.Engine != nil {
-		t.Fatalf("login without credentials is active: loggedIn=%v engine=%v", client.IsLoggedIn(), client.Engine)
+	if client.IsLoggedIn() || client.getEngine() != nil {
+		t.Fatalf("login without credentials is active: loggedIn=%v engine=%v", client.IsLoggedIn(), client.getEngine())
 	}
 	client.Connect(tb.ctx)
 	client.Disconnect()
@@ -1013,8 +1013,8 @@ func TestLoadUserLoginHandlesCredentialsAndNeverNeedsNetwork(t *testing.T) {
 		t.Fatalf("NewLogin with valid credentials failed: %v", err)
 	}
 	client = ul.Client.(*XMPPClient)
-	if !client.IsLoggedIn() || client.Engine == nil || client.MUCNick != "Alice" {
-		t.Fatalf("loaded client: loggedIn=%v engine=%v nick=%q", client.IsLoggedIn(), client.Engine != nil, client.MUCNick)
+	if !client.IsLoggedIn() || client.getEngine() == nil || client.MUCNick != "Alice" {
+		t.Fatalf("loaded client: loggedIn=%v engine=%v nick=%q", client.IsLoggedIn(), client.getEngine() != nil, client.MUCNick)
 	}
 
 	account2 := identity.MustParseJID("second@example.com")
@@ -2226,7 +2226,7 @@ func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
 	peer := identity.MustParseJID("peer@example.org")
 	chat := messaging.DirectChat(peer)
 	conn := newTestEngineConnection()
-	client.Engine = engine.New(engine.Config{
+	client.setEngine(engine.New(engine.Config{
 		Account:                client.Account,
 		MAMPageSize:            2,
 		HistorySync:            true,
@@ -2234,7 +2234,7 @@ func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
 		HistoryInitialMessages: 2,
 		HistoryScanInterval:    time.Hour,
 		AllowPrivateHTTP:       true,
-	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop()))
 	conn.setSendHook(func(stanza *xmppwire.Element) {
 		query := stanza.Child(xmppwire.NSMAM, "query")
 		if query == nil {

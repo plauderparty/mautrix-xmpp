@@ -21,7 +21,8 @@ import (
 )
 
 func (c *XMPPClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (resp *bridgev2.MatrixMessageResponse, retErr error) {
-	if !c.loggedIn.Load() || c.Engine == nil {
+	eng := c.getEngine()
+	if !c.loggedIn.Load() || eng == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}
 	chat, err := parsePortalID(msg.Portal.ID)
@@ -138,7 +139,12 @@ func (c *XMPPClient) dispatchOutbound(ctx context.Context, msg *bridgev2.MatrixM
 	// Register before enqueueing. A fast local send or an acknowledgement can
 	// complete the job before this handler returns.
 	key := c.registerPending(msg, chat, ev, bridgeID, txnID)
-	if _, err := c.Engine.Enqueue(ctx, ev); err != nil {
+	eng := c.getEngine()
+	if eng == nil {
+		c.removePending(key, txnID, msg)
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	if _, err := eng.Enqueue(ctx, ev); err != nil {
 		c.removePending(key, txnID, msg)
 		c.queueSendFailureNotice(ev, reliability.JobDead, err)
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixQueueFailed, nil))

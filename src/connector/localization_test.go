@@ -228,7 +228,7 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 	if err := sendDecisionPortalMessage(t, tb, client, portal, "$alle:test", "ALLE"); err == nil {
 		t.Fatal("localized answer should be consumed locally")
 	}
-	devices, err := client.Engine.OMEMODevices(tb.ctx)
+	devices, err := client.getEngine().OMEMODevices(tb.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

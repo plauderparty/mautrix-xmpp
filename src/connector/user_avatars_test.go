@@ -215,8 +215,8 @@ func TestMatrixProfileAvatarSyncsAllLoginsAndMatrixWins(t *testing.T) {
 	conn2 := newTestEngineConnection()
 	// Start both with a stale XMPP-side avatar: Matrix must overwrite it on
 	// initial reconciliation.
-	first.Engine = newEngineForTest(tb, first, conn1)
-	second.Engine = newEngineForTest(tb, second, conn2)
+	first.setEngine(newEngineForTest(tb, first, conn1))
+	second.setEngine(newEngineForTest(tb, second, conn2))
 	server1 := newConnectorAvatarServer(conn1)
 	server2 := newConnectorAvatarServer(conn2)
 	server1.vcardData = externalAvatar
@@ -320,19 +320,19 @@ func TestMatrixProfileAvatarSyncsAllLoginsAndMatrixWins(t *testing.T) {
 
 func newEngineForTest(tb *testBridge, client *XMPPClient, conn *testEngineConnection) *engine.Engine {
 	tb.t.Helper()
-	client.Engine = engine.New(engine.Config{
+	client.setEngine(engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
 		AutoReceipts: true, OutboundTimeout: time.Second,
 		MAMPageSize: 10, AllowPrivateHTTP: true,
-	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
-	return client.Engine
+	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop()))
+	return client.getEngine()
 }
 
 func TestContactAvatarPresenceUpdatesGhostAndGetUserInfo(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	conn := newTestEngineConnection()
-	client.Engine = newEngineForTest(tb, client, conn)
+	client.setEngine(newEngineForTest(tb, client, conn))
 	server := newConnectorAvatarServer(conn)
 	avatar := connectorPNG(t)
 	server.mu.Lock()

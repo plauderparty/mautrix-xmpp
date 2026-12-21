@@ -177,8 +177,8 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		}
 	}
 	if ev.Chat.Kind == messaging.ChatDirect && isOwn {
-		if c.Engine != nil {
-			if err := c.Engine.AcceptContact(ctx, ev.Chat.Peer); err != nil {
+		if eng := c.getEngine(); eng != nil {
+			if err := eng.AcceptContact(ctx, ev.Chat.Peer); err != nil {
 				return fmt.Errorf("accept XMPP contact after own direct message: %w", err)
 			}
 		}

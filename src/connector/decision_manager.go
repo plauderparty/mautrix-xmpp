@@ -119,7 +119,7 @@ func (m *decisionManager) scopesForChat(account string, chat messaging.Chat) []s
 
 func (m *decisionManager) clientForAccount(user *bridgev2.User, account string) *XMPPClient {
 	for _, client := range omemoClients(user) {
-		if client.Account.Bare().String() == account && client.Engine != nil {
+		if client.Account.Bare().String() == account && client.getEngine() != nil {
 			return client
 		}
 	}

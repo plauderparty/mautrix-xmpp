@@ -106,7 +106,11 @@ func (c *Connector) commandPresence(ce *commands.Event) {
 	lang := c.effectiveLanguageForUser(ce.Ctx, ce.User)
 	var lines []string
 	for _, client := range clients {
-		summary := client.Engine.Presence(contact)
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		summary := eng.Presence(contact)
 		prefix := c.text(ce.Ctx, ce.User, i18n.KeyPresencePrefix, i18n.Params{
 			"account": client.Account.Bare().String(),
 			"peer":    contact.String(),

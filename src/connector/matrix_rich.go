@@ -29,7 +29,7 @@ var (
 )
 
 func (c *XMPPClient) readyForSend(ctx context.Context, portal *bridgev2.Portal) (messaging.Chat, error) {
-	if !c.loggedIn.Load() || c.Engine == nil {
+	if !c.loggedIn.Load() || c.getEngine() == nil {
 		return messaging.Chat{}, bridgev2.ErrNotLoggedIn
 	}
 	chat, err := parsePortalID(portal.ID)
@@ -51,7 +51,11 @@ func (c *XMPPClient) enqueueControl(ctx context.Context, chat messaging.Chat, ev
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	if _, err := c.Engine.Enqueue(ctx, ev); err != nil {
+	eng := c.getEngine()
+	if eng == nil {
+		return bridgev2.ErrNotLoggedIn
+	}
+	if _, err := eng.Enqueue(ctx, ev); err != nil {
 		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixQueueUpdate, nil))
 	}
 	return nil
@@ -254,12 +258,13 @@ func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 	if err != nil {
 		return err
 	}
-	if c.Engine == nil {
+	eng := c.getEngine()
+	if eng == nil {
 		return nil
 	}
 	// Chat states are advisory and must never enter the durable outbox: an old
 	// composing stanza replayed after reconnect would be actively misleading.
-	return c.Engine.SendTyping(ctx, chat, msg.IsTyping)
+	return eng.SendTyping(ctx, chat, msg.IsTyping)
 }
 
 // handleMatrixMedia downloads Matrix media and rehosts it via XEP-0363.
@@ -298,7 +303,11 @@ func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.Matrix
 	if mimeType == "" {
 		mimeType = http.DetectContentType(data)
 	}
-	attachment, err := c.Engine.PrepareOutboundMedia(ctx, chat, filename, mimeType, data)
+	eng := c.getEngine()
+	if eng == nil {
+		return nil, bridgev2.ErrNotLoggedIn
+	}
+	attachment, err := eng.PrepareOutboundMedia(ctx, chat, filename, mimeType, data)
 	if err != nil {
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixUploadFailed, nil))
 	}
@@ -334,7 +343,7 @@ func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.Matrix
 			OriginID: c.originID(chat, "matrix-caption", "", eventID),
 		}
 		if captionEv.Body != "" {
-			if _, queueErr := c.Engine.Enqueue(ctx, captionEv); queueErr != nil {
+			if _, queueErr := eng.Enqueue(ctx, captionEv); queueErr != nil {
 				if c.UserLogin != nil {
 					c.UserLogin.Log.Warn().Err(queueErr).Str("origin_id", captionEv.OriginID).Msg("Failed to queue XMPP media caption")
 				}
@@ -407,7 +416,11 @@ func (c *XMPPClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.Mat
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	if err := c.Engine.SetMUCName(runCtx, chat.Peer, msg.Content.Name); err != nil {
+	eng := c.getEngine()
+	if eng == nil {
+		return false, bridgev2.ErrNotLoggedIn
+	}
+	if err := eng.SetMUCName(runCtx, chat.Peer, msg.Content.Name); err != nil {
 		return false, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixRoomNameFailed, nil))
 	}
 	return true, nil

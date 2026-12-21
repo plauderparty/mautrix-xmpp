@@ -586,14 +586,18 @@ func (c *Connector) applyMatrixProfileAvatarToLogins(ctx context.Context, mxid i
 			continue
 		}
 		client, ok := login.Client.(*XMPPClient)
-		if !ok || client == nil || client.Engine == nil || client.purging.Load() {
+		if !ok || client == nil || client.purging.Load() {
+			continue
+		}
+		eng := client.getEngine()
+		if eng == nil {
 			continue
 		}
 		if remove {
-			if err := client.Engine.ClearOwnAvatar(ctx); err != nil {
+			if err := eng.ClearOwnAvatar(ctx); err != nil {
 				login.Log.Debug().Err(err).Msg("Failed to queue XMPP avatar removal")
 			}
-		} else if err := client.Engine.SetOwnAvatar(ctx, state.Data, state.MIMEType); err != nil {
+		} else if err := eng.SetOwnAvatar(ctx, state.Data, state.MIMEType); err != nil {
 			login.Log.Warn().Err(err).Msg("Failed to queue XMPP avatar update")
 		}
 		if !doublePuppet {
@@ -606,7 +610,11 @@ func (c *Connector) applyMatrixProfileAvatarToLogins(ctx context.Context, mxid i
 // generic set-profile command and provisioning API. Matrix profile sync
 // remains the automatic source; this is an explicit per-login override.
 func (c *XMPPClient) UpdateProfile(ctx context.Context, params *bridgev2.ProfileUpdateParams) error {
-	if c == nil || c.Engine == nil || c.Main == nil || c.Main.br == nil {
+	if c == nil || c.Main == nil || c.Main.br == nil {
+		return bridgev2.ErrNotLoggedIn
+	}
+	eng := c.getEngine()
+	if eng == nil {
 		return bridgev2.ErrNotLoggedIn
 	}
 	if params == nil || (params.Avatar == nil && params.Name == nil) {
@@ -619,7 +627,7 @@ func (c *XMPPClient) UpdateProfile(ctx context.Context, params *bridgev2.Profile
 		return nil
 	}
 	if *params.Avatar == "" {
-		if err := c.Engine.ClearOwnAvatar(ctx); err != nil {
+		if err := eng.ClearOwnAvatar(ctx); err != nil {
 			return bridgev2.WrapErrorInStatus(err)
 		}
 		return nil
@@ -632,7 +640,7 @@ func (c *XMPPClient) UpdateProfile(ctx context.Context, params *bridgev2.Profile
 	if err := xmppwire.ValidateAvatarImage(data, mimeType); err != nil {
 		return bridgev2.RespError(mautrix.MBadJSON.WithMessage("avatar must be a PNG, JPEG, GIF or WebP image up to 1 MiB"))
 	}
-	if err := c.Engine.SetOwnAvatar(ctx, data, mimeType); err != nil {
+	if err := eng.SetOwnAvatar(ctx, data, mimeType); err != nil {
 		return bridgev2.WrapErrorInStatus(err)
 	}
 	return nil

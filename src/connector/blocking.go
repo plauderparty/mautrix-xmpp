@@ -48,13 +48,14 @@ func (c *XMPPClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.Ma
 	if chat.Kind != messaging.ChatDirect {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyBlockDirectOnly, nil)))
 	}
-	if c.Engine == nil || !c.loggedIn.Load() {
+	eng := c.getEngine()
+	if eng == nil || !c.loggedIn.Load() {
 		return bridgev2.ErrNotLoggedIn
 	}
 	if msg.Content.ReportSpam {
 		c.UserLogin.Log.Debug().Str("jid", chat.Peer.String()).Msg("Ignoring unsupported XMPP spam reporting flag; blocking user locally")
 	}
-	if err := c.Engine.SetBlocked(ctx, chat.Peer.Bare(), msg.Content.Block); err != nil {
+	if err := eng.SetBlocked(ctx, chat.Peer.Bare(), msg.Content.Block); err != nil {
 		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockUpdateFailed, nil))
 	}
 	// bridgev2 records the raw requested value after this handler returns. If
@@ -81,8 +82,8 @@ func (c *XMPPClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *
 	if chat.Kind != messaging.ChatDirect {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyBlockRequestDirectOnly, nil)))
 	}
-	if c.Engine != nil {
-		if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
+	if eng := c.getEngine(); eng != nil {
+		if err := eng.AcceptContact(ctx, chat.Peer); err != nil {
 			return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockAcceptFailed, nil))
 		}
 	}
@@ -142,7 +143,11 @@ func (c *XMPPClient) enqueueBlockUpdate(run func()) {
 func (c *XMPPClient) refreshBlockedPortal(peer identity.JID, requested bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	effective, err := c.Engine.IsBlocked(ctx, peer.Bare())
+	eng := c.getEngine()
+	if eng == nil {
+		return
+	}
+	effective, err := eng.IsBlocked(ctx, peer.Bare())
 	if err != nil {
 		if c.UserLogin != nil {
 			c.UserLogin.Log.Warn().Err(err).Str("jid", peer.String()).Msg("Failed to compute effective XMPP block state")
@@ -226,8 +231,8 @@ func (c *XMPPClient) applyBlocklistChanges(changes []engine.BlockChange) {
 			continue
 		}
 		effective := false
-		if c.Engine != nil {
-			effective, err = c.Engine.IsBlocked(ctx, peer)
+		if eng := c.getEngine(); eng != nil {
+			effective, err = eng.IsBlocked(ctx, peer)
 			if err != nil {
 				c.UserLogin.Log.Warn().Err(err).Str("jid", peer.String()).Msg("Failed to compute effective XMPP block state")
 				continue
@@ -390,25 +395,27 @@ func (c *XMPPClient) queueChatInfoChange(key networkid.PortalKey, info *bridgev2
 }
 
 func (c *XMPPClient) acceptDirectContact(ctx context.Context, chat messaging.Chat) error {
-	if chat.Kind != messaging.ChatDirect || c.Engine == nil {
+	eng := c.getEngine()
+	if chat.Kind != messaging.ChatDirect || eng == nil {
 		return nil
 	}
-	if err := c.Engine.AcceptContact(ctx, chat.Peer); err != nil {
+	if err := eng.AcceptContact(ctx, chat.Peer); err != nil {
 		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockAcceptFailed, nil))
 	}
 	return nil
 }
 
 func (c *XMPPClient) checkChatNotBlocked(ctx context.Context, chat messaging.Chat) error {
-	if c.Engine == nil || (chat.Kind != messaging.ChatDirect && chat.Kind != messaging.ChatPM) {
+	eng := c.getEngine()
+	if eng == nil || (chat.Kind != messaging.ChatDirect && chat.Kind != messaging.ChatPM) {
 		return nil
 	}
 	var blocked bool
 	var err error
 	if chat.Kind == messaging.ChatDirect {
-		blocked, err = c.Engine.IsBlocked(ctx, chat.Peer.Bare())
+		blocked, err = eng.IsBlocked(ctx, chat.Peer.Bare())
 	} else {
-		blocked, err = c.Engine.PrivateChatBlocked(ctx, chat)
+		blocked, err = eng.PrivateChatBlocked(ctx, chat)
 	}
 	if err != nil {
 		return bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyBlockCheckFailed, nil))
@@ -420,26 +427,27 @@ func (c *XMPPClient) checkChatNotBlocked(ctx context.Context, chat messaging.Cha
 }
 
 func (c *XMPPClient) eventDirectBlocked(ctx context.Context, ev *messaging.Event) (bool, error) {
-	if c.Engine == nil || ev == nil {
+	eng := c.getEngine()
+	if eng == nil || ev == nil {
 		return false, nil
 	}
 	if ev.Chat.Kind == messaging.ChatPM {
 		if ev.DisclosedRealJID != nil && !ev.DisclosedRealJID.IsZero() {
-			return c.Engine.IsBlocked(ctx, *ev.DisclosedRealJID)
+			return eng.IsBlocked(ctx, *ev.DisclosedRealJID)
 		}
-		return c.Engine.PrivateChatBlocked(ctx, ev.Chat)
+		return eng.PrivateChatBlocked(ctx, ev.Chat)
 	}
 	if ev.Chat.Kind != messaging.ChatDirect {
 		return false, nil
 	}
-	blocked, err := c.Engine.IsBlocked(ctx, ev.Chat.Peer.Bare())
+	blocked, err := eng.IsBlocked(ctx, ev.Chat.Peer.Bare())
 	if err != nil || blocked {
 		return blocked, err
 	}
 	if !ev.Sender.IsZero() && !ev.Sender.Bare().EqualBare(c.Account) {
 		sender := ev.Sender.Bare()
 		sender.Resource = ev.SenderResource
-		blocked, err = c.Engine.IsBlocked(ctx, sender)
+		blocked, err = eng.IsBlocked(ctx, sender)
 	}
 	return blocked, err
 }

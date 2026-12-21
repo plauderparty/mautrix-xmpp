@@ -560,7 +560,7 @@ func (e *Engine) notifyBlockChanges(ctx context.Context, changes []BlockChange) 
 	}
 	if len(changes) == 1 {
 		change := changes[0]
-		e.log.Info().Str("jid", change.JID.String()).Bool("blocked", change.Blocked).Str("source", change.Source).Msg("XMPP block entry changed")
+		e.log.Debug().Str("jid", change.JID.String()).Bool("blocked", change.Blocked).Str("source", change.Source).Msg("XMPP block entry changed")
 	} else {
 		added, removed := 0, 0
 		for _, change := range changes {
@@ -570,7 +570,7 @@ func (e *Engine) notifyBlockChanges(ctx context.Context, changes []BlockChange) 
 				removed++
 			}
 		}
-		e.log.Info().Int("added", added).Int("removed", removed).Str("source", changes[0].Source).Msg("XMPP block entries changed")
+		e.log.Debug().Int("added", added).Int("removed", removed).Str("source", changes[0].Source).Msg("XMPP block entries changed")
 	}
 	sink, ok := e.sink.(BlocklistSink)
 	if !ok {

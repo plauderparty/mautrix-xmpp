@@ -125,6 +125,7 @@ func (c *XMPPClient) handleBlockedSendResult(ctx context.Context, result sendRes
 		// a second failure status for the redacted Matrix event.
 		pending.msg.RemovePending(pending.txnID)
 	}
+	c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("job_id", rec.JobID).Str("portal", rec.Portal).Bool("existing_snapshot", pending == nil).Msg("Stored blocked OMEMO message for decision")
 	c.queueBlockedSendPresentation(*rec, ev, result.err)
 	return true
 }
@@ -171,6 +172,7 @@ func (c *XMPPClient) presentBlockedDecision(ctx context.Context, ev *messaging.E
 	if !ok {
 		return false
 	}
+	c.UserLogin.Log.Debug().Str("origin_id", ev.OriginID).Str("portal", ev.Chat.PortalID()).Str("prompt_room", string(room)).Msg("Presented OMEMO decision for blocked message")
 	portal, err := c.Main.br.GetExistingPortalByKey(ctx, portalKey(c.UserLogin.ID, ev.Chat))
 	if err == nil && portal != nil && portal.MXID != "" && portal.MXID != room {
 		body := c.text(ctx, i18n.KeySendOMEMOReplayPortalPointer, nil)
@@ -228,6 +230,7 @@ func (c *XMPPClient) redactBlockedSend(ctx context.Context, rec *store.BlockedSe
 					}
 				}
 				rec.Redacted = true
+				c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("matrix_event_id", rec.MatrixEventID).Msg("Redacted blocked Matrix message")
 				return nil
 			}
 			lastErr = err
@@ -478,6 +481,7 @@ func (c *XMPPClient) replayBlockedSend(ctx context.Context, rec *store.BlockedSe
 	if err := c.queueRemoteEvent(msg); err != nil {
 		return fmt.Errorf("queue replayed Matrix message: %w", err)
 	}
+	c.UserLogin.Log.Debug().Str("origin_id", rec.OriginID).Str("portal", rec.Portal).Msg("Replayed blocked Matrix message")
 	if c.Main != nil && c.Main.Store != nil {
 		if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), chat.PortalID(), rec.OriginID, c.Account.Bare().String(), string(bridgeID)); err != nil {
 			c.UserLogin.Log.Warn().Err(err).Str("origin_id", rec.OriginID).Msg("Failed to store replayed message reference")

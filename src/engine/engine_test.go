@@ -1292,3 +1292,37 @@ func TestInboundLogsDoNotContainMessageBodies(t *testing.T) {
 		t.Fatal("message body appeared in logs")
 	}
 }
+
+func TestInfoLogsAreQuietAndExcludeMessageContent(t *testing.T) {
+	conn := newFakeConn()
+	var logs lockedBuffer
+	log := zerolog.New(&logs).Level(zerolog.InfoLevel)
+	store := reliability.NewMemoryStore()
+	e := New(Config{
+		Account: account, AutoReceipts: true,
+		Reconnect:     reliability.BackoffConfig{Base: time.Millisecond, Max: time.Millisecond},
+		ClaimInterval: time.Millisecond, Now: time.Now, RandomFloat: func() float64 { return 0.5 },
+	}, &fakeDialer{conns: []Connection{conn}}, store, newSink(), log)
+	startEngine(t, e)
+	waitConnected(t, e)
+	jobID, err := e.Enqueue(context.Background(), &messaging.Event{
+		Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(peer),
+		Sender: account, OriginID: "info-quiet", Body: "info-secret-body", Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "message sent", func() bool {
+		job, err := store.Get(context.Background(), jobID)
+		return err == nil && job.State == reliability.JobSent
+	})
+	output := logs.String()
+	if !strings.Contains(output, "Connected XMPP account") {
+		t.Fatalf("info log missing connection lifecycle: %s", output)
+	}
+	for _, forbidden := range []string{"info-secret-body", "Queued XMPP outbox job", "Sending XMPP outbox job", "Prepared outbound XMPP message"} {
+		if strings.Contains(output, forbidden) {
+			t.Fatalf("info log contained %q: %s", forbidden, output)
+		}
+	}
+}

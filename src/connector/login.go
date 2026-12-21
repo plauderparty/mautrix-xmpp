@@ -128,8 +128,10 @@ func (p *passwordLogin) SubmitUserInput(ctx context.Context, input map[string]st
 		probe = p.conn.probeXMPPFunc
 	}
 	if err := probe(ctx, account.String(), password); err != nil {
+		// Never log the raw probe error: servers may echo credentials or
+		// private identifiers in their failure text.
 		if p.conn.br != nil {
-			p.conn.br.Log.Warn().Err(err).Str("account", account.String()).Msg("XMPP login probe failed")
+			p.conn.br.Log.Warn().Str("account", account.String()).Msg("XMPP login probe failed")
 		}
 		// Do not return the underlying error verbatim: servers sometimes echo
 		// the attempted username and clients may display the text to others.

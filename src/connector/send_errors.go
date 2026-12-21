@@ -124,6 +124,7 @@ func (c *XMPPClient) deliverSendFailureNotice(ev *messaging.Event, state reliabi
 	if c.UserLogin == nil || c.Main == nil || c.Main.br == nil {
 		return
 	}
+	c.UserLogin.Log.Debug().Str("origin_id", ev.OriginID).Str("portal", ev.Chat.PortalID()).Str("state", string(state)).Str("failure_kind", string(engine.ClassifySendFailure(cause))).Msg("Delivering XMPP send failure notice")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if engine.ClassifySendFailure(cause) == engine.SendFailureOMEMOTrust {

@@ -746,7 +746,8 @@ func (e *Engine) bootstrapOMEMOLocked(ctx context.Context, notify bool) error {
 	}
 	rec.Revision = rev
 	signalChannel(e.deferredWake)
-	e.log.Info().Str("account", accountJID.String()).Uint32("device_id", acct.DeviceID).Msg("OMEMO enabled")
+	e.log.Info().Msg("OMEMO enabled")
+	e.log.Debug().Str("account", accountJID.String()).Uint32("device_id", acct.DeviceID).Msg("OMEMO account state published")
 	return nil
 }
 

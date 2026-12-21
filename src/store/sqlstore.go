@@ -20,6 +20,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 )
 
 //go:embed schema.sql schema_v2.sql schema_v3.sql

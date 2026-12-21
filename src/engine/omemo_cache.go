@@ -108,6 +108,7 @@ func (e *Engine) invalidateCachedLegacyDevices(jid identity.JID) {
 // contacts do not trigger an OMEMO 2 lookup on every send.
 func (e *Engine) omemoFetchDevicesCached(ctx context.Context, jid identity.JID) ([]xmppwire.OMEMODevice, error) {
 	if devices, ok := e.cachedOMEMODevices(jid); ok {
+		e.log.Debug().Str("jid", jid.Bare().String()).Int("devices", len(devices)).Msg("Using cached OMEMO device list")
 		return devices, nil
 	}
 	start := time.Now()
@@ -122,6 +123,7 @@ func (e *Engine) omemoFetchDevicesCached(ctx context.Context, jid identity.JID) 
 
 func (e *Engine) omemoFetchLegacyDevicesCached(ctx context.Context, jid identity.JID) ([]uint32, error) {
 	if devices, ok := e.cachedLegacyDevices(jid); ok {
+		e.log.Debug().Str("jid", jid.Bare().String()).Int("devices", len(devices)).Msg("Using cached legacy OMEMO device list")
 		return devices, nil
 	}
 	start := time.Now()

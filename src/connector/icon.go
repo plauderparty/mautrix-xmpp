@@ -104,7 +104,7 @@ func (s *networkIconSyncer) syncNetworkIcon(ctx context.Context, data []byte) id
 			s.log.Warn().Err(err).Msg("Failed to upload network icon; keeping previous icon")
 		} else {
 			icon = uploaded
-			s.log.Info().Str("mxc", string(icon)).Msg("Uploaded network icon")
+			s.log.Debug().Str("mxc", string(icon)).Msg("Uploaded network icon")
 			s.saveRecord(ctx, networkIconRecord{SourceHash: sourceHash, MXC: icon})
 		}
 	}
@@ -115,7 +115,7 @@ func (s *networkIconSyncer) syncNetworkIcon(ctx context.Context, data []byte) id
 		if err := s.setBotAvatar(ctx, icon); err != nil {
 			s.log.Warn().Err(err).Str("mxc", string(icon)).Msg("Failed to update bridge bot avatar from network icon")
 		} else {
-			s.log.Info().Str("mxc", string(icon)).Msg("Updated bridge bot avatar from network icon")
+			s.log.Debug().Str("mxc", string(icon)).Msg("Updated bridge bot avatar from network icon")
 		}
 	}
 	s.syncSpaces(ctx, icon)

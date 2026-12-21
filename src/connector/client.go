@@ -23,6 +23,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/client"
 )
 
@@ -298,7 +299,7 @@ func (c *XMPPClient) HandleConnectionState(ctx context.Context, state engine.Sta
 		c.connected.Store(false)
 		bs.StateEvent = status.StateTransientDisconnect
 		if err != nil {
-			bs.Message = err.Error()
+			bs.Message = logsafe.Redact(err.Error())
 		}
 	case engine.StateBadCredentials:
 		c.connected.Store(false)

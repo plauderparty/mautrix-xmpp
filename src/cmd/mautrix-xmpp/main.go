@@ -6,6 +6,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/matrix/mxmain"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector"
+	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 )
 
 var (

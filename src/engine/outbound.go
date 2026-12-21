@@ -71,6 +71,7 @@ func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 }
 
 func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliability.Job) {
+	e.log.Debug().Str("job_id", job.ID).Str("kind", job.Kind).Str("portal", job.Portal).Int("attempt", job.Attempts).Msg("Sending XMPP outbox job")
 	var event messaging.Event
 	if err := json.Unmarshal(job.Payload, &event); err != nil {
 		e.finishJob(job, &event, reliability.JobDead, fmt.Errorf("invalid outbox payload: %w", err))

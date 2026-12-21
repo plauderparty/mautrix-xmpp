@@ -28,6 +28,7 @@ import (
 	"mellium.im/xmpp/stream"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )

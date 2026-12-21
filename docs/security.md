@@ -34,7 +34,7 @@ File URLs are validated and restricted to configured schemes; the bridge does no
 
 ## Logging
 
-Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. URL paths, credentials, query strings and fragments are removed from transport errors before they are logged or returned. Debug logging can enable identifiers and error text. Operational metrics contain counts and latencies, not content.
+Message bodies, passwords, tokens and full stanza payloads are excluded from logs by default. URL paths, credentials, query strings and fragments are removed from transport errors before they are logged or returned. A centralized log redactor additionally replaces credential, token, password, secret, key and signature assignments (for example `client-key=...`) with placeholders such as `<client-key>`, `<token>` or `<password>` before any error field is serialized. Info logging is limited to lifecycle and operational transitions; detailed identifiers and diagnostics are logged only at debug level. Operational metrics contain counts and latencies, not content.
 
 ## Stored data
 

@@ -16,6 +16,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
@@ -499,6 +500,7 @@ func (e *Engine) Enqueue(ctx context.Context, event *messaging.Event) (string, e
 	if err := e.store.EnqueueWithEcho(ctx, job, e.cfg.Account, event.Chat.PortalID(), event.OriginID); err != nil {
 		return "", fmt.Errorf("persist outbox job: %w", err)
 	}
+	e.log.Debug().Str("job_id", job.ID).Str("kind", string(event.Kind)).Str("portal", event.Chat.PortalID()).Msg("Queued XMPP outbox job")
 	e.signal()
 	return job.ID, nil
 }

@@ -52,10 +52,6 @@ func (p *passwordLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) 
 
 func (p *passwordLogin) Cancel() {}
 
-func passwordStep() *bridgev2.LoginStep {
-	return passwordStepFor(string(i18n.English))
-}
-
 func passwordStepFor(lang string) *bridgev2.LoginStep {
 	l := i18n.Default()
 	return &bridgev2.LoginStep{

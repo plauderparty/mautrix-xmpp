@@ -60,8 +60,7 @@ func TestSQLOMEMOAccountLifecycleAndNoticeState(t *testing.T) {
 	loaded.Revision = rev
 	loaded.Generation = 2
 	loaded.Notice = omemo.NoticePending
-	rev, err = s.SaveOMEMOAccount(ctx, *loaded, rev)
-	if err != nil {
+	if _, err := s.SaveOMEMOAccount(ctx, *loaded, rev); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _ = s.LoadOMEMOAccount(ctx, acct)

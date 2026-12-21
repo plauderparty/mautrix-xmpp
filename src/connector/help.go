@@ -353,20 +353,12 @@ func formatHelpHeaderWith(l *i18n.Localizer, lang, prefix string, inManagementRo
 	return b.String()
 }
 
-func formatHelpHeader(prefix string, inManagementRoom, inPortal bool) string {
-	return formatHelpHeaderWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal)
-}
-
 func formatHelpCommandLineWith(l *i18n.Localizer, lang string, command *helpCommandInfo) string {
 	summary := localizedHelpSummary(l, lang, command)
 	if command.Args == "" {
 		return fmt.Sprintf("**%s** - %s\n", command.Name, summary)
 	}
 	return fmt.Sprintf("**%s** %s - %s\n", command.Name, command.Args, summary)
-}
-
-func formatHelpCommandLine(command *helpCommandInfo) string {
-	return formatHelpCommandLineWith(i18n.Default(), string(i18n.English), command)
 }
 
 func formatUserHelpWith(l *i18n.Localizer, lang, prefix string, inManagementRoom, inPortal bool) string {
@@ -420,20 +412,12 @@ func formatCommandHelpWith(l *i18n.Localizer, lang, prefix string, inManagementR
 	return b.String()
 }
 
-func formatCommandHelp(prefix string, inManagementRoom, inPortal bool, command *helpCommandInfo) string {
-	return formatCommandHelpWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal, command)
-}
-
 func isManagementRoom(roomID, managementRoom id.RoomID) bool {
 	return roomID != "" && roomID == managementRoom
 }
 
 func (c *Connector) renderUserHelpForLanguage(lang string, roomID, managementRoom id.RoomID, inPortal bool) string {
 	return formatUserHelpWith(c.localizer(), c.renderingLanguage(lang), c.commandPrefix(), isManagementRoom(roomID, managementRoom), inPortal)
-}
-
-func (c *Connector) renderUserHelp(roomID, managementRoom id.RoomID, inPortal bool) string {
-	return c.renderUserHelpForLanguage(string(c.defaultLanguage()), roomID, managementRoom, inPortal)
 }
 
 func helpCommandNameFromFrameworkLine(line string) (string, bool) {

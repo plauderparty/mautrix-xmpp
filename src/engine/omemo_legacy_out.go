@@ -38,7 +38,7 @@ func omemoLegacyUntrustedError(devices []legacyRecipient) error {
 // authenticates only the payload, so only plain text bodies are supported.
 // Encrypted attachments use their XEP-0454 aesgcm:// URL as that body; no OOB
 // element is emitted outside the encrypted payload.
-func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, rec *omemo.StoredAccount, encryptedChat bool, peerDevices []uint32) (*xmppwire.Element, bool, error) {
+func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, encryptedChat bool, peerDevices []uint32) (*xmppwire.Element, bool, error) {
 	store, ok := e.omemoInfra()
 	if !ok {
 		return nil, false, nil
@@ -72,7 +72,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 
 	var acct *omemo.Account
 	e.omemoMu.Lock()
-	rec, err = store.LoadOMEMOAccount(ctx, e.cfg.Account)
+	rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 	if err != nil {
 		e.omemoMu.Unlock()
 		return nil, true, err

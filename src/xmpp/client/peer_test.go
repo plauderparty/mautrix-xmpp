@@ -135,7 +135,6 @@ type scriptedXMPPServer struct {
 	answerPings   bool
 	savedStreamID string
 	resumed       bool
-	lastResumeH   uint64
 	serverClosed  atomic.Bool
 }
 

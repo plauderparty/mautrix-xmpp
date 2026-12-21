@@ -205,17 +205,6 @@ func (c *Connector) errorText(ctx context.Context, user *bridgev2.User, err erro
 	return err.Error()
 }
 
-func (c *XMPPClient) errorText(ctx context.Context, err error) string {
-	var user *bridgev2.User
-	if c.UserLogin != nil {
-		user = c.UserLogin.User
-	}
-	if c.Main == nil {
-		return err.Error()
-	}
-	return c.Main.errorText(ctx, user, err)
-}
-
 func (c *Connector) languageNames(lang string) string {
 	l := c.localizer()
 	entries := make([]string, 0, len(l.Supported()))

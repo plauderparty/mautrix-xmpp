@@ -284,7 +284,7 @@ func (r *Ratchet) storeSkipped(dh, key []byte, n uint32) {
 	}
 }
 
-func (r *Ratchet) decryptWithMessageKey(authenticated []byte, message OMEMOMessage, messageKey, associatedData []byte) ([]byte, error) {
+func (r *Ratchet) decryptWithMessageKey(authenticated, messageKey, associatedData []byte) ([]byte, error) {
 	encKey, authKey, iv, err := deriveMessageAEAD(messageKey)
 	if err != nil {
 		return nil, err
@@ -305,7 +305,7 @@ func (r *Ratchet) decryptWithMessageKey(authenticated []byte, message OMEMOMessa
 	}
 	// The parsed message must match the exact authenticated bytes. Parse the
 	// authenticated inner bytes again instead of trusting an outer parse.
-	message, err = decodeOMEMOMessage(raw.Message)
+	message, err := decodeOMEMOMessage(raw.Message)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +339,7 @@ func (r *Ratchet) decryptMessage(authenticated, associatedData []byte) ([]byte, 
 
 	if idx := next.findSkipped(message.DHPub, message.N); idx >= 0 {
 		key := append([]byte(nil), next.Skipped[idx].Key...)
-		plaintext, err := next.decryptWithMessageKey(authenticated, message, key, associatedData)
+		plaintext, err := next.decryptWithMessageKey(authenticated, key, associatedData)
 		if err != nil {
 			return nil, err
 		}
@@ -397,6 +397,7 @@ func (r *Ratchet) decryptMessage(authenticated, associatedData []byte) ([]byte, 
 		if err != nil {
 			return nil, err
 		}
+		next.RootKey = root
 		next.DHr = append([]byte(nil), message.DHPub...)
 		next.CKr = ckr
 		next.Nr = 0
@@ -429,7 +430,7 @@ func (r *Ratchet) decryptMessage(authenticated, associatedData []byte) ([]byte, 
 		next.CKr = ck
 		next.Nr++
 	}
-	plaintext, err := next.decryptWithMessageKey(authenticated, message, messageKey, associatedData)
+	plaintext, err := next.decryptWithMessageKey(authenticated, messageKey, associatedData)
 	if err != nil {
 		return nil, err
 	}

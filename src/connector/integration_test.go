@@ -679,7 +679,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err := client.Engine.SetBlocked(tb.ctx, peer, true); err != nil {
 		t.Fatal(err)
 	}
-	waitBlocked := func(want bool) *bridgev2.Portal {
+	waitBlocked := func(want bool) {
 		t.Helper()
 		key := portalKey(client.UserLogin.ID, chat)
 		deadline := time.Now().Add(2 * time.Second)
@@ -688,11 +688,10 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 			if err == nil && stored.UserBlocked == want {
 				// Fetching through the bridge after the database update returns
 				// the completed cached value without racing the event worker.
-				portal, err := tb.bridge.GetPortalByKey(tb.ctx, key)
-				if err != nil {
+				if _, err := tb.bridge.GetPortalByKey(tb.ctx, key); err != nil {
 					t.Fatal(err)
 				}
-				return portal
+				return
 			}
 			if time.Now().After(deadline) {
 				t.Fatalf("portal UserBlocked did not become %v: %#v, %v", want, stored, err)
@@ -700,7 +699,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	fresh = waitBlocked(true)
+	waitBlocked(true)
 	// External pushes are delivered off the engine loop; wait for the notice
 	// before triggering the inverse change so the assertions are unambiguous.
 	waitForNoticeCount := beforeExternalNotice + 1
@@ -714,7 +713,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 	if err := client.Engine.SetBlocked(tb.ctx, peer, false); err != nil {
 		t.Fatal(err)
 	}
-	fresh = waitBlocked(false)
+	waitBlocked(false)
 	deadline = time.Now().Add(2 * time.Second)
 	for len(noticeBodies()) < waitForNoticeCount+1 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

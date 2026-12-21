@@ -318,13 +318,9 @@ func blocklistNoticeBody(account, jid identity.JID, blocked bool, source string)
 	return blocklistNoticeBodyForLanguage(string(i18n.English), account, jid, blocked, source)
 }
 
-// queueBlocklistNotice chains notice delivery behind the previous notice so
+// queueBlocklistNoticeFunc chains notice delivery behind the previous notice so
 // callbacks return immediately and messages remain in state-change order. Each
 // delivery is idempotent through its Matrix transaction ID.
-func (c *XMPPClient) queueBlocklistNotice(body string) {
-	c.queueBlocklistNoticeFunc(func() string { return body })
-}
-
 func (c *XMPPClient) queueBlocklistNoticeFunc(render func() string) {
 	done := make(chan struct{})
 	c.blockNoticeMu.Lock()

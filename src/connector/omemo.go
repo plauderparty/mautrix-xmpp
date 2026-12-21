@@ -548,10 +548,6 @@ func formatOMEMOChatModeForLanguage(lang, mode string) string {
 	}
 }
 
-func formatOMEMOChatMode(mode string) string {
-	return formatOMEMOChatModeForLanguage(string(i18n.English), mode)
-}
-
 func parseOMEMOChatMode(raw string) (string, bool) {
 	switch strings.ToLower(raw) {
 	case "auto", "automatic":

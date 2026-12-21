@@ -129,6 +129,37 @@ func TestAccountRoundTrip(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("failed replay changed ratchet state")
 	}
+
+	// XEP-0384 Double Ratchet: every DH turn must persist the advanced root
+	// key, otherwise the next root-key step derives the wrong chain and
+	// multi-turn conversations fail to decrypt.
+	for round := byte(0); round < 2; round++ {
+		_, bobKey3, err := EncryptContent([]byte{round}, &repeatReader{seed: 20 + round})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bobWire3, bobKex3, err := bob.EncryptKeyMaterial("alice@example.org", alice.DeviceID, bobKey3, now, &repeatReader{seed: 30 + round})
+		if err != nil {
+			t.Fatalf("round %d bob encrypt: %v", round, err)
+		}
+		aliceKey3, _, err := alice.DecryptKeyMaterial("bob@example.org", bob.DeviceID, bobWire3, bobKex3, bob.Identity.PublicKey(), now, &repeatReader{seed: 40 + round})
+		if err != nil || !bytes.Equal(aliceKey3, bobKey3) {
+			t.Fatalf("round %d alice decrypt: err=%v equal=%v", round, err, bytes.Equal(aliceKey3, bobKey3))
+		}
+
+		_, aliceKey3, err = EncryptContent([]byte{round + 10}, &repeatReader{seed: 50 + round})
+		if err != nil {
+			t.Fatal(err)
+		}
+		aliceWire3, aliceKex3, err := alice.EncryptKeyMaterial("bob@example.org", bob.DeviceID, aliceKey3, now, &repeatReader{seed: 60 + round})
+		if err != nil {
+			t.Fatalf("round %d alice encrypt: %v", round, err)
+		}
+		bobKey3, _, err = bob.DecryptKeyMaterial("alice@example.org", alice.DeviceID, aliceWire3, aliceKex3, alice.Identity.PublicKey(), now, &repeatReader{seed: 70 + round})
+		if err != nil || !bytes.Equal(bobKey3, aliceKey3) {
+			t.Fatalf("round %d bob decrypt: err=%v equal=%v", round, err, bytes.Equal(bobKey3, aliceKey3))
+		}
+	}
 }
 
 func TestSkippedKeysAndTamper(t *testing.T) {

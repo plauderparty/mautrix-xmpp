@@ -33,14 +33,6 @@ func Install() {
 	}
 }
 
-// Error returns a log-safe error string.
-func Error(err error) string {
-	if err == nil {
-		return ""
-	}
-	return Redact(err.Error())
-}
-
 // Redact removes credentials, keys, tokens and URL secrets from text while
 // keeping enough structure for debugging.
 func Redact(text string) string {

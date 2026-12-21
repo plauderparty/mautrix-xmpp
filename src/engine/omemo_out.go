@@ -236,7 +236,7 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	}
 	encryptedChat := plan.chatMode == omemo.ChatEncrypted
 	if plan.legacy() {
-		return e.prepareLegacyOMEMOSend(ctx, job, event, plan.rec, encryptedChat, plan.legacyDevices)
+		return e.prepareLegacyOMEMOSend(ctx, job, event, encryptedChat, plan.legacyDevices)
 	}
 	peerJID := event.Chat.Peer.Bare()
 	peerDevices := plan.peerDevices

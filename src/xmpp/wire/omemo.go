@@ -597,9 +597,7 @@ func pubSubItems(iq *Element, node string) ([]*Element, error) {
 		if items.Attr("node") != node {
 			continue
 		}
-		for _, item := range items.ChildrenNamed(NSPubSub, "item") {
-			found = append(found, item)
-		}
+		found = append(found, items.ChildrenNamed(NSPubSub, "item")...)
 	}
 	return found, nil
 }

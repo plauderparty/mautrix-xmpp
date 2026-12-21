@@ -16,13 +16,17 @@ import (
 )
 
 var (
+	// ErrFetchForbidden reports a URL or resolved address rejected by SSRF policy.
 	ErrFetchForbidden = errors.New("attachment URL is not allowed")
-	ErrFetchTooLarge  = errors.New("attachment exceeds size limit")
-	ErrFetchFailed    = errors.New("attachment download failed")
+	// ErrFetchTooLarge reports a response exceeding the configured byte limit.
+	ErrFetchTooLarge = errors.New("attachment exceeds size limit")
+	// ErrFetchFailed reports a network or HTTP failure during retrieval.
+	ErrFetchFailed = errors.New("attachment download failed")
 )
 
 // FetchPolicy controls server-side retrieval of attachment URLs. The zero
-// value is strict: HTTPS only, no private/loopback addresses, 100 MiB cap.
+// value is strict: HTTPS only, no private/loopback/NAT64 addresses, no proxy,
+// 30-second timeout and 100 MiB cap. This is SSRF defence, not XMPP policy.
 type FetchPolicy struct {
 	AllowHTTP    bool
 	AllowPrivate bool
@@ -37,6 +41,8 @@ type Fetched struct {
 	MIMEType string
 }
 
+// Fetcher is a concurrency-safe attachment downloader with explicit SSRF
+// policy and no environment proxy handling.
 type Fetcher struct {
 	policy FetchPolicy
 	client *http.Client
@@ -88,16 +94,23 @@ func NewHTTPClient(policy FetchPolicy) *http.Client {
 			if err != nil {
 				return nil, fmt.Errorf("%w: resolve host", ErrFetchFailed)
 			}
+			attempted := 0
+			var lastDialErr error
 			for _, candidate := range ips {
 				if !policy.AllowPrivate && !allowedIP(candidate.IP) {
 					continue
 				}
+				attempted++
 				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
 				if err == nil {
 					return conn, nil
 				}
+				lastDialErr = err
 			}
-			return nil, fmt.Errorf("%w: no permitted address", ErrFetchForbidden)
+			if attempted == 0 {
+				return nil, fmt.Errorf("%w: no permitted address", ErrFetchForbidden)
+			}
+			return nil, fmt.Errorf("%w: connect destination: %v", ErrFetchFailed, lastDialErr)
 		},
 	}
 	return &http.Client{Transport: transport, Timeout: policy.Timeout}

@@ -126,11 +126,9 @@ type scriptedXMPPServer struct {
 	received      []peerNode
 	clientAcks    []uint64
 	authMethods   []string
-	authSentPlain bool
 	startTLSSeen  bool
 	smEnabled     bool
 	clientStanzas uint64
-	serverStanzas uint64
 	autoAck       bool
 	answerPings   bool
 	savedStreamID string
@@ -301,9 +299,6 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 	s.mu.Unlock()
 	authOK := method == "PLAIN"
 	if authOK {
-		s.mu.Lock()
-		s.authSentPlain = true
-		s.mu.Unlock()
 		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(node.Text))
 		if err != nil {
 			authOK = false
@@ -367,12 +362,9 @@ func (s *scriptedXMPPServer) handleResume(pc *peerConnection, node peerNode) {
 	s.mu.Lock()
 	s.signalLocked()
 	refused := s.cfg.refuseResume || node.attr("previd") == "" || node.attr("previd") != s.savedStreamID
-	streamID := ""
 	if !refused {
 		s.smEnabled = true
 		s.resumed = true
-		streamID = "stream-resumed"
-		s.savedStreamID = streamID
 	}
 	h := s.clientStanzas
 	s.mu.Unlock()
@@ -380,8 +372,8 @@ func (s *scriptedXMPPServer) handleResume(pc *peerConnection, node peerNode) {
 		_ = pc.writeString(`<failed xmlns='` + testNamespaceStreamManagement + `'><item-not-found xmlns='` + testNamespaceStanzas + `'/></failed>`)
 		return
 	}
-	_ = pc.writeString(fmt.Sprintf(`<resumed xmlns='%s' h='%d' previd='%s' id='%s'/>`,
-		testNamespaceStreamManagement, h, xmlEscape(node.attr("previd")), streamID))
+	_ = pc.writeString(fmt.Sprintf(`<resumed xmlns='%s' h='%d' previd='%s'/>`,
+		testNamespaceStreamManagement, h, xmlEscape(node.attr("previd"))))
 	if s.cfg.resumeRaw != "" {
 		s.sendStanza(s.cfg.resumeRaw)
 	}
@@ -536,9 +528,6 @@ func (s *scriptedXMPPServer) sendNonStanza(raw string) {
 func (s *scriptedXMPPServer) sendStanza(raw string) {
 	s.mu.Lock()
 	pc := s.active
-	if s.smEnabled {
-		s.serverStanzas++
-	}
 	s.mu.Unlock()
 	if pc != nil {
 		_ = pc.writeString(raw)

@@ -24,6 +24,9 @@ const MaxBlocklistItems = 4096
 type BlockingPush struct {
 	Block bool
 	JIDs  []identity.JID
+	// All is set for an empty <unblock/> notification, which XEP-0191 §3.5
+	// defines as a server-to-client signal that the entire list was cleared.
+	All bool
 }
 
 // BuildBlocklistGet requests the account's server-side block list.
@@ -46,11 +49,17 @@ func BuildUnblock(id string, jids []identity.JID) *wire.Element {
 func buildBlockingSet(id, action string, jids []identity.JID) *wire.Element {
 	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
 	container := wire.New(NSBlocking, action)
+	seen := make(map[string]struct{}, len(jids))
 	for _, jid := range jids {
 		if jid.IsZero() {
 			continue
 		}
-		container.Add(wire.New(NSBlocking, "item").SetAttr("jid", jid.String()))
+		normalized := jid.String()
+		if _, duplicate := seen[normalized]; duplicate {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		container.Add(wire.New(NSBlocking, "item").SetAttr("jid", normalized))
 	}
 	iq.Add(container)
 	return iq
@@ -100,6 +109,9 @@ func DecodeBlockingPush(iq *wire.Element) (push *BlockingPush, handled bool, err
 		return nil, true, err
 	}
 	if len(items) == 0 {
+		if action == "unblock" {
+			return &BlockingPush{Block: false, All: true}, true, nil
+		}
 		return nil, true, errors.New("blocking push contains no items")
 	}
 	return &BlockingPush{Block: action == "block", JIDs: items}, true, nil

@@ -138,13 +138,13 @@ func (a *Account) Validate() error {
 	if err := a.Identity.validate(); err != nil {
 		return err
 	}
-	if a.SignedPreKey == nil || !ValidDeviceID(a.SignedPreKey.ID) || len(a.SignedPreKey.Private) != 32 || len(a.SignedPreKey.Public) != 32 || len(a.SignedPreKey.Signature) != 64 {
+	if a.SignedPreKey == nil || !ValidDeviceID(a.SignedPreKey.ID) || len(a.SignedPreKey.Private) != 32 || len(a.SignedPreKey.Public) != 32 || len(a.SignedPreKey.Signature) != 64 || !x25519KeyPairMatches(a.SignedPreKey.Private, a.SignedPreKey.Public) {
 		return fmt.Errorf("%w: signed prekey", ErrMalformed)
 	}
 	if !verifySignedPreKey(a.Identity, a.SignedPreKey) {
 		return fmt.Errorf("%w: signed prekey signature", ErrMalformed)
 	}
-	if a.OldSignedPreKey != nil && (!ValidDeviceID(a.OldSignedPreKey.ID) || len(a.OldSignedPreKey.Private) != 32 || len(a.OldSignedPreKey.Public) != 32 || len(a.OldSignedPreKey.Signature) != 64 || !verifySignedPreKey(a.Identity, a.OldSignedPreKey)) {
+	if a.OldSignedPreKey != nil && (!ValidDeviceID(a.OldSignedPreKey.ID) || a.OldSignedPreKey.ID == a.SignedPreKey.ID || len(a.OldSignedPreKey.Private) != 32 || len(a.OldSignedPreKey.Public) != 32 || len(a.OldSignedPreKey.Signature) != 64 || !verifySignedPreKey(a.Identity, a.OldSignedPreKey) || !x25519KeyPairMatches(a.OldSignedPreKey.Private, a.OldSignedPreKey.Public)) {
 		return fmt.Errorf("%w: old signed prekey", ErrMalformed)
 	}
 	if len(a.PreKeys) > MaxPreKeys || a.NextPreKeyID == 0 || a.NextPreKeyID > 0x7fffffff {
@@ -152,7 +152,7 @@ func (a *Account) Validate() error {
 	}
 	seenPre := make(map[uint32]struct{}, len(a.PreKeys))
 	for _, pk := range a.PreKeys {
-		if pk == nil || !ValidDeviceID(pk.ID) || len(pk.Private) != 32 || len(pk.Public) != 32 {
+		if pk == nil || !ValidDeviceID(pk.ID) || len(pk.Private) != 32 || len(pk.Public) != 32 || !x25519KeyPairMatches(pk.Private, pk.Public) {
 			return fmt.Errorf("%w: prekey", ErrMalformed)
 		}
 		if _, ok := seenPre[pk.ID]; ok {
@@ -238,6 +238,11 @@ func UnmarshalAccount(data []byte) (*Account, error) {
 	return &acct, nil
 }
 
+func x25519KeyPairMatches(private, public []byte) bool {
+	derived, err := x25519Public(private)
+	return err == nil && constantTimeEqual(derived, public)
+}
+
 func (a *Account) generatePreKeys(count int, random io.Reader) error {
 	if random == nil {
 		random = rand.Reader
@@ -302,9 +307,13 @@ func (a *Account) RotateSignedPreKey(now time.Time, random io.Reader) error {
 	if random == nil {
 		random = rand.Reader
 	}
-	used := make(map[uint32]struct{}, len(a.PreKeys)+2)
+	used := make(map[uint32]struct{}, len(a.PreKeys)+4)
 	for _, pk := range a.PreKeys {
 		used[pk.ID] = struct{}{}
+	}
+	used[a.SignedPreKey.ID] = struct{}{}
+	if a.OldSignedPreKey != nil {
+		used[a.OldSignedPreKey.ID] = struct{}{}
 	}
 	id, err := nextUnusedID(&a.NextPreKeyID, used)
 	if err != nil {
@@ -417,11 +426,6 @@ func (a *Account) TrustAllowsOutbound(protocol, jid string, device uint32) (*Pee
 	default:
 		return peer, ErrUntrusted
 	}
-}
-
-// RemoveSession forgets a device's ratchet session.
-func (a *Account) RemoveSession(protocol, jid string, device uint32) {
-	delete(a.Sessions, sessionKey(protocol, jid, device))
 }
 
 // RemovePeer forgets one pinned peer device session and trust record.

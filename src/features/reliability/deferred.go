@@ -20,6 +20,7 @@ type DeferredInboundItem struct {
 	CreatedAt time.Time
 }
 
+// Validate checks required fields of a deferred inbound item.
 func (i DeferredInboundItem) Validate() error {
 	if i.ID == "" || i.Account.IsZero() || i.Portal == "" || len(i.Payload) == 0 {
 		return errors.New("deferred inbound item requires id, account, portal and payload")

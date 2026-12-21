@@ -581,9 +581,11 @@ func TestFetchMAMWithoutConnectionFails(t *testing.T) {
 func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	var uploaded []byte
 	var gotAuth, gotType string
+	sawEphemeral := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotType = r.Header.Get("Content-Type")
+		sawEphemeral = r.Header.Get("X-Slot-Only") != "" || r.Header.Get("X-Ephemeral") != ""
 		uploaded, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -607,6 +609,8 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 			query := xmppwire.New(xmppwire.NSDiscoInfo, "query")
 			query.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", xmppwire.NSHTTPUpload))
 			x := xmppwire.New(xmppwire.NSDataForm, "x").SetAttr("type", "result")
+			x.Add(xmppwire.New(xmppwire.NSDataForm, "field").SetAttr("var", "FORM_TYPE").
+				Add(xmppwire.WithText(xmppwire.NSDataForm, "value", xmppwire.NSHTTPUpload)))
 			x.Add(xmppwire.New(xmppwire.NSDataForm, "field").SetAttr("var", "max-file-size").
 				Add(xmppwire.WithText(xmppwire.NSDataForm, "value", "1024")))
 			query.Add(x)
@@ -616,7 +620,8 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 			slot := xmppwire.New(xmppwire.NSHTTPUpload, "slot")
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "put").SetAttr("url", server.URL+"/upload").
 				Add(xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "Bearer token").SetAttr("name", "Authorization"),
-					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "image/x-required").SetAttr("name", "Content-Type")))
+					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "image/x-required").SetAttr("name", "Content-Type"),
+					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "must-be-ignored").SetAttr("name", "X-Slot-Only")))
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "get").SetAttr("url", server.URL+"/get/file"))
 			reply.Add(slot)
 		default:
@@ -635,8 +640,8 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" || gotType != "image/x-required" {
-		t.Fatalf("upload result url=%q data=%q auth=%q type=%q", url, uploaded, gotAuth, gotType)
+	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" || gotType != "image/png" || sawEphemeral {
+		t.Fatalf("upload result url=%q data=%q auth=%q type=%q ephemeral=%v", url, uploaded, gotAuth, gotType, sawEphemeral)
 	}
 }
 

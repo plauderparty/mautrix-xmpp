@@ -9,12 +9,14 @@ import (
 	"strings"
 )
 
+// MaxAvatarBytes bounds decoded avatar data before any upload or media call.
 const MaxAvatarBytes = 1 << 20
 
 const roomAvatarHashField = "muc#roominfo_avatarhash"
 
 // DecodeRoomAvatarHash reads the XEP-0486 hash from a room disco#info result.
-// The hash is evidence of current content, not a security verification.
+// The hash is evidence of current content, not a security verification; the
+// downloaded bytes must still match it via ValidRoomAvatarHash.
 func DecodeRoomAvatarHash(iq *Element) (string, bool) {
 	if iq == nil {
 		return "", false
@@ -37,13 +39,15 @@ func DecodeRoomAvatarHash(iq *Element) (string, bool) {
 	return value, true
 }
 
+// BuildVCardGet requests the XEP-0054 vCard-temp of jid.
 func BuildVCardGet(jid, id string) *Element {
 	iq := New(NSClient, "iq").SetAttr("type", "get").SetAttr("id", id).SetAttr("to", jid)
 	iq.Add(New(NSVCard, "vCard"))
 	return iq
 }
 
-// DecodeVCardPhoto extracts a bounded, passive image from a vCard-temp result.
+// DecodeVCardPhoto extracts a bounded, passive image from a XEP-0054
+// vCard-temp result. Both declared and detected MIME types must be allowed.
 func DecodeVCardPhoto(iq *Element) ([]byte, string, error) {
 	if iq == nil {
 		return nil, "", errors.New("empty vCard response")
@@ -99,6 +103,7 @@ func passiveImageMIME(declared string, data []byte) bool {
 	return allowed(declared) && allowed(detected)
 }
 
+// ValidRoomAvatarHash checks data against the XEP-0486 SHA-1 avatar hash.
 func ValidRoomAvatarHash(data []byte, want string) bool {
 	sum := sha1.Sum(data)
 	return strings.EqualFold(hex.EncodeToString(sum[:]), want)

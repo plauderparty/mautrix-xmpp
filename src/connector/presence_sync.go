@@ -545,6 +545,19 @@ func (c *Connector) rosterPresenceLoop(ctx context.Context) {
 				if c.br != nil {
 					c.br.Log.Debug().Err(err).Str("ghost_id", uid).Msg("Failed to update Matrix ghost presence")
 				}
+				// Restore the dirty marker so the next pass retries instead of
+				// leaving desired and applied state permanently divergent.
+				c.rosterPresenceMu.Lock()
+				if c.rosterDirty == nil {
+					c.rosterDirty = make(map[string]struct{})
+				}
+				c.rosterDirty[uid] = struct{}{}
+				c.rosterPresenceMu.Unlock()
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
 				continue
 			}
 			c.rosterPresenceMu.Lock()

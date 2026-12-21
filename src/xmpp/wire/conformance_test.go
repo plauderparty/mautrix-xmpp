@@ -124,8 +124,9 @@ func TestStanzaIDRequiresTrustedArchive(t *testing.T) {
 }
 
 func TestMessageTypeAndGroupTypeValidation(t *testing.T) {
-	// RFC 6121 §5.2.2: omitted or unrecognized message types are normal, and
-	// clients SHOULD handle error and headline messages too.
+	// RFC 6121 §5.2.2 defines the default when a type is omitted; treating an
+	// unrecognized value as normal is a local tolerance policy so user content
+	// is not silently dropped.
 	for _, typ := range []string{"", "normal", "chat", "error", "headline", "bogus"} {
 		attr := ""
 		if typ != "" {
@@ -183,16 +184,21 @@ func TestMultipleAttachmentsRejected(t *testing.T) {
 
 func TestMUCSubjectSpoofingRejected(t *testing.T) {
 	room := identity.MustParseJID("room@conference.example.org")
-	// An occupant cannot change the room subject by including one in a message.
-	_, _, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject>spoof</subject></message>`))
-	if err != nil || ok {
-		t.Fatalf("occupant subject ok=%v err=%v", ok, err)
+	// XEP-0045 §7.2.15/§8.1: a valid subject reflection may come from either
+	// the room or the occupant JID, but non-groupchat traffic is ignored.
+	got, subject, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org/alice" type="groupchat"><subject>topic</subject></message>`))
+	if err != nil || !ok || subject != "topic" || !got.EqualBare(room) {
+		t.Fatalf("occupant subject ok=%v err=%v got=%v subject=%q", ok, err, got, subject)
 	}
 	_, _, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="chat"><subject>spoof</subject></message>`))
 	if err != nil || ok {
 		t.Fatalf("non-groupchat subject ok=%v err=%v", ok, err)
 	}
-	got, subject, ok, err := DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="groupchat"><subject>Real</subject></message>`))
+	_, _, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="groupchat"><subject>topic</subject><body>message</body></message>`))
+	if err != nil || ok {
+		t.Fatalf("subject with body treated as topic change: ok=%v err=%v", ok, err)
+	}
+	got, subject, ok, err = DecodeMUCSubject(parseXML(t, `<message from="room@conference.example.org" type="groupchat"><subject>Real</subject></message>`))
 	if err != nil || !ok || subject != "Real" || !got.EqualBare(room) {
 		t.Fatalf("room subject = %q/%v/%v", subject, got, err)
 	}

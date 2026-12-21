@@ -5,6 +5,7 @@ package messaging
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 )
 
+// Validation bounds for normalized events and stable identifiers.
 const (
 	MaxBodyBytes   = 64 << 10
 	MaxIDBytes     = 1024
@@ -24,18 +26,24 @@ const (
 	MaxAttachments = 1
 )
 
+// ChatKind identifies the addressing model of a conversation.
 type ChatKind string
 
 const (
+	// ChatDirect is a one-to-one conversation with a bare JID.
 	ChatDirect ChatKind = "direct"
-	ChatGroup  ChatKind = "group"
+	// ChatGroup is a MUC room.
+	ChatGroup ChatKind = "group"
 	// ChatPM is a private conversation with one occupancy of a MUC. Peer is
-	// the room and Occupant identifies the room-scoped participant.
+	// the room and OccupantID identifies the room-scoped participant.
 	ChatPM ChatKind = "pm"
 )
 
+// EventKind identifies the normalized operation carried by an Event.
 type EventKind string
 
+// Normalized inbound and outbound event kinds. Rendering policy stays in the
+// connector; validation and identifier rules stay here.
 const (
 	EventMessage    EventKind = "message"
 	EventEdit       EventKind = "edit"
@@ -56,14 +64,17 @@ type Chat struct {
 	OccupantID string       `json:"occupant_id,omitempty"`
 }
 
+// DirectChat constructs a canonical direct conversation.
 func DirectChat(peer identity.JID) Chat {
 	return Chat{Kind: ChatDirect, Peer: peer.Bare()}
 }
 
+// GroupChat constructs a canonical MUC conversation.
 func GroupChat(room identity.JID) Chat {
 	return Chat{Kind: ChatGroup, Peer: room.Bare()}
 }
 
+// Valid reports whether the conversation has the fields required by its kind.
 func (c Chat) Valid() bool {
 	if c.Peer.IsZero() || c.Peer.Local == "" || !c.Peer.IsBare() {
 		return false
@@ -96,11 +107,14 @@ func (c Chat) PortalID() string {
 	}
 }
 
+// StanzaID is one XEP-0359 stanza-id scoped to its issuing archive/service.
 type StanzaID struct {
 	By string `json:"by"`
 	ID string `json:"id"`
 }
 
+// Event is the bounded, protocol-neutral representation passed between wire
+// decoding, engine policy and Matrix conversion.
 type Event struct {
 	Kind    EventKind    `json:"kind"`
 	Account identity.JID `json:"account"`
@@ -181,6 +195,7 @@ func validateID(name, value string, allowEmpty bool) error {
 	return nil
 }
 
+// Validate enforces bounds and kind-specific field invariants on an event.
 func (e *Event) Validate() error {
 	if !e.Chat.Valid() {
 		return errors.New("invalid chat")
@@ -321,8 +336,9 @@ func (e *Event) SenderKey() string {
 // DedupKeys returns namespaced identifiers for this event. A copy received
 // through another path shares at least one key with the original.
 //
-// A raw stanza ID is only used when no stronger identifier exists, and is
-// always scoped to the sender. A bare ID is not globally unique.
+// A raw stanza ID is used only when no stronger XEP-0359 or archive
+// identifier exists, and is always scoped to sender and conversation. A bare
+// ID is not globally unique and must never be used alone.
 func (e *Event) DedupKeys() []string {
 	scope := e.Account.Bare().String() + "\x00" + e.Chat.PortalID() + "\x00" + string(e.Kind) + "\x00"
 	key := func(prefix string) string { return scope + prefix }
@@ -339,11 +355,14 @@ func (e *Event) DedupKeys() []string {
 	if e.ArchiveID != "" {
 		out = append(out, key("archive:"+e.ArchiveID))
 	}
-	if len(out) == 0 && e.RemoteID == "" {
-		// No stable identifier. Content must not be used as a deduplication
-		// key: two identical "ok" messages are legitimately distinct.
-		return out
+	if len(out) == 0 && e.RawID != "" {
+		// RFC 6121 stanza IDs are not globally unique. Mix the authenticated
+		// sender into the key so the raw ID can still deduplicate direct,
+		// carbon and archive copies without cross-sender collisions.
+		out = append(out, key("raw:"+e.SenderKey()+":"+e.RawID))
 	}
+	// With no stable identifier, content must not be used as a deduplication
+	// key: two identical "ok" messages are legitimately distinct.
 	return out
 }
 
@@ -373,7 +392,13 @@ func (e *Event) PrimaryIDKey() (string, bool) {
 // It is intentionally not suitable for cross-path deduplication.
 func (e *Event) FallbackIDKey() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d\x00%s", e.Account.Bare(), e.Chat.PortalID(), e.SenderKey(), e.Timestamp.UnixMilli(), e.Body)
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d\x00%s\x00%s", e.Account.Bare(), e.Chat.PortalID(), e.SenderKey(), e.Timestamp.UnixMilli(), e.Kind, e.Body)
+	// Include the complete normalized event so attachment-only or formatting-
+	// only messages in the same millisecond do not collapse into one fallback
+	// ID. JSON encoding of this plain struct is deterministic.
+	if raw, err := json.Marshal(e); err == nil {
+		_, _ = h.Write(raw)
+	}
 	for _, sid := range e.DedupKeys() {
 		_, _ = h.Write([]byte(sid))
 	}

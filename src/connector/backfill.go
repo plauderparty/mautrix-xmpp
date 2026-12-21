@@ -76,10 +76,8 @@ func (c *XMPPClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		if err != nil {
 			return nil, err
 		}
-		if ev.RawID != "" {
-			if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), chat.PortalID(), ev.RawID, ev.SenderKey(), ev.RemoteID); err != nil {
-				return nil, err
-			}
+		if err := c.putEventRefs(ctx, ev); err != nil {
+			return nil, err
 		}
 		sender, _ := c.senderFor(ev)
 		out.Messages = append(out.Messages, &bridgev2.BackfillMessage{

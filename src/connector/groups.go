@@ -49,14 +49,17 @@ func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 	if c.Engine != nil {
 		for _, occ := range c.Engine.Occupants(room) {
 			ghostID := occ.GhostID(room, c.Main.Config.AllowRealJID)
-			if ghostID == identity.UserID(c.Account) {
+			if ghostID == identity.UserID(c.Account) || (occ.RealJID != nil && occ.RealJID.EqualBare(c.Account)) {
 				continue
 			}
 			level := groups.PowerLevel(occ.Affiliation, occ.Role)
+			displayName := occ.DisplayName(c.Main.Config.AllowRealJID)
 			info.Members.MemberMap.Set(bridgev2.ChatMember{
 				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
 				Membership:  event.MembershipJoin,
 				PowerLevel:  &level,
+				Nickname:    &displayName,
+				UserInfo:    &bridgev2.UserInfo{Name: &displayName},
 			})
 		}
 	}
@@ -103,7 +106,7 @@ func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.P
 		return nil
 	}
 	ghostID := presence.Occupant.GhostID(presence.Room, c.Main.Config.AllowRealJID)
-	if ghostID == identity.UserID(c.Account) || ghostID == "" {
+	if ghostID == identity.UserID(c.Account) || (presence.Occupant.RealJID != nil && presence.Occupant.RealJID.EqualBare(c.Account)) {
 		return nil
 	}
 	chat := messaging.GroupChat(presence.Room)
@@ -112,13 +115,19 @@ func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.P
 	if presence.Action == groups.PresenceLeave {
 		membership = event.MembershipLeave
 	}
+	if presence.Occupant.Affiliation == groups.AffiliationOutcast {
+		membership = event.MembershipBan
+	}
 	level := groups.PowerLevel(presence.Occupant.Affiliation, presence.Occupant.Role)
+	displayName := presence.Occupant.DisplayName(c.Main.Config.AllowRealJID)
 	change := &bridgev2.ChatInfoChange{
 		MemberChanges: &bridgev2.ChatMemberList{
 			MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
 				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
 				Membership:  membership,
 				PowerLevel:  &level,
+				Nickname:    &displayName,
+				UserInfo:    &bridgev2.UserInfo{Name: &displayName},
 			}),
 		},
 	}
@@ -228,7 +237,10 @@ func (c *XMPPClient) queueGroupInfo(ctx context.Context, room identity.JID, name
 	selfID := c.GetUserID()
 	evt := &simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
-			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key,
+			// Match the direct presence/creation capability: metadata found
+			// during the first join must be created even if its portal room
+			// has not been materialized yet.
+			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key, CreatePortal: true,
 			Timestamp: time.Now().UTC(),
 			Sender:    bridgev2.EventSender{Sender: selfID, SenderLogin: c.UserLogin.ID},
 			LogContext: func(lc zerolog.Context) zerolog.Context {

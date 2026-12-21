@@ -13,14 +13,17 @@ import (
 	"unicode/utf8"
 )
 
+// Default attachment limits used unless a tighter policy is configured.
 const (
 	DefaultMaxFileSize = 100 << 20
 	MaxFilenameLength  = 255
 )
 
 var (
+	// ErrUnsupportedURL reports an attachment URL outside the configured policy.
 	ErrUnsupportedURL = errors.New("unsupported attachment URL")
-	ErrInvalidFile    = errors.New("invalid attachment metadata")
+	// ErrInvalidFile reports malformed or unsafe attachment metadata.
+	ErrInvalidFile = errors.New("invalid attachment metadata")
 )
 
 // Attachment describes a file that is already hosted at URL. XEP-0363 uploads
@@ -89,7 +92,7 @@ func (a Attachment) Validate(maxSize int64, allowHTTP bool) error {
 func SafeFilename(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	name = path.Base(name)
-	if name == "." || name == "/" {
+	if strings.HasPrefix(name, ".") && strings.Trim(name, ".") == "" {
 		name = ""
 	}
 	name = strings.Map(func(r rune) rune {

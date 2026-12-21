@@ -82,7 +82,7 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 	}
 	ev := &messaging.Event{
 		Kind: messaging.EventEdit, OriginID: c.controlOriginID(chat, "edit", eventID),
-		Replaces: target, Body: msg.Content.Body,
+		MatrixEventID: eventID, Replaces: target, Body: msg.Content.Body,
 	}
 	if msg.Content.Format == event.FormatHTML && msg.Content.FormattedBody != "" {
 		if doc, err := formatting.Parse(msg.Content.FormattedBody); err == nil && len(doc.Blocks) > 0 {
@@ -114,7 +114,7 @@ func (c *XMPPClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 	}
 	ev := &messaging.Event{
 		Kind: messaging.EventRetraction, OriginID: c.controlOriginID(chat, "retract", eventID),
-		Retracts: target,
+		MatrixEventID: eventID, Retracts: target,
 	}
 	return c.enqueueControl(ctx, chat, ev)
 }
@@ -164,7 +164,7 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 	}
 	ev := &messaging.Event{
 		Kind: messaging.EventReactions, OriginID: c.controlOriginID(chat, "reaction", eventID),
-		ReactsTo: target, Reactions: sortedReactionValues(set),
+		MatrixEventID: eventID, ReactsTo: target, Reactions: sortedReactionValues(set),
 	}
 	if err := c.enqueueControl(ctx, chat, ev); err != nil {
 		return nil, err
@@ -212,7 +212,7 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 	}
 	ev := &messaging.Event{
 		Kind: messaging.EventReactions, OriginID: c.controlOriginID(chat, "reaction-remove", eventID),
-		ReactsTo: target, Reactions: sortedReactionValues(set),
+		MatrixEventID: eventID, ReactsTo: target, Reactions: sortedReactionValues(set),
 	}
 	return c.enqueueControl(ctx, chat, ev)
 }
@@ -244,7 +244,7 @@ func (c *XMPPClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 	}
 	ev := &messaging.Event{
 		Kind: messaging.EventReadMarker, OriginID: c.controlOriginID(chat, "read-marker", string(msg.EventID)),
-		ReceiptFor: target,
+		MatrixEventID: string(msg.EventID), ReceiptFor: target,
 	}
 	return c.enqueueControl(ctx, chat, ev)
 }
@@ -303,14 +303,19 @@ func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.Matrix
 		return nil, bridgev2.WrapErrorInStatus(err).WithMessage(c.text(ctx, i18n.KeyMatrixUploadFailed, nil))
 	}
 	attachment.Width, attachment.Height = width, height
-	ev := &messaging.Event{
-		Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
-		Timestamp: time.Now().UTC(), Markable: true, ReceiptRequested: true,
-		Attachments: []media.Attachment{attachment},
-	}
 	eventID := ""
 	if msg.Event != nil {
 		eventID = string(msg.Event.ID)
+	}
+	ev := &messaging.Event{
+		Kind: messaging.EventMessage, Account: c.Account, Chat: chat, Sender: c.Account,
+		MatrixEventID: eventID, Timestamp: time.Now().UTC(), Markable: true, ReceiptRequested: true,
+		Attachments: []media.Attachment{attachment},
+	}
+	if msg.ReplyTo != nil {
+		if target := remoteIDOf(msg.ReplyTo); target != "" {
+			ev.ReplyTo = target
+		}
 	}
 	ev.OriginID = c.matrixOriginID(chat, eventID)
 	resp, err := c.dispatchOutbound(ctx, msg, chat, ev)
@@ -357,7 +362,8 @@ func (c *XMPPClient) HandleMatrixRoomTopic(ctx context.Context, msg *bridgev2.Ma
 		eventID = string(msg.Event.ID)
 	}
 	ev := &messaging.Event{
-		Kind: messaging.EventSubject, OriginID: c.controlOriginID(chat, "subject", eventID), Body: msg.Content.Topic,
+		Kind: messaging.EventSubject, OriginID: c.controlOriginID(chat, "subject", eventID),
+		MatrixEventID: eventID, Body: msg.Content.Topic,
 	}
 	if err := c.enqueueControl(ctx, chat, ev); err != nil {
 		return false, err

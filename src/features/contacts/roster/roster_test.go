@@ -32,7 +32,7 @@ func TestDecodeRosterItems(t *testing.T) {
 	iq := wire.New(wire.NSClient, "iq").SetAttr("type", "result")
 	query := wire.New(NSRoster, "query")
 	query.Add(wire.New(NSRoster, "item").
-		SetAttr("jid", "Peer@Example.org/Resource").
+		SetAttr("jid", "Peer@Example.org").
 		SetAttr("subscription", "both").
 		SetAttr("ask", "subscribe").
 		SetAttr("name", "Peer"))
@@ -51,6 +51,13 @@ func TestDecodeRosterItems(t *testing.T) {
 	}
 	if items[1].JID.String() != "other@example.net" || items[1].Subscription != "" {
 		t.Fatalf("second roster item = %#v", items[1])
+	}
+	bad := wire.New(wire.NSClient, "iq").SetAttr("type", "result")
+	badQuery := wire.New(NSRoster, "query")
+	badQuery.Add(wire.New(NSRoster, "item").SetAttr("jid", "room@conference.example.org/nick"))
+	bad.Add(badQuery)
+	if _, err := DecodeRoster(bad); err == nil {
+		t.Fatal("resource-bearing roster item accepted")
 	}
 }
 

@@ -12,8 +12,8 @@ import (
 )
 
 var (
+	// ErrInvalidJID wraps every RFC 7622 parsing or validation failure.
 	ErrInvalidJID = errors.New("invalid XMPP JID")
-	ErrInvalidID  = errors.New("invalid identifier")
 )
 
 // domainProfile validates internationalized domainpart labels using UTS #46
@@ -31,10 +31,10 @@ type JID struct {
 	Resource string
 }
 
-// ParseJID parses a bare or full JID according to RFC 7622. Localparts are
-// normalized with PRECIS UsernameCaseMapped, domainparts with IDNA, and
-// resourceparts with PRECIS OpaqueString. The parser deliberately performs no
-// DNS or network validation.
+// ParseJID parses a bare or full JID according to RFC 7622 §3 (JID syntax).
+// Localparts are normalized with PRECIS UsernameCaseMapped (RFC 8265),
+// domainparts with IDNA, and resourceparts with PRECIS OpaqueString. Parsing
+// performs no DNS or network validation.
 func ParseJID(input string) (JID, error) {
 	if input == "" {
 		return JID{}, fmt.Errorf("%w: empty", ErrInvalidJID)
@@ -53,7 +53,8 @@ func ParseJID(input string) (JID, error) {
 	}, nil
 }
 
-// MustParseJID is intended for tests and constants.
+// MustParseJID parses a JID and panics on failure. It is intended for tests
+// and package-level constants only.
 func MustParseJID(input string) JID {
 	j, err := ParseJID(input)
 	if err != nil {
@@ -62,18 +63,24 @@ func MustParseJID(input string) JID {
 	return j
 }
 
+// IsZero reports whether the JID was never initialized.
 func (j JID) IsZero() bool { return j.Domain == "" }
 
+// IsBare reports whether the JID has no resourcepart.
 func (j JID) IsBare() bool { return j.Resource == "" }
 
+// Bare returns a copy with the resourcepart removed.
 func (j JID) Bare() JID {
 	return JID{Local: j.Local, Domain: j.Domain}
 }
 
+// EqualBare compares the normalized localpart and domainpart, ignoring the
+// resourcepart.
 func (j JID) EqualBare(other JID) bool {
 	return j.Local == other.Local && j.Domain == other.Domain
 }
 
+// String serializes the JID in canonical RFC 7622 form.
 func (j JID) String() string {
 	if j.Local != "" {
 		if j.Resource != "" {

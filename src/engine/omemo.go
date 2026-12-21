@@ -100,6 +100,22 @@ func markOMEMOChatEncrypted(ctx context.Context, store OMEMOStore, account ident
 	return true, nil
 }
 
+// ensureOMEMOChatEncrypted serializes automatic encryption transitions with
+// explicit commands so a concurrent plaintext choice cannot be overwritten. It
+// returns the policy observed before the possible transition.
+func (e *Engine) ensureOMEMOChatEncrypted(ctx context.Context, store OMEMOStore, chat messaging.Chat) (previous string, changed bool, err error) {
+	e.omemoChatMu.Lock()
+	defer e.omemoChatMu.Unlock()
+	previous, err = store.GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID())
+	if err != nil || previous == omemo.ChatEncrypted || previous == omemo.ChatPlaintext {
+		return previous, false, err
+	}
+	if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); err != nil {
+		return previous, false, err
+	}
+	return previous, true, nil
+}
+
 func (e *Engine) notifyOMEMOChatEnabled(ctx context.Context, chat messaging.Chat) {
 	sink, ok := e.sink.(OMEMOChatSink)
 	if !ok || chat.Kind != messaging.ChatDirect {
@@ -114,17 +130,48 @@ func (e *Engine) notifyOMEMOChatEnabled(ctx context.Context, chat messaging.Chat
 		e.omemoChatNoticeMu.Unlock()
 		return
 	}
+	// Reserve the notice while the callback runs so concurrent handlers cannot
+	// deliver duplicates. A failed callback releases the reservation for retry.
 	e.omemoChatNotices[key] = struct{}{}
 	e.omemoChatNoticeMu.Unlock()
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := sink.HandleOMEMOChatEnabled(sendCtx, e.cfg.Account, chat); err != nil {
+		e.omemoChatNoticeMu.Lock()
+		delete(e.omemoChatNotices, key)
+		e.omemoChatNoticeMu.Unlock()
 		e.log.Warn().Err(err).Str("portal", chat.PortalID()).Msg("Failed to deliver OMEMO chat-enabled notice")
 	}
 }
 
 func omemoAccountAAD(account identity.JID) []byte {
 	return []byte("mautrix-xmpp-omemo-account-v1\x00" + account.Bare().String())
+}
+
+// mergeOMEMOProtocols records every protocol version observed or published in
+// the account record. Updating one direction must not drop the other version.
+func mergeOMEMOProtocols(existing, used string) string {
+	has2, hasLegacy := false, false
+	for _, list := range []string{existing, used} {
+		for _, p := range strings.Split(list, ",") {
+			switch strings.TrimSpace(p) {
+			case omemo.Protocol2:
+				has2 = true
+			case omemo.ProtocolLegacy:
+				hasLegacy = true
+			}
+		}
+	}
+	switch {
+	case has2 && hasLegacy:
+		return omemo.Protocol2 + "," + omemo.ProtocolLegacy
+	case has2:
+		return omemo.Protocol2
+	case hasLegacy:
+		return omemo.ProtocolLegacy
+	default:
+		return ""
+	}
 }
 
 func (e *Engine) sealOMEMOAccount(account identity.JID, acct *omemo.Account) (string, error) {
@@ -405,9 +452,6 @@ func (e *Engine) omemoDisable(ctx context.Context, reason, detail string, notify
 			Account: e.cfg.Account.Bare().String(), Desired: omemo.DesiredEnabled,
 			Status: omemo.StatusDisabled, Reason: reason, Detail: detail,
 			Generation: 0, Notice: omemo.NoticeNone, UpdatedAt: time.Now().UTC(),
-		}
-		if existing.Desired == omemo.DesiredDisabled {
-			notify = false
 		}
 		if notify {
 			existing.Generation = 1
@@ -823,6 +867,7 @@ func (e *Engine) scheduleOMEMOAutoEnable(ctx context.Context, chat messaging.Cha
 func (e *Engine) autoEnableOMEMO(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
+	conn := e.connection()
 	attempted := false
 	var err error
 	e.omemoSetupMu.Lock()
@@ -871,9 +916,9 @@ func (e *Engine) autoEnableOMEMO(parent context.Context) {
 		}
 		e.notifyOMEMOChatEnabled(parent, chat)
 	}
-	if attempted && err != nil && omemoTransientError(err) && parent.Err() == nil {
+	if attempted && err != nil && omemoTransientError(err) && parent.Err() == nil && conn != nil && e.connection() == conn {
 		e.log.Debug().Err(err).Msg("Automatic OMEMO recovery deferred after transient failure")
-		go e.retryOMEMOSetup(parent)
+		go e.retryOMEMOSetup(parent, conn)
 	}
 }
 
@@ -884,12 +929,13 @@ func (e *Engine) resetOMEMOAutoRecovery() {
 	e.omemoAutoMu.Unlock()
 }
 
-// retryOMEMOSetup retries setup after a transient failure on the current
-// connection. It stops when the connection closes, OMEMO becomes active or is
-// disabled, or a definitive failure has already transitioned the account.
-func (e *Engine) retryOMEMOSetup(ctx context.Context) {
+// retryOMEMOSetup retries setup after a transient failure on the same live
+// connection. It stops when that connection closes, the context is cancelled,
+// OMEMO becomes active or is disabled, or a definitive failure has already
+// transitioned the account.
+func (e *Engine) retryOMEMOSetup(ctx context.Context, conn Connection) {
 	store, ok := e.omemoInfra()
-	if !ok {
+	if !ok || conn == nil {
 		return
 	}
 	delay := 5 * time.Second
@@ -900,6 +946,9 @@ func (e *Engine) retryOMEMOSetup(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+		if e.connection() != conn {
+			return
 		}
 		rec, err := store.LoadOMEMOAccount(ctx, e.cfg.Account)
 		if err != nil {
@@ -912,11 +961,13 @@ func (e *Engine) retryOMEMOSetup(ctx context.Context) {
 		if err == nil || !omemoTransientError(err) {
 			return
 		}
-		if attempt == 3 {
-			// A server that repeatedly fails setup even though the stream is
-			// usable is treated as an automatic disable rather than staying in
-			// a pending limbo forever. Re-enabling retries fresh.
-			_ = e.omemoDisable(context.Background(), omemo.ReasonSetupFailed, "OMEMO setup did not complete after retries: "+err.Error(), true)
+		if attempt == 3 && ctx.Err() == nil && e.connection() == conn {
+			// A persistently reachable stream whose setup still fails is an
+			// automatic disable, never a transient outage. Use a bounded write
+			// context so shutdown is not blocked by the notice path.
+			disableCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			_ = e.omemoDisable(disableCtx, omemo.ReasonSetupFailed, "OMEMO setup did not complete after retries: "+err.Error(), true)
+			cancel()
 			return
 		}
 		delay *= 2
@@ -927,6 +978,8 @@ func (e *Engine) retryOMEMOSetup(ctx context.Context) {
 // best-effort basis. It is used before logout while the XMPP session is still
 // available; local secrets are deleted separately.
 func (e *Engine) UnpublishOMEMO(ctx context.Context) {
+	e.omemoSetupMu.Lock()
+	defer e.omemoSetupMu.Unlock()
 	store, ok := e.omemoInfra()
 	if !ok || e.connection() == nil {
 		return
@@ -945,8 +998,6 @@ func (e *Engine) UnpublishOMEMO(ctx context.Context) {
 	e.omemoUnpublishLegacy(ctx, acct)
 }
 
-// OMEMOStatus returns the persisted state for the account. A fresh account
-// with no row yet is reported as pending with default-enabled intent.
 // OMEMOChatMode returns the persisted policy for one direct chat. Empty is
 // automatic/sticky, "encrypted" is required and "plain" is explicit cleartext.
 func (e *Engine) OMEMOChatMode(ctx context.Context, chat messaging.Chat) (string, error) {
@@ -983,12 +1034,16 @@ func (e *Engine) SetOMEMOChatMode(ctx context.Context, chat messaging.Chat, mode
 	if !ok {
 		return errors.New("OMEMO storage is unavailable")
 	}
+	e.omemoChatMu.Lock()
+	defer e.omemoChatMu.Unlock()
 	if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), mode); err != nil {
 		return fmt.Errorf("save OMEMO chat policy: %w", err)
 	}
 	return nil
 }
 
+// OMEMOStatus returns the persisted state for the account. A fresh account
+// with no row yet is reported as pending with default-enabled intent.
 func (e *Engine) OMEMOStatus(ctx context.Context) (OMEMOStatus, error) {
 	store, ok := e.omemoInfra()
 	if !ok {

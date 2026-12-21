@@ -144,6 +144,25 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		return nil
 	}
 	opts.Chat = chat
+	// Enforce a known MUC private occupant's real-JID block before any OMEMO
+	// decryption attempts, matching the direct-chat ordering invariant.
+	selfPrivate := false
+	if chat.Kind == messaging.ChatPM {
+		if occ, ok := e.occupantByID(chat.Peer, chat.OccupantID); ok {
+			if occ.RealJID != nil {
+				blocked, blockErr := e.IsBlocked(ctx, *occ.RealJID)
+				if blockErr != nil {
+					return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, blockErr)
+				}
+				if blocked {
+					e.log.Debug().Str("from", occ.RealJID.String()).Str("room", chat.Peer.String()).Msg("Dropping MUC private message from blocked XMPP user")
+					acknowledge(conn, stanza)
+					return nil
+				}
+			}
+			selfPrivate = e.isSelfOccupant(chat.Peer, occ.ID)
+		}
+	}
 	var omemoRec *omemo.StoredAccount
 	if store, ok := e.omemoInfra(); ok && chat.Kind == messaging.ChatDirect {
 		rec, loadErr := store.LoadOMEMOAccount(ctx, e.cfg.Account)
@@ -224,15 +243,15 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 	encryptedMarker := ""
 	chatModeBefore := ""
 	if _, ok := e.omemoInfra(); ok {
+		store := e.store.(OMEMOStore)
 		for _, unsupported := range event.Unsupported {
 			if strings.HasPrefix(unsupported, "encrypted:") {
 				encryptedMarker = unsupported
-				if mode, modeErr := e.store.(OMEMOStore).GetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID()); modeErr == nil {
-					chatModeBefore = mode
-				}
-				if chatModeBefore != omemo.ChatPlaintext {
-					if modeErr := e.store.(OMEMOStore).SetOMEMOChatMode(ctx, e.cfg.Account, chat.PortalID(), omemo.ChatEncrypted); modeErr != nil {
+				if omemoSupportedMarker(unsupported) {
+					if before, _, modeErr := e.ensureOMEMOChatEncrypted(ctx, store, chat); modeErr != nil {
 						e.log.Warn().Err(modeErr).Msg("Failed to persist encrypted OMEMO chat policy")
+					} else {
+						chatModeBefore = before
 					}
 				}
 				omemoRecoveryCandidate = chat.Kind == messaging.ChatDirect && !event.IsMAM &&
@@ -249,16 +268,11 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 				// Preserve the known real JID for deferred inbox delivery and
 				// blocking checks after the live roster has been discarded.
 				event.DisclosedRealJID = occ.RealJID
-				blocked, blockErr := e.IsBlocked(ctx, *occ.RealJID)
-				if blockErr != nil {
-					return fmt.Errorf("%w: check XMPP block list: %v", ErrStorage, blockErr)
-				}
-				if blocked {
-					e.log.Debug().Str("from", occ.RealJID.String()).Str("room", chat.Peer.String()).Msg("Dropping MUC private message from blocked XMPP user")
-					acknowledge(conn, stanza)
-					return nil
-				}
 			}
+		}
+		if selfPrivate {
+			event.FromSelf = true
+			event.Sender = e.cfg.Account.Bare()
 		}
 	}
 	if chat.Kind == messaging.ChatGroup {
@@ -412,7 +426,8 @@ func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error)
 	}
 	e.mu.Lock()
 	state := e.rooms[info.From.Bare().String()]
-	joined := state != nil && state.joined
+	roomKnown := state != nil
+	joined := roomKnown && state.joined
 	room := info.From.Bare()
 	e.mu.Unlock()
 	if info.Type == "groupchat" {
@@ -420,6 +435,11 @@ func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error)
 			return messaging.Chat{}, fmt.Errorf("group message from unjoined room %s", room)
 		}
 		return messaging.GroupChat(room), nil
+	}
+	if roomKnown && !joined && !info.From.IsBare() {
+		// A room-scoped message from a known but unjoined MUC must never fall
+		// through and create a direct portal addressed to the room JID.
+		return messaging.Chat{}, fmt.Errorf("message from unjoined MUC %s", room)
 	}
 	if joined && !info.From.IsBare() {
 		// A chat-type message from room/nick is a private message, not a

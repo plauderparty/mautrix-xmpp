@@ -106,6 +106,40 @@ func TestNoContentBasedDeduplication(t *testing.T) {
 	if len(a.DedupKeys()) != 0 || len(b.DedupKeys()) != 0 {
 		t.Fatal("messages without protocol IDs must not be deduplicated by content")
 	}
+	// RemoteID is a derived bridge hash, not a protocol identifier. It must
+	// not resurrect content-based deduplication when no stable ID exists.
+	a.RemoteID, b.RemoteID = "derived-a", "derived-b"
+	if len(a.DedupKeys()) != 0 || len(b.DedupKeys()) != 0 {
+		t.Fatal("derived remote IDs must not be deduplication keys")
+	}
+}
+
+func TestRawStanzaIDDeduplicatesCopiesScopedBySender(t *testing.T) {
+	direct := baseMessage()
+	direct.RawID = "raw-1"
+	carbon := direct
+	carbon.IsCarbon = true
+	keys := direct.DedupKeys()
+	if len(keys) != 1 || len(carbon.DedupKeys()) != 1 || keys[0] != carbon.DedupKeys()[0] {
+		t.Fatalf("direct and carbon must share one raw-id dedup key: %v vs %v", keys, carbon.DedupKeys())
+	}
+	if strings.Contains(keys[0], "remote") || !strings.Contains(keys[0], "raw:"+direct.SenderKey()+":raw-1") {
+		t.Fatalf("raw dedup key is not sender-scoped: %q", keys[0])
+	}
+
+	otherSender := direct
+	otherSender.Sender = identity.MustParseJID("other@example.org")
+	otherChat := direct
+	otherChat.Chat = DirectChat(identity.MustParseJID("other@example.org"))
+	if otherSender.DedupKeys()[0] == keys[0] || otherChat.DedupKeys()[0] == keys[0] {
+		t.Fatal("raw-id dedup key collided across sender or chat")
+	}
+
+	// A stronger stable identifier supersedes the raw stanza ID.
+	direct.OriginID = "origin-1"
+	if got := direct.DedupKeys(); len(got) != 1 || got[0] == keys[0] || !strings.Contains(got[0], "origin:") {
+		t.Fatalf("origin ID did not supersede raw stanza ID: %v", got)
+	}
 }
 
 func TestPrimaryIDPrefersArchiveThenStanzaThenOrigin(t *testing.T) {

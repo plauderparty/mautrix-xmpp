@@ -70,8 +70,8 @@ func DecodeRoster(element *wire.Element) ([]RosterItem, error) {
 	var items []RosterItem
 	for _, raw := range query.ChildrenNamed(NSRoster, "item") {
 		parsed, err := identity.ParseJID(raw.Attr("jid"))
-		if err != nil {
-			return nil, errors.New("roster item has an invalid JID")
+		if err != nil || !parsed.IsBare() {
+			return nil, errors.New("roster item has an invalid or non-bare JID")
 		}
 		sub := raw.Attr("subscription")
 		switch sub {
@@ -84,7 +84,7 @@ func DecodeRoster(element *wire.Element) ([]RosterItem, error) {
 			return nil, errors.New("roster item has an unknown ask state")
 		}
 		items = append(items, RosterItem{
-			JID: parsed.Bare(), Subscription: sub, Ask: ask, Name: raw.Attr("name"),
+			JID: parsed, Subscription: sub, Ask: ask, Name: raw.Attr("name"),
 		})
 	}
 	return items, nil

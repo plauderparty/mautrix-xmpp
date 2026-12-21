@@ -166,9 +166,11 @@ func unwrapMessage(root *Element, opts DecodeOptions) (unwrapped, error) {
 			out.delay = parsed
 		}
 	}
-	inner := forwarded.Child("", "message")
+	// Prefer the stanza namespace explicitly. A crafted no-namespace message
+	// must not override a valid jabber:client payload in the same wrapper.
+	inner := forwarded.Child(NSClient, "message")
 	if inner == nil {
-		inner = forwarded.Child(NSClient, "message")
+		inner = forwarded.Child("", "message")
 	}
 	if inner == nil {
 		return out, errors.New("forwarded wrapper has no message")
@@ -177,8 +179,10 @@ func unwrapMessage(root *Element, opts DecodeOptions) (unwrapped, error) {
 	return out, nil
 }
 
-// normalizeMessageType applies RFC 6121 §5.2.2: an omitted or unrecognized
-// message type is treated as "normal".
+// normalizeMessageType applies RFC 6121 §5.2.2's default when the type is
+// omitted. The bridge locally treats unrecognized values as normal instead of
+// dropping potentially user-authored content; that tolerance is not mandated
+// by the RFC.
 func normalizeMessageType(msgType string) string {
 	switch msgType {
 	case "normal", "chat", "groupchat", "headline", "error":
@@ -254,10 +258,13 @@ func parseDelay(delay *Element) time.Time {
 	return t.UTC()
 }
 
+// contentChildren returns content elements in the stanza namespace first.
+// Falling back to an empty namespace keeps constructed test trees usable
+// without letting an attacker shadow a real jabber:client body.
 func contentChildren(el *Element, local string) []*Element {
-	out := el.ChildrenNamed("", local)
+	out := el.ChildrenNamed(NSClient, local)
 	if len(out) == 0 {
-		out = el.ChildrenNamed(NSClient, local)
+		out = el.ChildrenNamed("", local)
 	}
 	return out
 }
@@ -342,7 +349,24 @@ func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, err
 	}
 
 	event.RawID = boundedID(inner.Attr("id"))
-	event.OriginID = boundedID(childAttr(inner, NSStanzaID, "origin-id", "id"))
+	event.Markable = inner.Child(NSMarkers, "markable") != nil
+	event.ReceiptRequested = inner.Child(NSReceipts, "request") != nil
+	originIDs := inner.ChildrenNamed(NSStanzaID, "origin-id")
+	if len(originIDs) > 1 {
+		return nil, errors.New("message has multiple origin-id elements")
+	}
+	if len(originIDs) == 1 {
+		origin := originIDs[0]
+		if len(origin.Children) > 0 || strings.TrimSpace(origin.Text) != "" {
+			return nil, errors.New("origin-id must not contain content")
+		}
+		if id := boundedID(origin.Attr("id")); id == "" {
+			return nil, errors.New("origin-id has no id")
+		} else {
+			event.OriginID = id
+		}
+	}
+	seenStanzaBy := make(map[string]struct{})
 	for _, sid := range inner.ChildrenNamed(NSStanzaID, "stanza-id") {
 		if len(event.StanzaIDs) >= messaging.MaxStanzaIDs {
 			break
@@ -351,12 +375,20 @@ func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, err
 		if by == "" || id == "" || len(by) > messaging.MaxIDBytes || len(id) > messaging.MaxIDBytes {
 			continue
 		}
-		// XEP-0359 stanza IDs are only authoritative when issued by the archive
-		// that owns this conversation. Ignore IDs supplied by arbitrary senders.
+		if len(sid.Children) > 0 || strings.TrimSpace(sid.Text) != "" {
+			continue
+		}
+		// XEP-0359 §3: stanza IDs are authoritative only when issued by the
+		// archive that owns this conversation. Ignore IDs supplied by arbitrary
+		// senders and duplicate entries for one archive.
 		parsedBy, trusted := trustedStanzaIDSender(by, opts)
 		if !trusted {
 			continue
 		}
+		if _, duplicate := seenStanzaBy[parsedBy.String()]; duplicate {
+			return nil, errors.New("message has duplicate stanza-id for one archive")
+		}
+		seenStanzaBy[parsedBy.String()] = struct{}{}
 		event.StanzaIDs = append(event.StanzaIDs, messaging.StanzaID{By: parsedBy.String(), ID: id})
 	}
 	return event, nil
@@ -401,7 +433,6 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 	}
 
 	body := bodyOf(inner)
-	fallback := inner.Child(NSFallback, "fallback")
 
 	// Determine the event kind before considering fallback body text. A
 	// fallback body is intentionally human-readable, not a new message.
@@ -443,12 +474,6 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 		if doc := decodeXHTML(inner); doc != nil {
 			event.Formatting = doc
 		}
-	}
-
-	if fallback != nil && event.Kind != messaging.EventMessage {
-		// Non-fallback-aware clients need the body, but the structured payload
-		// above is authoritative. The fallback is already ignored for these kinds.
-		_ = fallback
 	}
 
 	if encrypted {

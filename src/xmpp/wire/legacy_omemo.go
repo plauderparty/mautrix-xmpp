@@ -217,5 +217,8 @@ func DecodeLegacyBundle(iq *Element, expectedDevice uint32) (*omemo.LegacyBundle
 	if !seenSPK || !seenIdentity || len(b.SignedPreKeySignature) == 0 {
 		return nil, fmt.Errorf("%w: incomplete legacy bundle", omemo.ErrMalformed)
 	}
+	if err := b.VerifyLegacyBundle(); err != nil {
+		return nil, err
+	}
 	return b, nil
 }

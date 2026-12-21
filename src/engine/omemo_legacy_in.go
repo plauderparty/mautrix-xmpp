@@ -167,7 +167,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 			}
 		}
 	}
-	chatChanged, err := markOMEMOChatEncrypted(ctx, store, e.cfg.Account, base.Chat)
+	_, chatChanged, err := e.ensureOMEMOChatEncrypted(ctx, store, base.Chat)
 	if err != nil {
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: persist OMEMO chat policy: %v", ErrStorage, err)

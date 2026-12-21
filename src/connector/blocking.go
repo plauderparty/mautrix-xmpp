@@ -191,19 +191,22 @@ func (c *XMPPClient) applyBlocklistChanges(changes []engine.BlockChange) {
 	if len(domains) > 0 {
 		portals, err := c.Main.br.GetAllPortals(ctx)
 		if err != nil {
+			// The user notice still describes the authoritative block change
+			// even if portal expansion failed. The next reconnect reconciles
+			// portal flags against durable block state.
 			c.UserLogin.Log.Warn().Err(err).Msg("Failed to list direct portals for domain block update")
-			return
-		}
-		for _, portal := range portals {
-			if portal == nil || portal.Receiver != c.UserLogin.ID {
-				continue
-			}
-			chat, err := parsePortalID(portal.ID)
-			if err != nil || chat.Kind != messaging.ChatDirect {
-				continue
-			}
-			if _, affected := domains[chat.Peer.Domain]; affected {
-				peers[chat.Peer.String()] = chat.Peer
+		} else {
+			for _, portal := range portals {
+				if portal == nil || portal.Receiver != c.UserLogin.ID {
+					continue
+				}
+				chat, err := parsePortalID(portal.ID)
+				if err != nil || chat.Kind != messaging.ChatDirect {
+					continue
+				}
+				if _, affected := domains[chat.Peer.Domain]; affected {
+					peers[chat.Peer.String()] = chat.Peer
+				}
 			}
 		}
 	}

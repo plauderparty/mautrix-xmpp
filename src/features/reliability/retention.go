@@ -7,11 +7,9 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
-// Retention windows are deliberately conservative. Active delivery state is
-// never deleted by age; these limits apply to abandoned, terminal or
-// independently expiring data only. A message parked for an explicit user
-// decision is deleted after BlockedMessageRetention so held content does not
-// remain indefinitely.
+// Bounded retention windows for terminal, abandoned and independently
+// expiring state. Active delivery state is never deleted by age; these limits
+// apply only to terminal rows and to held OMEMO messages awaiting a decision.
 const (
 	InboxMaxAttempts          = 20
 	InboxRetryMaxAge          = 24 * time.Hour

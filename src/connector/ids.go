@@ -42,13 +42,13 @@ func parsePortalID(id networkid.PortalID) (messaging.Chat, error) {
 	}
 	switch kind {
 	case "dm":
-		if jid.Local == "" {
-			return messaging.Chat{}, errors.New("direct portal peer requires a localpart")
+		if jid.Local == "" || !jid.IsBare() {
+			return messaging.Chat{}, errors.New("direct portal peer requires a bare JID")
 		}
 		return messaging.DirectChat(jid), nil
 	case "muc":
-		if jid.Local == "" {
-			return messaging.Chat{}, errors.New("MUC portal peer requires a localpart")
+		if jid.Local == "" || !jid.IsBare() {
+			return messaging.Chat{}, errors.New("MUC portal peer requires a bare room JID")
 		}
 		return messaging.GroupChat(jid), nil
 	default:

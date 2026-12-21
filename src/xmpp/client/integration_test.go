@@ -647,17 +647,17 @@ func TestLiveSessionAcknowledgementsNeverMoveBackwards(t *testing.T) {
 			_ = ackConn.Acknowledge(stanza)
 		}
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for _, stanza := range stanzas {
-			_ = ackConn.Acknowledge(stanza)
+	for _, stanza := range stanzas {
+		if err := ackConn.Acknowledge(stanza); err != nil {
+			t.Fatalf("acknowledging inbound stanza: %v", err)
 		}
-	}()
-	for i := 0; i < count; i++ {
+	}
+	// Request several acknowledgements after the handled count reached its
+	// final value; replies must never regress and the last must cover all
+	// inbound stanzas including the initial carbons IQ result.
+	for i := 0; i < 4; i++ {
 		srv.requestAck()
 	}
-	<-done
 	if !srv.waitFor(3*time.Second, func() bool {
 		acks := srv.incomingAcks()
 		return len(acks) > 0 && acks[len(acks)-1] == count+1

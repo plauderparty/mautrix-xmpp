@@ -10,8 +10,11 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
+// JobState is the durable lifecycle state of one outbox item.
 type JobState string
 
+// Terminal and in-flight outbox states. Sent, dead and abandoned jobs never
+// become claimable again; blocked jobs are parked for a user decision.
 const (
 	JobQueued    JobState = "queued"
 	JobSending   JobState = "sending"
@@ -23,7 +26,9 @@ const (
 )
 
 var (
+	// ErrJobNotFound reports a missing outbox row.
 	ErrJobNotFound = errors.New("outbox job not found")
+	// ErrJobFinished reports an attempt to mutate a terminal outbox job.
 	ErrJobFinished = errors.New("outbox job is already terminal")
 )
 
@@ -51,6 +56,7 @@ type Job struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+// Validate checks the required fields of a newly queued job before enqueue.
 func (j Job) Validate() error {
 	if j.ID == "" || j.Account.IsZero() || j.DedupKey == "" {
 		return errors.New("outbox job requires id, account and dedup key")
@@ -131,11 +137,14 @@ type EchoStore interface {
 	IsBridgeOrigin(ctx context.Context, account identity.JID, chat, originID string) (bool, error)
 }
 
+// Cursor is one durable named progress position, such as a MAM archive
+// before/after token.
 type Cursor struct {
 	Scope string
 	Value string
 }
 
+// CursorStore persists account-scoped progress positions.
 type CursorStore interface {
 	GetCursor(ctx context.Context, account identity.JID, scope string) (string, bool, error)
 	SetCursor(ctx context.Context, account identity.JID, scope, value string) error

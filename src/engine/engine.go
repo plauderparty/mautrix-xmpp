@@ -66,7 +66,6 @@ type Engine struct {
 	joins    map[string][]chan error
 	queries  map[string]*mamQuery
 	requests map[string]chan iqResponse
-	runCtx   context.Context
 
 	caps *capabilities.Table
 
@@ -110,6 +109,9 @@ type Engine struct {
 	omemoDeferredMu     sync.Mutex
 	omemoChatNoticeMu   sync.Mutex
 	omemoChatNotices    map[string]struct{}
+	// omemoChatMu serializes sticky automatic encryption transitions with
+	// explicit per-chat policy commands.
+	omemoChatMu sync.Mutex
 
 	// blockNotifyMu orders block-state mutations with their Matrix portal and
 	// user notifications. It is never held across network I/O. blockMu only
@@ -256,7 +258,6 @@ func resetTimer(timer *time.Timer, delay time.Duration) {
 // after the current session has been closed.
 func (e *Engine) Run(ctx context.Context) {
 	e.mu.Lock()
-	e.runCtx = ctx
 	firstRun := !e.started
 	e.started = true
 	e.mu.Unlock()
@@ -304,9 +305,6 @@ func (e *Engine) Run(ctx context.Context) {
 				e.log.Error().Err(err).Msg("XMPP account cannot connect without operator action")
 				e.resetPresence(ctx)
 				e.setState(ctx, StateBadCredentials, err)
-				e.mu.Lock()
-				e.runCtx = nil
-				e.mu.Unlock()
 				return
 			}
 			e.log.Warn().Err(err).Int("attempt", attempt+1).Msg("Failed to connect XMPP account")
@@ -327,6 +325,9 @@ func (e *Engine) Run(ctx context.Context) {
 		e.conn = conn
 		e.mu.Unlock()
 		e.clearOMEMODeviceCache()
+		e.uploadMu.Lock()
+		e.uploadService, e.uploadMax, e.uploadChecked = "", 0, false
+		e.uploadMu.Unlock()
 		e.setState(ctx, StateConnected, nil)
 		e.log.Info().Int("attempt", attempt+1).Msg("Connected XMPP account")
 
@@ -348,7 +349,11 @@ func (e *Engine) Run(ctx context.Context) {
 			cancel()
 			sessionEnd <- err
 		}()
-		go e.contactLoop(runCtx, conn)
+		contactDone := make(chan struct{})
+		go func() {
+			defer close(contactDone)
+			e.contactLoop(runCtx, conn)
+		}()
 		// OMEMO is enabled by default for every account. Setup runs after the
 		// receive loop (IQ responses need it) and before the outbox starts so a
 		// message cannot race initial bundle publication. A terminal failure
@@ -357,7 +362,7 @@ func (e *Engine) Run(ctx context.Context) {
 			if err := e.bootstrapOMEMO(runCtx, true); err != nil {
 				e.log.Warn().Err(err).Msg("OMEMO setup deferred or failed")
 				if omemoTransientError(err) {
-					go e.retryOMEMOSetup(runCtx)
+					go e.retryOMEMOSetup(runCtx, conn)
 				}
 			}
 			go e.FlushOMEMONotice(runCtx)
@@ -409,6 +414,7 @@ func (e *Engine) Run(ctx context.Context) {
 		<-results
 		<-ownPresenceDone
 		<-typingDone
+		<-contactDone
 		<-historyDone
 		<-blockSyncDone
 		e.failQueries(errors.New("XMPP connection closed"))
@@ -433,9 +439,6 @@ func (e *Engine) Run(ctx context.Context) {
 	e.resetPresence(context.Background())
 	e.log.Info().Msg("Stopped XMPP account")
 	e.setState(ctx, StateDisconnected, nil)
-	e.mu.Lock()
-	e.runCtx = nil
-	e.mu.Unlock()
 }
 
 func (e *Engine) abandonPreviousProcess(ctx context.Context) {

@@ -36,7 +36,7 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 		Necessary:  xmpp.Secure,
 		Prohibited: xmpp.Authn | xmpp.Ready,
 		Parse: func(ctx context.Context, d *xml.Decoder, start *xml.StartElement) (bool, interface{}, error) {
-			if err := consumeElement(d, *start); err != nil {
+			if err := skipXMLTokens(d, start); err != nil {
 				return false, nil, err
 			}
 			// When resumption is possible this feature must be selected before
@@ -103,38 +103,50 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 				if h > saved.Sent || h < ackedFloor {
 					return 0, nil, fmt.Errorf("%w: stream resume response has an invalid acknowledgement count", errStreamResumeRejected)
 				}
-				id := el.Attr("id")
-				if id == "" {
-					return 0, nil, fmt.Errorf("%w: stream resume response has no id", errStreamResumeRejected)
+				// XEP-0198 §5: <resumed/> carries the original stream's previd
+				// and handled count; the resumed stream keeps that stream id.
+				if previd := el.Attr("previd"); previd == "" || previd != saved.StreamID {
+					return 0, nil, fmt.Errorf("%w: stream resume response has missing or wrong previous id", errStreamResumeRejected)
 				}
-				if previd := el.Attr("previd"); previd != "" && previd != saved.StreamID {
-					return 0, nil, fmt.Errorf("%w: stream resume response has wrong previous id", errStreamResumeRejected)
+				if id := el.Attr("id"); id != "" && id != saved.StreamID {
+					return 0, nil, fmt.Errorf("%w: stream resume response changed the stream id", errStreamResumeRejected)
 				}
 				outcome.resumed = true
 				outcome.serverH = h
-				outcome.streamID = id
 				return xmpp.Ready, nil, nil
 			}
 		},
 	}
 }
 
-func consumeElement(d *xml.Decoder, start xml.StartElement) error {
+// skipXMLTokens consumes one element subtree using the same depth, node,
+// attribute and byte bounds as xmpp/wire.ParseElement.
+func skipXMLTokens(reader xml.TokenReader, start *xml.StartElement) error {
 	depth := 1
 	nodes := 0
-	remaining := xmppwire.MaxElementSize
-	remaining -= len(start.Name.Local) + len(start.Name.Space)
+	attributes := len(start.Attr)
+	remaining := xmppwire.MaxElementSize - len(start.Name.Local) - len(start.Name.Space)
+	for _, attr := range start.Attr {
+		remaining -= len(attr.Name.Local) + len(attr.Name.Space) + len(attr.Value)
+	}
+	if attributes > xmppwire.MaxAttributes || remaining < 0 {
+		return fmt.Errorf("%w: skipped element exceeds safety limits", xmppwire.ErrTooLarge)
+	}
 	for depth > 0 {
-		tok, err := d.Token()
+		token, err := reader.Token()
 		if err != nil {
 			return err
 		}
-		switch t := tok.(type) {
+		switch t := token.(type) {
 		case xml.StartElement:
 			depth++
 			nodes++
+			attributes += len(t.Attr)
 			remaining -= len(t.Name.Local) + len(t.Name.Space)
-			if depth > xmppwire.MaxDepth || nodes > xmppwire.MaxNodes || remaining < 0 {
+			for _, attr := range t.Attr {
+				remaining -= len(attr.Name.Local) + len(attr.Name.Space) + len(attr.Value)
+			}
+			if depth > xmppwire.MaxDepth || nodes > xmppwire.MaxNodes || attributes > xmppwire.MaxAttributes || remaining < 0 {
 				return fmt.Errorf("%w: skipped element exceeds safety limits", xmppwire.ErrTooLarge)
 			}
 		case xml.CharData:

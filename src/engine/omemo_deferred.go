@@ -26,7 +26,10 @@ type deferredOMEMOInbound struct {
 	Stanza          []byte          `json:"stanza"`
 	Event           messaging.Event `json:"event"`
 	TriggerRecovery bool            `json:"trigger_recovery,omitempty"`
-	Notify          bool            `json:"notify,omitempty"`
+	// Notify requests a chat-enabled notice when the deferral was created
+	// before an automatic encryption policy transition. The message may still
+	// fall back to a placeholder; successful recovery itself is noticeable.
+	Notify bool `json:"notify,omitempty"`
 }
 
 // omemoInboundDeferDecision reports whether an encrypted direct message should

@@ -6,9 +6,13 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
 
+// Affiliation is the stable XEP-0045 §5.2 room affiliation of an occupant.
 type Affiliation string
+
+// Role is the temporary XEP-0045 §5.1 room role of an occupant.
 type Role string
 
+// XEP-0045 room affiliations and roles. Unknown values normalize to none.
 const (
 	AffiliationOwner   Affiliation = "owner"
 	AffiliationAdmin   Affiliation = "admin"
@@ -50,6 +54,7 @@ func (o Occupant) GhostID(room identity.JID, allowRealJID bool) string {
 	return identity.OccupantUserID(room, o.stableID())
 }
 
+// DisplayName returns the room nick, or a safe fallback when no nick exists.
 func (o Occupant) DisplayName(allowRealJID bool) string {
 	if o.Nick != "" {
 		return o.Nick
@@ -93,6 +98,7 @@ func PowerLevel(affiliation Affiliation, role Role) int {
 	return level
 }
 
+// ParseAffiliation normalizes an XEP-0045 affiliation value.
 func ParseAffiliation(value string) Affiliation {
 	switch Affiliation(value) {
 	case AffiliationOwner, AffiliationAdmin, AffiliationMember, AffiliationOutcast, AffiliationNone:
@@ -102,6 +108,7 @@ func ParseAffiliation(value string) Affiliation {
 	}
 }
 
+// ParseRole normalizes an XEP-0045 role value.
 func ParseRole(value string) Role {
 	switch Role(value) {
 	case RoleModerator, RoleParticipant, RoleVisitor, RoleNone:

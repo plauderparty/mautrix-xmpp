@@ -306,10 +306,15 @@ func constantTimeEqual(a, b []byte) bool {
 	return hmac.Equal(a, b)
 }
 
-// Fingerprint returns a stable, human-readable SHA-256 fingerprint of an
-// identity public key. It is safe to display for out-of-band verification.
+// Fingerprint returns the XEP-0384 §8 verification fingerprint of an identity
+// public key: SHA-256 of the key in its Curve25519 public form, rendered as
+// eight lowercase hex groups. This matches other OMEMO implementations.
 func Fingerprint(identityPublic []byte) string {
-	sum := sha256.Sum256(append([]byte("mautrix-xmpp-omemo-fingerprint\x00"), identityPublic...))
+	curveKey := identityPublic
+	if converted, err := Curve25519Public(identityPublic); err == nil {
+		curveKey = converted
+	}
+	sum := sha256.Sum256(curveKey)
 	encoded := hex.EncodeToString(sum[:])
 	var b strings.Builder
 	for i := 0; i < len(encoded); i += 8 {
@@ -318,7 +323,7 @@ func Fingerprint(identityPublic []byte) string {
 		}
 		b.WriteString(encoded[i : i+8])
 	}
-	return strings.ToUpper(b.String())
+	return b.String()
 }
 
 // X3DHSharedSecret computes the initiator side of the OMEMO X3DH key exchange.

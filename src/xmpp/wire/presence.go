@@ -44,17 +44,22 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 		return nil, errors.New("presence has an unknown type")
 	}
 	if show := presenceChild(el, "show"); show != nil {
-		info.Show = strings.TrimSpace(show.Text)
+		info.Show = strings.ToLower(strings.TrimSpace(show.Text))
+		switch info.Show {
+		case "", "away", "chat", "dnd", "xa":
+		default:
+			return nil, errors.New("presence has an invalid show value")
+		}
 	}
 	if status := presenceChild(el, "status"); status != nil {
 		info.Status = status.Text
 	}
 	if priority := presenceChild(el, "priority"); priority != nil {
 		text := strings.TrimSpace(priority.Text)
-		if len(text) <= 4 {
-			if parsed, parseErr := strconv.Atoi(text); parseErr == nil {
-				info.Priority = parsed
-			}
+		if parsed, parseErr := strconv.Atoi(text); parseErr == nil && parsed >= -128 && parsed <= 127 {
+			info.Priority = parsed
+		} else if text != "" {
+			return nil, errors.New("presence has an invalid priority")
 		}
 	}
 	return info, nil

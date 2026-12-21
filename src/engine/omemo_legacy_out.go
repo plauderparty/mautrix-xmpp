@@ -38,7 +38,7 @@ func omemoLegacyUntrustedError(devices []legacyRecipient) error {
 // authenticates only the payload, so only plain text bodies are supported.
 // Encrypted attachments use their XEP-0454 aesgcm:// URL as that body; no OOB
 // element is emitted outside the encrypted payload.
-func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, encryptedChat bool, peerDevices []uint32) (*xmppwire.Element, bool, error) {
+func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, peerDevices []uint32) (*xmppwire.Element, bool, error) {
 	store, ok := e.omemoInfra()
 	if !ok {
 		return nil, false, nil
@@ -59,11 +59,6 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
 	}
 	peerJID := event.Chat.Peer.Bare()
-	if !encryptedChat {
-		if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
-			return nil, true, err
-		}
-	}
 
 	ownLegacyDevices, err := e.omemoFetchLegacyDevicesCached(ctx, e.cfg.Account.Bare())
 	if err != nil {
@@ -274,6 +269,10 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	}
 	stanza, err := xmppwire.BuildLegacyMessage(event, acct.DeviceID, iv, keys, payload, true)
 	if err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
+	if _, _, err := e.ensureOMEMOChatEncrypted(ctx, store, event.Chat); err != nil {
 		e.omemoMu.Unlock()
 		return nil, true, err
 	}

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
+// Safety limits for parsed and restored formatted documents.
 const (
 	MaxSourceBytes = 128 << 10
 	MaxOutputBytes = 96 << 10
@@ -27,6 +28,7 @@ const (
 // Style is a bitmask of inline formatting inherited through nested elements.
 type Style uint8
 
+// Inline styles supported by the neutral formatter.
 const (
 	Bold Style = 1 << iota
 	Italic
@@ -35,25 +37,30 @@ const (
 	Code
 )
 
+// BlockKind identifies one bounded block-level construct.
 type BlockKind uint8
 
+// Supported block-level constructs.
 const (
 	Paragraph BlockKind = iota
 	Quote
 	CodeBlock
 )
 
+// Span is a run of text with one uniform style and optional safe link.
 type Span struct {
 	Text  string `json:"text"`
 	Style Style  `json:"style,omitempty"`
 	Link  string `json:"link,omitempty"`
 }
 
+// Block is a sequence of styled spans of one kind.
 type Block struct {
 	Kind  BlockKind `json:"kind"`
 	Spans []Span    `json:"spans"`
 }
 
+// Document is the protocol-neutral formatting tree persisted with a message.
 type Document struct {
 	Blocks []Block `json:"blocks"`
 }
@@ -115,10 +122,12 @@ func safeLink(raw string) bool {
 	}
 }
 
-// Parse parses a Matrix formatted_body or an XHTML-IM fragment. Only a
-// conservative allowlist is interpreted; unknown inline elements retain their
-// text and unknown block elements become ordinary paragraphs. Script, style,
-// media and embedded content are dropped with their contents.
+// Parse parses a Matrix formatted_body or XEP-0071 XHTML-IM content. Only a
+// small allowlist of HTML elements is interpreted; unknown inline elements
+// retain their text and unknown block elements become ordinary paragraphs.
+// Script, style, media and embedded content are dropped with their contents.
+// The result is bounded and always safe to render through the neutral model.
+// Parsing follows the restricted XHTML-IM subset in XEP-0071 §4.
 func Parse(input string) (*Document, error) {
 	if strings.TrimSpace(input) == "" {
 		return &Document{}, nil
@@ -335,7 +344,8 @@ func trimBlockEdges(b *Block) {
 }
 
 // PlainText returns a complete readable fallback without introducing markup
-// syntax that a non-formatting client could display literally.
+// syntax that a non-formatting client could display literally. The caller must
+// already have validated the document size.
 func PlainText(doc *Document) string {
 	if doc == nil {
 		return ""
@@ -370,7 +380,8 @@ func spansText(spans []Span) string {
 	return b.String()
 }
 
-// RenderHTML renders safe Matrix formatted_body HTML.
+// RenderHTML renders a restricted Matrix formatted_body fragment. All text
+// and attribute values are escaped and links are revalidated.
 func RenderHTML(doc *Document) string {
 	if doc == nil || len(doc.Blocks) == 0 {
 		return ""
@@ -430,6 +441,8 @@ func renderHTMLSpan(b *strings.Builder, span Span) {
 
 // RenderXHTML renders the body contents of an XEP-0071 XHTML-IM message.
 // The caller wraps the result in the protocol's html/body elements.
+// RenderXHTML escapes all text and attributes, emits no untrusted markup and
+// returns an empty string if the bounded output would overflow.
 func RenderXHTML(doc *Document) string {
 	if doc == nil || len(doc.Blocks) == 0 {
 		return ""
@@ -438,7 +451,9 @@ func RenderXHTML(doc *Document) string {
 	for _, block := range doc.Blocks {
 		switch block.Kind {
 		case Quote:
-			b.WriteString("<blockquote>")
+			// XHTML 1.0 blockquote requires block-level content; wrap the
+			// quoted spans in a paragraph for strict XEP-0071 clients.
+			b.WriteString("<blockquote><p>")
 		case CodeBlock:
 			b.WriteString("<pre><code>")
 		default:
@@ -455,7 +470,7 @@ func RenderXHTML(doc *Document) string {
 		}
 		switch block.Kind {
 		case Quote:
-			b.WriteString("</blockquote>")
+			b.WriteString("</p></blockquote>")
 		case CodeBlock:
 			b.WriteString("</code></pre>")
 		default:

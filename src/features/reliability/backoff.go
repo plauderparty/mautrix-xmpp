@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// Default retry parameters used when a BackoffConfig leaves fields unset.
 const (
 	DefaultBackoffBase   = 2 * time.Second
 	DefaultBackoffMax    = 5 * time.Minute
@@ -62,15 +63,4 @@ func (c BackoffConfig) Delay(attempt int, randFloat func() float64) time.Duratio
 	return time.Duration(d)
 }
 
-func (c BackoffConfig) OrDefault() BackoffConfig {
-	if c.Base <= 0 {
-		c.Base = DefaultBackoffBase
-	}
-	if c.Max <= 0 {
-		c.Max = DefaultBackoffMax
-	}
-	if c.Jitter == 0 {
-		c.Jitter = DefaultBackoffJitter
-	}
-	return c
-}
+// OrDefault fills unset base, maximum and jitter fields with defaults.

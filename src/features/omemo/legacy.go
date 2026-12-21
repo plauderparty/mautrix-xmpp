@@ -97,6 +97,9 @@ func validLegacyPublicKey(raw []byte) bool {
 }
 
 func (b *LegacyBundle) validate() error {
+	if b == nil {
+		return fmt.Errorf("%w: nil legacy bundle", ErrMalformed)
+	}
 	if !validLegacyPublicKey(b.IdentityKey) ||
 		!ValidDeviceID(b.SignedPreKeyID) || !validLegacyPublicKey(b.SignedPreKey) ||
 		len(b.SignedPreKeySignature) != 64 || len(b.PreKeys) > MaxPreKeys {
@@ -123,6 +126,10 @@ func (b *LegacyBundle) validate() error {
 	}
 	return nil
 }
+
+// VerifyLegacyBundle checks key formats, the signed prekey signature and
+// duplicate prekey IDs before an untrusted remote bundle is pinned or used.
+func (b *LegacyBundle) VerifyLegacyBundle() error { return b.validate() }
 
 func legacyKeyPair(privRaw, pubRaw []byte) (*ecc.ECKeyPair, error) {
 	if len(privRaw) != 32 || len(pubRaw) != 32 {
@@ -161,10 +168,10 @@ func (l *LegacyState) validate() error {
 	if !constantTimeEqual(idPub[:], l.IdentityPublic) {
 		return fmt.Errorf("%w: legacy identity key mismatch", ErrMalformed)
 	}
-	if l.SignedPreKey == nil || !ValidDeviceID(l.SignedPreKey.ID) || len(l.SignedPreKey.Private) != 32 || len(l.SignedPreKey.Public) != 32 || len(l.SignedPreKey.Signature) != 64 || !verifyLegacySignedPreKey(idPair, l.SignedPreKey) {
+	if l.SignedPreKey == nil || !ValidDeviceID(l.SignedPreKey.ID) || len(l.SignedPreKey.Private) != 32 || len(l.SignedPreKey.Public) != 32 || len(l.SignedPreKey.Signature) != 64 || !verifyLegacySignedPreKey(idPair, l.SignedPreKey) || !legacyKeyPairMatches(l.SignedPreKey.Private, l.SignedPreKey.Public) {
 		return fmt.Errorf("%w: legacy signed prekey", ErrMalformed)
 	}
-	if l.OldSignedPreKey != nil && (!ValidDeviceID(l.OldSignedPreKey.ID) || len(l.OldSignedPreKey.Private) != 32 || len(l.OldSignedPreKey.Public) != 32 || len(l.OldSignedPreKey.Signature) != 64 || !verifyLegacySignedPreKey(idPair, l.OldSignedPreKey)) {
+	if l.OldSignedPreKey != nil && (!ValidDeviceID(l.OldSignedPreKey.ID) || l.OldSignedPreKey.ID == l.SignedPreKey.ID || len(l.OldSignedPreKey.Private) != 32 || len(l.OldSignedPreKey.Public) != 32 || len(l.OldSignedPreKey.Signature) != 64 || !verifyLegacySignedPreKey(idPair, l.OldSignedPreKey) || !legacyKeyPairMatches(l.OldSignedPreKey.Private, l.OldSignedPreKey.Public)) {
 		return fmt.Errorf("%w: legacy old signed prekey", ErrMalformed)
 	}
 	if len(l.PreKeys) > MaxPreKeys || l.NextPreKeyID == 0 || l.NextPreKeyID > 0x7fffffff {
@@ -172,7 +179,7 @@ func (l *LegacyState) validate() error {
 	}
 	seen := make(map[uint32]struct{}, len(l.PreKeys))
 	for _, pk := range l.PreKeys {
-		if pk == nil || !ValidDeviceID(pk.ID) || len(pk.Private) != 32 || len(pk.Public) != 32 {
+		if pk == nil || !ValidDeviceID(pk.ID) || len(pk.Private) != 32 || len(pk.Public) != 32 || !legacyKeyPairMatches(pk.Private, pk.Public) {
 			return fmt.Errorf("%w: legacy prekey", ErrMalformed)
 		}
 		if _, ok := seen[pk.ID]; ok {
@@ -187,8 +194,20 @@ func (l *LegacyState) validate() error {
 		if key == "" || len(raw) == 0 || len(raw) > MaxWireMessageSize {
 			return fmt.Errorf("%w: legacy session", ErrMalformed)
 		}
+		if _, err := record.NewSessionFromBytes(raw, legacySerializer.Session, legacySerializer.State); err != nil {
+			return fmt.Errorf("%w: legacy session record: %v", ErrMalformed, err)
+		}
 	}
 	return nil
+}
+
+func legacyKeyPairMatches(private, public []byte) bool {
+	if len(private) != 32 || len(public) != 32 {
+		return false
+	}
+	kp := ecc.CreateKeyPair(private)
+	derived := kp.PublicKey().PublicKey()
+	return constantTimeEqual(derived[:], public)
 }
 
 func verifyLegacySignedPreKey(idPair *ecc.ECKeyPair, spk *LegacySignedPreKey) bool {
@@ -332,9 +351,12 @@ func (l *LegacyState) refill(random io.Reader) error {
 }
 
 func (l *LegacyState) rotateSignedPreKey(now int64, random io.Reader) error {
-	used := make(map[uint32]struct{}, len(l.PreKeys)+2)
+	used := make(map[uint32]struct{}, len(l.PreKeys)+4)
 	for _, pk := range l.PreKeys {
 		used[pk.ID] = struct{}{}
+	}
+	if l.SignedPreKey != nil {
+		used[l.SignedPreKey.ID] = struct{}{}
 	}
 	if l.OldSignedPreKey != nil {
 		used[l.OldSignedPreKey.ID] = struct{}{}
@@ -409,6 +431,7 @@ func (a *Account) LegacyBundle() (*LegacyBundle, error) {
 // legacyStore adapts LegacyState to the libsignal store interfaces for one
 // operation. Mutations are committed back to LegacyState only by commit().
 type legacyStore struct {
+	target   *LegacyState
 	state    *LegacyState
 	sessions map[string]*record.Session
 	dirty    map[string]bool
@@ -418,7 +441,7 @@ type legacyStore struct {
 
 func newLegacyStore(state *LegacyState) *legacyStore {
 	return &legacyStore{
-		state: state, sessions: make(map[string]*record.Session),
+		target: state, state: cloneLegacyState(state), sessions: make(map[string]*record.Session),
 		dirty: make(map[string]bool), prekeys: make(map[uint32]*PreKey),
 		removed: make(map[uint32]bool),
 	}
@@ -452,6 +475,9 @@ func (s *legacyStore) commit() error {
 	}
 	if err := s.state.refill(rand.Reader); err != nil {
 		return err
+	}
+	if s.target != nil && s.state != nil {
+		*s.target = *s.state
 	}
 	return nil
 }

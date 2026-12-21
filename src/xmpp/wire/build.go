@@ -300,7 +300,10 @@ func BuildMUCJoinWithPassword(room, nick string, historyMax int, password string
 		x.Add(WithText(NSMUC, "password", password))
 	}
 	if historyMax >= 0 {
-		history := New(NSMUC, "history").SetAttr("maxchars", "0")
+		// XEP-0045 §7.2.14: maxchars='0' means "no history". Emit only the
+		// maxstanzas limit so positive values do not suppress the requested
+		// history.
+		history := New(NSMUC, "history")
 		if historyMax == 0 {
 			history.SetAttr("maxstanzas", "0")
 		} else {
@@ -358,8 +361,8 @@ func BuildIQError(req *Element, errType, condition string) *Element {
 	errEl := New(NSClient, "error").SetAttr("type", errType)
 	errEl.Add(New("urn:ietf:params:xml:ns:xmpp-stanzas", condition))
 	iq.Add(errEl)
-	// RFC 6120 §8.3.2 requires an IQ error to include the original request
-	// payload so the initiator can correlate the failure.
+	// RFC 6120 §8.3.1 rule 6 permits including the original request payload
+	// in an error for diagnostics; correlation itself relies on the IQ id.
 	for _, child := range req.Children {
 		iq.Add(child)
 	}

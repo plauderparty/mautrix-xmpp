@@ -196,32 +196,6 @@ func (s *SQLStore) DeleteOMEMOPrepared(ctx context.Context, jobID string) error 
 	return nil
 }
 
-// DeleteOMEMOAccount removes all OMEMO rows for an account. It is called after
-// the user disables OMEMO, resets the account, or logs out.
-func (s *SQLStore) DeleteOMEMOAccount(ctx context.Context, account identity.JID) error {
-	if account.IsZero() {
-		return nil
-	}
-	id := account.Bare().String()
-	err := s.DoTxn(ctx, nil, func(ctx context.Context) error {
-		for _, q := range []string{
-			`DELETE FROM mautrix_xmpp_omemo_prepared WHERE account = $1`,
-			`DELETE FROM mautrix_xmpp_omemo_chats WHERE account = $1`,
-			`DELETE FROM mautrix_xmpp_omemo_accounts WHERE account = $1`,
-			`DELETE FROM mautrix_xmpp_deferred_inbound WHERE account = $1`,
-		} {
-			if _, err := s.Exec(ctx, q, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("delete OMEMO account state: %w", err)
-	}
-	return nil
-}
-
 // SetOMEMONoticeState updates the delivery state of a specific disable
 // generation without touching the optimistic account revision.
 func (s *SQLStore) SetOMEMONoticeState(ctx context.Context, account identity.JID, generation uint64, state string) error {

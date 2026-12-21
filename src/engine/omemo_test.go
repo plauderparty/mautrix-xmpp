@@ -125,22 +125,6 @@ func (s *testOMEMOStore) DeleteOMEMOPrepared(_ context.Context, jobID string) er
 	return nil
 }
 
-func (s *testOMEMOStore) DeleteOMEMOAccount(_ context.Context, account identity.JID) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := account.Bare().String()
-	delete(s.recs, id)
-	for key := range s.chats {
-		if strings.HasPrefix(key, id+"\x00") {
-			delete(s.chats, key)
-		}
-	}
-	for key := range s.prepared {
-		delete(s.prepared, key)
-	}
-	return nil
-}
-
 func (s *testOMEMOStore) SetOMEMONoticeState(_ context.Context, account identity.JID, generation uint64, state string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -258,9 +242,6 @@ func newOMEMOTestServer() *omemoTestServer {
 		omitFrom:    make(map[string]bool),
 		closed:      make(map[string]bool),
 		listFetches: make(map[string]int),
-	}
-	for _, f := range omemoRequiredPEPFeatures {
-		_ = f
 	}
 	return s
 }

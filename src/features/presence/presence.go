@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 )
 
+// Bounds on retained presence records and status text.
 const (
 	MaxBareJIDs    = 2048
 	MaxResources   = 4096
@@ -63,6 +64,7 @@ func NormalizeOptions(opts Options) Options {
 // the owner's observed presence and for ghost presence updates.
 type MatrixPresence string
 
+// Matrix-compatible presence values used for local ghost updates.
 const (
 	MatrixPresenceUnknown     MatrixPresence = ""
 	MatrixPresenceOnline      MatrixPresence = "online"
@@ -147,6 +149,7 @@ type Entry struct {
 	Summary Summary
 }
 
+// resourceState is the normalized XMPP presence advertised by one full JID.
 type resourceState struct {
 	show     string
 	status   string

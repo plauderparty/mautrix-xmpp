@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -180,16 +181,11 @@ func parseOMEMO2Envelope(el *Element, ownJID identity.JID, ownDevice uint32) (*O
 				return nil, fmt.Errorf("%w: invalid kex attribute", omemo.ErrMalformed)
 			}
 			kex := kexAttr == "true" || kexAttr == "1"
-			if rid != ownDevice && !jid.EqualBare(ownBare) {
+			// XEP-0384 §5.1/§5.6: device IDs are unique only within one
+			// account. Skip keys for other JIDs even when their numeric rid
+			// collides with ours.
+			if rid != ownDevice || !jid.EqualBare(ownBare) {
 				continue
-			}
-			if rid != ownDevice {
-				continue
-			}
-			if !jid.EqualBare(ownBare) {
-				// A key with our device id addressed to another account is
-				// suspicious; never select it.
-				return nil, omemo.ErrNotForUs
 			}
 			if found != nil {
 				return nil, fmt.Errorf("%w: duplicate key for this device", omemo.ErrMalformed)
@@ -440,7 +436,7 @@ func DecodeSCEEnvelope(data []byte, expectedFrom, expectedTo string, requireFrom
 	if root.Name.Space != NSSCE || root.Name.Local != "envelope" {
 		return nil, fmt.Errorf("%w: SCE root", omemo.ErrMalformed)
 	}
-	var content, rpad, from, to *Element
+	var content, rpad, from, to, timestamp *Element
 	for _, child := range root.Children {
 		if child.Name.Space != NSSCE {
 			return nil, fmt.Errorf("%w: SCE child namespace", omemo.ErrMalformed)
@@ -452,8 +448,10 @@ func DecodeSCEEnvelope(data []byte, expectedFrom, expectedTo string, requireFrom
 			}
 			content = child
 		case "rpad":
-			if rpad != nil || len(child.Text) > 128<<10 {
-				return nil, fmt.Errorf("%w: invalid SCE rpad", omemo.ErrMalformed)
+			// XEP-0420 §4 allows arbitrarily large padding values within the
+			// overall stanza size bound; do not impose a smaller rpad limit.
+			if rpad != nil {
+				return nil, fmt.Errorf("%w: duplicate SCE rpad", omemo.ErrMalformed)
 			}
 			rpad = child
 		case "from":
@@ -467,7 +465,17 @@ func DecodeSCEEnvelope(data []byte, expectedFrom, expectedTo string, requireFrom
 			}
 			to = child
 		case "time":
-			// Optional timestamp affix; not used for security decisions.
+			if timestamp != nil {
+				return nil, fmt.Errorf("%w: duplicate SCE time", omemo.ErrMalformed)
+			}
+			timestamp = child
+			if len(child.Children) > 0 || strings.TrimSpace(child.Text) != "" {
+				return nil, fmt.Errorf("%w: SCE time contains content", omemo.ErrMalformed)
+			}
+			stamp := child.Attr("stamp")
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+				return nil, fmt.Errorf("%w: invalid SCE time stamp", omemo.ErrMalformed)
+			}
 		default:
 			return nil, fmt.Errorf("%w: unknown SCE affix", omemo.ErrMalformed)
 		}
@@ -491,23 +499,30 @@ func DecodeSCEEnvelope(data []byte, expectedFrom, expectedTo string, requireFrom
 			}
 		}
 	}
-	if expectedTo != "" {
-		if to == nil {
-			return nil, fmt.Errorf("%w: missing SCE to", omemo.ErrMalformed)
-		}
+	if to != nil {
 		toJID, err := identity.ParseJID(to.Attr("jid"))
 		if err != nil || toJID.Resource != "" {
 			return nil, fmt.Errorf("%w: SCE to jid", omemo.ErrMalformed)
 		}
-		expected, err := identity.ParseJID(expectedTo)
-		if err != nil || !toJID.EqualBare(expected.Bare()) {
-			return nil, fmt.Errorf("%w: SCE to mismatch", omemo.ErrMalformed)
+		if expectedTo != "" {
+			expected, err := identity.ParseJID(expectedTo)
+			if err != nil || !toJID.EqualBare(expected.Bare()) {
+				return nil, fmt.Errorf("%w: SCE to mismatch", omemo.ErrMalformed)
+			}
 		}
+	} else if expectedTo != "" {
+		return nil, fmt.Errorf("%w: missing SCE to", omemo.ErrMalformed)
 	}
 	msg := New(NSClient, "message")
 	for _, child := range content.Children {
+		if child.Name.Space == "" {
+			return nil, fmt.Errorf("%w: SCE content child has no namespace", omemo.ErrMalformed)
+		}
 		if child.Name.Local == "encrypted" || child.Name.Local == "message" {
 			return nil, fmt.Errorf("%w: forbidden element in SCE content", omemo.ErrMalformed)
+		}
+		if child.Name.Space == NSHints || child.Name.Space == NSStanzaID || child.Name.Space == NSDelay {
+			return nil, fmt.Errorf("%w: server-processed element in SCE content", omemo.ErrMalformed)
 		}
 		msg.Add(child)
 	}

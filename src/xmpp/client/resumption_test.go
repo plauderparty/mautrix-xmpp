@@ -53,7 +53,7 @@ func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {
 			if h != "3" || prev != "stream-1" {
 				t.Errorf("resume request h=%q previd=%q", h, prev)
 			}
-			_, _ = io.WriteString(server, `<resumed xmlns='urn:xmpp:sm:3' h='9' id='stream-2'/>`)
+			_, _ = io.WriteString(server, `<resumed xmlns='urn:xmpp:sm:3' h='9' previd='stream-1'/>`)
 			return
 		}
 	}()
@@ -71,7 +71,7 @@ func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !outcome.resumed || outcome.serverH != 9 || outcome.streamID != "stream-2" {
+	if !outcome.resumed || outcome.serverH != 9 || outcome.streamID != "" {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	<-done

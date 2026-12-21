@@ -109,7 +109,10 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 		}
 	}
 	if event.Chat.Kind == messaging.ChatGroup && !e.isRoomJoined(event.Chat.Peer) {
-		e.requestJoin(ctx, conn, event.Chat.Peer)
+		if !e.requestJoin(ctx, conn, event.Chat.Peer) {
+			e.finishJob(job, &event, reliability.JobDead, ErrRoomNotJoined)
+			return
+		}
 		e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")
 		return
 	}
@@ -118,7 +121,10 @@ func (e *Engine) sendClaimed(ctx context.Context, conn Connection, job reliabili
 			// A reconnect may still be waiting for the room join to be
 			// confirmed. Keep the private message queued like a group message
 			// instead of permanently discarding it before the join completes.
-			e.requestJoin(ctx, conn, event.Chat.Peer)
+			if !e.requestJoin(ctx, conn, event.Chat.Peer) {
+				e.finishJob(job, &event, reliability.JobDead, ErrRoomNotJoined)
+				return
+			}
 			e.retryJob(job, 250*time.Millisecond, "room join has not been confirmed")
 			return
 		}
@@ -262,19 +268,24 @@ func (e *Engine) isRoomJoined(room identity.JID) bool {
 	return state != nil && state.joined
 }
 
-func (e *Engine) requestJoin(ctx context.Context, conn Connection, room identity.JID) {
+func (e *Engine) requestJoin(ctx context.Context, conn Connection, room identity.JID) bool {
 	e.mu.Lock()
 	state := e.rooms[room.Bare().String()]
-	var nick string
-	if state != nil && !state.joined && e.cfg.Now().Sub(state.joinAttempt) >= 2*time.Second {
+	if state == nil {
+		e.mu.Unlock()
+		return false
+	}
+	nick := ""
+	if !state.joined && e.cfg.Now().Sub(state.joinAttempt) >= 2*time.Second {
 		nick = state.nick
 		state.joinAttempt = e.cfg.Now()
 	}
 	e.mu.Unlock()
 	if nick == "" {
-		return
+		return true
 	}
 	if err := conn.Send(ctx, xmppwire.BuildMUCJoin(room.Bare().String(), nick, 0)); err != nil {
 		e.log.Debug().Err(err).Str("room", room.Bare().String()).Msg("MUC join retry could not be sent")
 	}
+	return true
 }

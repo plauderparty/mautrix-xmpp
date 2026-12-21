@@ -11,14 +11,26 @@ import (
 	"strings"
 )
 
+// XML safety bounds applied by ParseElement and TokenReader. RFC 6120 §11
+// restricts XML features, and independently bounding depth, nodes, attributes
+// and bytes prevents entity expansion and memory exhaustion.
 const (
-	MaxDepth       = 64
-	MaxNodes       = 4096
-	MaxAttributes  = 4096
+	// MaxDepth is the maximum element nesting accepted from a peer.
+	MaxDepth = 64
+	// MaxNodes bounds elements per complete stanza.
+	MaxNodes = 4096
+	// MaxAttributes bounds attributes across one stanza tree.
+	MaxAttributes = 4096
+	// MaxElementSize bounds summed name, text and attribute bytes.
 	MaxElementSize = 1 << 20
 )
 
+// ErrTooLarge reports a stanza tree exceeding one of the XML safety bounds.
 var ErrTooLarge = errors.New("XML element exceeds safety limit")
+
+// ErrRestrictedXML reports an RFC 6120 §11.1 forbidden XML construct such as
+// a comment, processing instruction or directive inside a stanza.
+var ErrRestrictedXML = errors.New("restricted XML construct")
 
 // Element is a generic XML element with expanded namespace names. It is a
 // tree rather than a struct so that XMPP extensions do not require a new
@@ -39,6 +51,7 @@ type Part struct {
 	Element *Element
 }
 
+// Attr returns the first unqualified attribute with local name local.
 func (e *Element) Attr(local string) string {
 	for _, attr := range e.Attrs {
 		if attr.Name.Space == "" && attr.Name.Local == local {
@@ -48,6 +61,7 @@ func (e *Element) Attr(local string) string {
 	return ""
 }
 
+// Child returns the first child in expanded namespace space with local name.
 func (e *Element) Child(space, local string) *Element {
 	for _, child := range e.Children {
 		if child.Name.Space == space && child.Name.Local == local {
@@ -57,6 +71,7 @@ func (e *Element) Child(space, local string) *Element {
 	return nil
 }
 
+// ChildrenNamed returns all direct children matching space and local name.
 func (e *Element) ChildrenNamed(space, local string) []*Element {
 	var out []*Element
 	for _, child := range e.Children {
@@ -133,6 +148,10 @@ func parseElement(dec *xml.Decoder, start xml.StartElement, depth int, state *pa
 			}
 			text.Write(t)
 			el.Parts = append(el.Parts, Part{Text: string(t)})
+		case xml.Comment, xml.ProcInst, xml.Directive:
+			// RFC 6120 §11.1 XML restrictions prohibit comments, processing
+			// instructions and DTD/directive constructs in XMPP streams.
+			return nil, fmt.Errorf("%w: comments, processing instructions and directives are not allowed", ErrRestrictedXML)
 		case xml.EndElement:
 			el.Text = text.String()
 			return el, nil
@@ -180,13 +199,15 @@ type tokenState struct {
 	textDone bool
 }
 
+// NewTokenReader streams root as XML tokens without a full byte-slice copy.
 func NewTokenReader(root *Element) *TokenReader {
 	return &TokenReader{stack: []tokenState{{element: root}}}
 }
 
-// Token implements encoding/xml.TokenReader (Go 1.27's streaming interface).
+// Token implements xml.TokenReader.
 func (r *TokenReader) Token() (xml.Token, error) { return r.ReadToken() }
 
+// ReadToken emits the next start, character, end or EOF token.
 func (r *TokenReader) ReadToken() (xml.Token, error) {
 	if len(r.stack) == 0 {
 		return nil, io.EOF

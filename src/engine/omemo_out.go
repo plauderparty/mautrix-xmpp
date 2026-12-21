@@ -236,15 +236,10 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 	}
 	encryptedChat := plan.chatMode == omemo.ChatEncrypted
 	if plan.legacy() {
-		return e.prepareLegacyOMEMOSend(ctx, job, event, encryptedChat, plan.legacyDevices)
+		return e.prepareLegacyOMEMOSend(ctx, job, event, plan.legacyDevices)
 	}
 	peerJID := event.Chat.Peer.Bare()
 	peerDevices := plan.peerDevices
-	if !encryptedChat {
-		if err := store.SetOMEMOChatMode(ctx, e.cfg.Account, event.Chat.PortalID(), omemo.ChatEncrypted); err != nil {
-			return nil, true, err
-		}
-	}
 
 	ownDevices, err := e.omemoFetchDevicesCached(ctx, e.cfg.Account.Bare())
 	if err != nil {
@@ -488,6 +483,10 @@ func (e *Engine) prepareOMEMOSend(ctx context.Context, conn Connection, job reli
 		e.omemoMu.Unlock()
 		return nil, true, err
 	}
+	if _, _, err := e.ensureOMEMOChatEncrypted(ctx, store, event.Chat); err != nil {
+		e.omemoMu.Unlock()
+		return nil, true, err
+	}
 	if err := e.savePreparedOMEMO(ctx, store, rec, acct, omemo.Protocol2, job.ID, stanza); err != nil {
 		e.omemoMu.Unlock()
 		return nil, true, err
@@ -510,7 +509,7 @@ func (e *Engine) savePreparedOMEMO(ctx context.Context, store OMEMOStore, rec *o
 	}
 	rec.Sealed = sealed
 	rec.DeviceID = acct.DeviceID
-	rec.Protocols = protocols
+	rec.Protocols = mergeOMEMOProtocols(rec.Protocols, protocols)
 	rec.UpdatedAt = e.cfg.Now()
 	_, err = store.SaveOMEMOAccountWithPrepared(ctx, *rec, rec.Revision, jobID, rawStanza)
 	return err

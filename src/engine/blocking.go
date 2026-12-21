@@ -109,10 +109,11 @@ func (e *Engine) isBlockedLocked(sender identity.JID) bool {
 	if sender.IsZero() {
 		return false
 	}
-	candidates := [3]identity.JID{
+	candidates := [4]identity.JID{
 		sender,
 		sender.Bare(),
 		{Domain: sender.Domain},
+		{Domain: sender.Domain, Resource: sender.Resource},
 	}
 	for _, candidate := range candidates {
 		if candidate.IsZero() {
@@ -584,6 +585,11 @@ func (e *Engine) notifyBlockChanges(ctx context.Context, changes []BlockChange) 
 }
 
 func (e *Engine) validBlockingPushSender(raw string) bool {
+	if raw == "" {
+		// XEP-0191 §3.3 allows server-generated pushes without a from
+		// attribute; RFC 6120 §8.1.2.1 rule 4 treats that as the account.
+		return true
+	}
 	from, err := identity.ParseJID(raw)
 	if err != nil || !from.IsBare() {
 		return false
@@ -667,6 +673,25 @@ func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xep0191.Bloc
 	defer e.blockMu.Unlock()
 	var changes []BlockChange
 	conflict := false
+	if push.All {
+		// XEP-0191 §3.5: an empty <unblock/> means the server cleared the
+		// whole list. Preserve locally desired dirty blocks for the sync
+		// worker, but remove synchronized server entries and notify Matrix.
+		for key, cached := range e.blocks {
+			if cached.Blocked && cached.Dirty {
+				conflict = true
+				continue
+			}
+			if err := e.deleteBlockStateLocked(ctx, cached.JID); err != nil {
+				return changes, conflict, err
+			}
+			if cached.Blocked {
+				changes = append(changes, BlockChange{JID: cached.JID, Blocked: false, Source: BlockSourcePush})
+			}
+			_ = key
+		}
+		return changes, conflict, nil
+	}
 	for _, jid := range push.JIDs {
 		key := jid.String()
 		cached, exists := e.blocks[key]

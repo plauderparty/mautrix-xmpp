@@ -27,6 +27,10 @@ type mucRoom struct {
 	created     bool
 	joinAttempt time.Time
 	occupants   map[string]groups.Occupant
+	// pending holds occupant presence received before the self-presence
+	// confirmation (status 110). XEP-0045 §7.2.2 requires the server to send
+	// the full occupant list first, so it cannot be discarded while unjoined.
+	pending map[string]groups.Occupant
 }
 
 // JoinMUC makes the room desired and waits until the server confirms the
@@ -53,25 +57,36 @@ func (e *Engine) joinMUC(ctx context.Context, room identity.JID, nick, password 
 	}
 	e.mu.Lock()
 	state := e.rooms[room.String()]
+	if state != nil && state.joined && state.nick == nick {
+		e.mu.Unlock()
+		return nil
+	}
+	e.mu.Unlock()
+
+	// Persist the user's intent before mutating in-memory state or joining.
+	// If the process dies now, startup will rejoin; a failed or cancelled
+	// first join rolls it back.
+	if err := e.store.PutMUC(ctx, e.cfg.Account, reliability.MUCSubscription{Room: room, Nick: nick}); err != nil {
+		return fmt.Errorf("persist MUC subscription: %w", err)
+	}
+	waiter := make(chan error, 1)
+	e.mu.Lock()
+	state = e.rooms[room.String()]
 	if state == nil {
 		state = &mucRoom{room: room, occupants: make(map[string]groups.Occupant)}
 		e.rooms[room.String()] = state
 	}
-	if state.joined && state.nick == nick {
-		e.mu.Unlock()
-		return nil
+	if state.joined {
+		// XEP-0045 §7.6 nick change: keep the room joined and the occupant
+		// roster intact until the server confirms the new nick.
+		state.nick = nick
+	} else {
+		state.nick = nick
+		state.created = false
+		state.pending = make(map[string]groups.Occupant)
 	}
-	state.nick, state.joined, state.created = nick, false, false
-	waiter := make(chan error, 1)
 	e.joins[room.String()] = append(e.joins[room.String()], waiter)
 	e.mu.Unlock()
-
-	// Persist the user's intent before the network join. If the process dies
-	// now, startup will rejoin; a failed or cancelled first join rolls it back.
-	if err := e.store.PutMUC(ctx, e.cfg.Account, reliability.MUCSubscription{Room: room, Nick: nick}); err != nil {
-		e.removeJoinWaiter(room, waiter)
-		return fmt.Errorf("persist MUC subscription: %w", err)
-	}
 	if err := conn.Send(ctx, xmppwire.BuildMUCJoinWithPassword(room.String(), nick, 0, password)); err != nil {
 		e.abortJoin(context.Background(), room)
 		return fmt.Errorf("send MUC join: %w", err)
@@ -131,25 +146,13 @@ func (e *Engine) loadMUCSubscriptions(ctx context.Context) {
 		if _, exists := e.rooms[room.String()]; exists {
 			continue
 		}
-		e.rooms[room.String()] = &mucRoom{room: room, nick: sub.Nick, occupants: make(map[string]groups.Occupant)}
-	}
-}
-
-func (e *Engine) removeJoinWaiter(room identity.JID, target chan error) {
-	key := room.String()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	waiters := e.joins[key]
-	for i, waiter := range waiters {
-		if waiter == target {
-			waiters = append(waiters[:i], waiters[i+1:]...)
-			break
+		// Persisted subscriptions are established memberships: a failed
+		// reconnect join must preserve them for retry rather than treating
+		// them as a brand-new join and deleting the portal data.
+		e.rooms[room.String()] = &mucRoom{
+			room: room, nick: sub.Nick, everJoined: true,
+			occupants: make(map[string]groups.Occupant),
 		}
-	}
-	if len(waiters) == 0 {
-		delete(e.joins, key)
-	} else {
-		e.joins[key] = waiters
 	}
 }
 
@@ -158,6 +161,7 @@ func (e *Engine) rejoinRooms(ctx context.Context, conn Connection) {
 	states := make([]*mucRoom, 0, len(e.rooms))
 	for _, state := range e.rooms {
 		state.joined = false
+		state.pending = nil
 		old := state.occupants
 		state.occupants = make(map[string]groups.Occupant)
 		states = append(states, state)
@@ -170,7 +174,9 @@ func (e *Engine) rejoinRooms(ctx context.Context, conn Connection) {
 		if ctx.Err() != nil {
 			return
 		}
+		e.mu.Lock()
 		state.joinAttempt = e.cfg.Now()
+		e.mu.Unlock()
 		if err := conn.Send(ctx, xmppwire.BuildMUCJoin(state.room.String(), state.nick, 0)); err != nil {
 			e.log.Debug().Err(err).Str("room", state.room.String()).Msg("Failed to send MUC join presence")
 		}
@@ -218,6 +224,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		} else {
 			state.joined = false
 			state.selfID, state.selfNick = "", ""
+			state.pending = nil
 			old = state.occupants
 			state.occupants = make(map[string]groups.Occupant)
 		}
@@ -246,6 +253,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			}
 			state.joined = false
 			state.selfID, state.selfNick = "", ""
+			state.pending = nil
 			old := state.occupants
 			state.occupants = make(map[string]groups.Occupant)
 			waiters := e.takeJoinWaitersLocked(key)
@@ -263,8 +271,20 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		wasJoined := state.joined
 		state.created = hasMUCStatusCode(decoded.Codes, 201)
 		old := state.occupants
+		var pendingJoins []groups.Occupant
 		if !wasJoined {
+			// Install occupants buffered before the self-presence. Other
+			// occupants' presence was delivered before status 110 per
+			// XEP-0045 §7.1/§7.2.2.
 			state.occupants = make(map[string]groups.Occupant)
+			for id, occ := range state.pending {
+				if id != self.ID {
+					state.occupants[id] = occ
+					pendingJoins = append(pendingJoins, occ)
+				}
+			}
+			sort.Slice(pendingJoins, func(i, j int) bool { return pendingJoins[i].ID < pendingJoins[j].ID })
+			state.pending = nil
 		} else {
 			delete(state.occupants, state.selfID)
 		}
@@ -276,17 +296,36 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		if !wasJoined {
 			// A confirmed first self-presence starts a fresh roster.
 			e.emitLeftOccupants(ctx, state.room, old)
+			if sink, ok := e.sink.(GroupSink); ok {
+				for _, occ := range pendingJoins {
+					if err := sink.HandleGroupPresence(ctx, &groups.Presence{
+						Room: decoded.Room, Occupant: occ, Action: groups.PresenceJoin,
+					}); err != nil {
+						e.log.Warn().Err(err).Msg("Failed to forward initial MUC occupant")
+					}
+				}
+			}
 		}
 		notifyJoinWaiters(waiters, nil)
 		go e.discoverRoomCapabilities(ctx, state.room)
 		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
 		return true
 	}
+	leave := decoded.Type == "unavailable"
 	if !state.joined {
+		// XEP-0045 sends the other occupants' presence before the self
+		// presence with status 110. Buffer it until the join is confirmed.
+		if !leave {
+			if state.pending == nil {
+				state.pending = make(map[string]groups.Occupant)
+			}
+			state.pending[decoded.Occupant.ID] = decoded.Occupant
+		} else if state.pending != nil {
+			delete(state.pending, decoded.Occupant.ID)
+		}
 		e.mu.Unlock()
 		return true
 	}
-	leave := decoded.Type == "unavailable"
 	action := groups.PresenceJoin
 	if _, existed := state.occupants[decoded.Occupant.ID]; existed {
 		action = groups.PresenceUpdate

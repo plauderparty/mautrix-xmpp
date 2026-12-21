@@ -178,7 +178,7 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 	// A successfully authenticated OMEMO message makes the conversation
 	// sticky-encrypted. Persist that before advancing ratchet state so a
 	// failure cannot cause a later plaintext downgrade.
-	chatChanged, err := markOMEMOChatEncrypted(ctx, store, e.cfg.Account, base.Chat)
+	_, chatChanged, err := e.ensureOMEMOChatEncrypted(ctx, store, base.Chat)
 	if err != nil {
 		e.omemoMu.Unlock()
 		return true, fmt.Errorf("%w: persist OMEMO chat policy: %v", ErrStorage, err)
@@ -254,7 +254,7 @@ func (e *Engine) persistDecryptedOMEMO(ctx context.Context, store OMEMOStore, re
 	}
 	rec.Sealed = sealed
 	rec.DeviceID = acct.DeviceID
-	rec.Protocols = protocols
+	rec.Protocols = mergeOMEMOProtocols(rec.Protocols, protocols)
 	rec.UpdatedAt = now
 	if event == nil {
 		rev, saveErr := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
@@ -339,14 +339,11 @@ func (e *Engine) sendOMEMOEmptyAck(ctx context.Context, conn Connection, sender 
 	}
 	rec.Sealed = sealed
 	rec.UpdatedAt = time.Now().UTC()
-	rev, err := store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
+	_, err = store.SaveOMEMOAccount(ctx, *rec, rec.Revision)
 	e.omemoMu.Unlock()
 	if err != nil {
 		return
 	}
-	_ = rev
-	now := e.cfg.Now()
-	_ = now
 	event := &messaging.Event{
 		Account:   e.cfg.Account,
 		Chat:      messaging.DirectChat(sender.Bare()),

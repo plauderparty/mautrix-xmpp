@@ -1,5 +1,8 @@
 // Package security provides versioned authenticated encryption for credentials
-// that the bridge must recover in plaintext (XMPP passwords).
+// that the bridge must recover in plaintext (XMPP passwords), resumable stream
+// state, invitations and OMEMO private state. Recoverable secrets use
+// AES-256-GCM (NIST SP 800-38D) with a random 96-bit nonce; AAD binds ciphertext
+// to its owner and purpose. The version prefix reserves format migration.
 package security
 
 import (
@@ -18,15 +21,19 @@ import (
 )
 
 const (
+	// KeySize is the 256-bit master key length required by ParseKey and Seal.
 	KeySize        = 32
 	cipherVersion  = "v1"
 	maxKeyFileSize = 4096
 )
 
 var (
-	ErrInvalidKey      = errors.New("invalid encryption key")
+	// ErrInvalidKey reports a missing, malformed or unprotected encryption key.
+	ErrInvalidKey = errors.New("invalid encryption key")
+	// ErrMalformedSecret reports an invalid sealed value or unsupported version.
 	ErrMalformedSecret = errors.New("malformed encrypted secret")
-	ErrCannotDecrypt   = errors.New("cannot decrypt secret")
+	// ErrCannotDecrypt reports authentication failure for a sealed value.
+	ErrCannotDecrypt = errors.New("cannot decrypt secret")
 )
 
 // Box encrypts secrets with AES-256-GCM. It is safe for concurrent use.

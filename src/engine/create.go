@@ -97,7 +97,7 @@ func (e *Engine) configureNewRoom(ctx context.Context, room identity.JID, cfg Ro
 }
 
 // SetMUCName changes the configured room name without altering the room JID
-// or portal key. Room configuration is an owner/admin operation.
+// or portal key. XEP-0045 §5.2.1 reserves room configuration to owners.
 func (e *Engine) SetMUCName(ctx context.Context, room identity.JID, name string) error {
 	room = room.Bare()
 	name = strings.TrimSpace(name)
@@ -109,12 +109,12 @@ func (e *Engine) SetMUCName(ctx context.Context, room identity.JID, name string)
 	allowed := false
 	if state != nil && state.joined {
 		if self, ok := state.occupants[state.selfID]; ok {
-			allowed = self.Affiliation == groups.AffiliationOwner || self.Affiliation == groups.AffiliationAdmin
+			allowed = self.Affiliation == groups.AffiliationOwner
 		}
 	}
 	e.mu.Unlock()
 	if !allowed {
-		return errors.New("only an XMPP room owner or admin can change its name")
+		return errors.New("only an XMPP room owner can change its name")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

@@ -42,7 +42,10 @@ func EncodeXML(root *Element) ([]byte, error) {
 // ParseXML parses exactly one complete XML element, applying the same depth and
 // size limits as stanza parsing. Trailing data is rejected.
 func ParseXML(data []byte) (*Element, error) {
-	if len(data) == 0 || len(data) > MaxElementSize {
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	if len(data) > MaxElementSize {
 		return nil, fmt.Errorf("%w: XML document size", ErrTooLarge)
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
@@ -58,13 +61,25 @@ func ParseXML(data []byte) (*Element, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-				if err == nil {
+			// Only whitespace and XML comments/PIs may trail the root element.
+			for {
+				tail, err := dec.Token()
+				if errors.Is(err, io.EOF) {
+					return el, nil
+				}
+				if err != nil {
+					return nil, err
+				}
+				switch tailToken := tail.(type) {
+				case xml.CharData:
+					if len(bytes.TrimSpace(tailToken)) != 0 {
+						return nil, errors.New("trailing XML content")
+					}
+				case xml.Comment, xml.ProcInst:
+				default:
 					return nil, errors.New("trailing XML content")
 				}
-				return nil, err
 			}
-			return el, nil
 		case xml.CharData:
 			if len(bytes.TrimSpace(t)) != 0 {
 				return nil, errors.New("text before XML root element")

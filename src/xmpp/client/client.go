@@ -387,8 +387,8 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 		c.smMu.Unlock()
 		c.log.Info().Bool("stream_resumption", true).Int("pending_unacked", pending).Msg("Resumed XMPP stream")
 	} else {
-		// Serve owns reading the stream during feature negotiation so the
-		// server's <enabled/> response reaches the stream-management handler.
+		// receiveLoop owns reading the negotiated stream so stream-management
+		// bookkeeping stays explicit and IQ errors are counted uniformly.
 		go c.serve()
 		if err := c.enableStreamManagement(ctx); err != nil {
 			c.closeTransport()
@@ -398,8 +398,10 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 			c.closeTransport()
 			return nil, fmt.Errorf("send initial presence: %w", err)
 		}
-		// XEP-0280 requires initial presence before carbons are enabled. Failure
-		// to enable carbons is not fatal: MAM catch-up still supplies messages.
+		// XEP-0280 §4 enables carbons with an IQ set; failure is not fatal
+		// because MAM catch-up still supplies messages.
+		// Sending initial presence first is harmless local ordering, not a
+		// protocol prerequisite.
 		if err := c.requestControl(ctx, "enable-carbons", xmppwire.BuildCarbonsEnable("enable-carbons")); err != nil {
 			c.log.Debug().Err(err).Msg("Message carbons were not enabled")
 		} else {
@@ -555,7 +557,7 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 		writeCtx, cancelWrite = context.WithTimeout(ctx, defaultWriteTimeout)
 		defer cancelWrite()
 	}
-	if err := c.session.Send(writeCtx, xmppwire.NewTokenReader(stanza)); err != nil {
+	if err := c.sendTokenReader(writeCtx, xmppwire.NewTokenReader(stanza)); err != nil {
 		if enabled {
 			c.smMu.Lock()
 			if c.smWaiters != nil {
@@ -571,7 +573,7 @@ func (c *connection) Send(ctx context.Context, stanza *xmppwire.Element) error {
 	if enabled {
 		// Asking for an acknowledgement avoids waiting for the server's own
 		// batching interval. It is a stream element, not a counted stanza.
-		_ = c.session.Send(writeCtx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r")))
+		_ = c.sendTokenReader(writeCtx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r")))
 	}
 	c.writeMu.Unlock()
 	if !enabled {
@@ -840,11 +842,11 @@ func (c *connection) retransmitUnacked(ctx context.Context) error {
 		if alreadyAcked {
 			continue
 		}
-		if err := c.session.Send(ctx, xmppwire.NewTokenReader(item.Stanza)); err != nil {
+		if err := c.sendTokenReader(ctx, xmppwire.NewTokenReader(item.Stanza)); err != nil {
 			return err
 		}
 	}
-	if err := c.session.Send(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r"))); err != nil {
+	if err := c.sendTokenReader(ctx, xmppwire.NewTokenReader(xmppwire.New(xmppwire.NSStreamManagement, "r"))); err != nil {
 		return err
 	}
 	return nil
@@ -877,7 +879,7 @@ func (c *connection) enableStreamManagement(ctx context.Context) error {
 	c.smNegotiating = true
 	c.smMu.Unlock()
 	c.writeMu.Lock()
-	err := c.session.Send(ctx, xmppwire.NewTokenReader(enable))
+	err := c.sendTokenReader(ctx, xmppwire.NewTokenReader(enable))
 	c.writeMu.Unlock()
 	if err != nil {
 		c.smMu.Lock()
@@ -988,7 +990,12 @@ func (c *connection) closeTransport() {
 		close(c.done)
 		if c.session != nil {
 			if conn := c.session.Conn(); conn != nil {
+				// XEP-0198 §7 expects a clean stream close. Give the closing
+				// stream tag a short write budget before the socket goes away.
+				_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+				_ = c.session.Close()
 				_ = conn.Close()
+				return
 			}
 			_ = c.session.Close()
 		}
@@ -1075,8 +1082,14 @@ func classifyReadError(err error) error {
 	if errors.As(err, &syntaxErr) {
 		return &protocolError{condition: "not-well-formed", text: "malformed XML", err: err}
 	}
+	if errors.Is(err, xmppwire.ErrRestrictedXML) {
+		return &protocolError{condition: "restricted-xml", text: "restricted XML construct", err: err}
+	}
 	if errors.Is(err, xmppwire.ErrTooLarge) {
 		return &protocolError{condition: "policy-violation", text: "XML resource limit exceeded", err: err}
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return &protocolError{condition: "not-well-formed", text: "truncated XML stanza", err: err}
 	}
 	lower := strings.ToLower(err.Error())
 	switch {
@@ -1444,32 +1457,7 @@ func (c *connection) applyOutboundAck(h uint64) bool {
 }
 
 func (c *connection) skipElement(reader xml.TokenReader, start *xml.StartElement) error {
-	depth := 1
-	nodes := 0
-	remaining := xmppwire.MaxElementSize
-	for depth > 0 {
-		token, err := reader.Token()
-		if err != nil {
-			return err
-		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			depth++
-			nodes++
-			remaining -= len(t.Name.Local) + len(t.Name.Space)
-			if depth > xmppwire.MaxDepth || nodes > xmppwire.MaxNodes || remaining < 0 {
-				return fmt.Errorf("%w: skipped element exceeds safety limits", xmppwire.ErrTooLarge)
-			}
-		case xml.CharData:
-			remaining -= len(t)
-			if remaining < 0 {
-				return fmt.Errorf("%w: skipped element exceeds size limit", xmppwire.ErrTooLarge)
-			}
-		case xml.EndElement:
-			depth--
-		}
-	}
-	return nil
+	return skipXMLTokens(reader, start)
 }
 
 func (c *connection) writeStanza(el *xmppwire.Element) error {
@@ -1491,9 +1479,52 @@ func (c *connection) writeNonStanza(el *xmppwire.Element) error {
 }
 
 func (c *connection) sendElementLocked(el *xmppwire.Element) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return c.session.Send(ctx, xmppwire.NewTokenReader(el))
+	return c.sendTokenReader(context.Background(), xmppwire.NewTokenReader(el))
+}
+
+// sendTokenReader writes one XML token stream with deadline/cancellation
+// handling owned by the bridge. The caller holds writeMu.
+//
+// Mellium's Session.Send cancels its internal deadline watcher asynchronously
+// after returning. Reusing the connection immediately with a freshly canceled
+// context can therefore observe the stale "a long time ago" deadline and fail
+// an unrelated write with an immediate i/o timeout. Passing Background to
+// Mellium disables that watcher, while this helper waits for its own watcher
+// before clearing the deadline, keeping back-to-back writes serialized.
+func (c *connection) sendTokenReader(ctx context.Context, reader xml.TokenReader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	conn := c.session.Conn()
+	deadline := time.Now().Add(defaultWriteTimeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if conn != nil {
+		_ = conn.SetWriteDeadline(deadline)
+	}
+	done := make(chan struct{})
+	var cancelWatch sync.WaitGroup
+	if ctx.Done() != nil {
+		cancelWatch.Add(1)
+		go func() {
+			defer cancelWatch.Done()
+			select {
+			case <-ctx.Done():
+				if conn != nil {
+					_ = conn.SetWriteDeadline(time.Unix(1, 0))
+				}
+			case <-done:
+			}
+		}()
+	}
+	err := c.session.Send(context.Background(), reader)
+	close(done)
+	cancelWatch.Wait()
+	if conn != nil {
+		_ = conn.SetWriteDeadline(time.Time{})
+	}
+	return err
 }
 
 // prepareOutboundLocked assigns the next stream-management sequence and

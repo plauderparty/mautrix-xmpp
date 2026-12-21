@@ -21,13 +21,20 @@ type MUCPresence struct {
 	Reason   string
 }
 
-// DecodeMUCPresence returns false for presence unrelated to a MUC (for
-// example ordinary roster presence) and for stanzas without a muc#user child.
+// DecodeMUCPresence parses MUC occupant presence and join errors (XEP-0045
+// §7.2.2 and §7.2.5–§7.2.11). It returns false for roster presence and other
+// stanzas without MUC markers.
 func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, error) {
-	if el.Name.Local != "presence" {
+	if el == nil || el.Name.Local != "presence" {
 		return nil, false, nil
 	}
 	x := el.Child(NSMUCUser, "x")
+	presenceType := strings.ToLower(strings.TrimSpace(el.Attr("type")))
+	if x == nil && presenceType == "error" {
+		// Join errors use <x xmlns='http://jabber.org/protocol/muc'/> rather
+		// than the muc#user namespace.
+		x = el.Child(NSMUC, "x")
+	}
 	if x == nil {
 		return nil, false, nil
 	}
@@ -36,7 +43,7 @@ func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, erro
 		return nil, true, errors.New("MUC presence has an invalid sender")
 	}
 	out := &MUCPresence{
-		Room: from.Bare(), Nick: from.Resource, Type: el.Attr("type"),
+		Room: from.Bare(), Nick: from.Resource, Type: presenceType,
 		Occupant: groups.Occupant{ID: from.Resource, Nick: from.Resource, Affiliation: groups.AffiliationNone, Role: groups.RoleNone},
 	}
 	for _, status := range x.ChildrenNamed(NSMUCUser, "status") {
@@ -66,7 +73,11 @@ func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, erro
 		}
 	}
 	if out.Type == "error" {
-		if errEl := el.Child(NSClient, "error"); errEl != nil {
+		errEl := el.Child(NSClient, "error")
+		if errEl == nil {
+			errEl = el.Child("", "error")
+		}
+		if errEl != nil {
 			for _, child := range errEl.Children {
 				if child.Name.Space == "urn:ietf:params:xml:ns:xmpp-stanzas" {
 					out.Reason = child.Name.Local
@@ -81,20 +92,31 @@ func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, erro
 	return out, true, nil
 }
 
-// DecodeMUCSubject extracts a groupchat or MUC presence subject. The boolean is
-// true only when a subject element is present, which distinguishes clearing
-// the subject from a stanza without one.
+// DecodeMUCSubject extracts a groupchat room subject. The boolean is true
+// only when the stanza represents a subject change, which distinguishes
+// clearing the subject from a stanza without one. XEP-0045 §7.2.15/§8.1:
+// a groupchat message with a body or thread carries ordinary traffic even if
+// it also contains a subject, and the service may reflect subject changes
+// from either the room JID or the occupant JID.
 func DecodeMUCSubject(el *Element) (identity.JID, string, bool, error) {
-	if el.Name.Local != "message" && el.Name.Local != "presence" {
+	if el == nil || (el.Name.Local != "message" && el.Name.Local != "presence") {
 		return identity.JID{}, "", false, nil
 	}
+	if el.Name.Local == "message" {
+		if strings.ToLower(strings.TrimSpace(el.Attr("type"))) != "groupchat" {
+			return identity.JID{}, "", false, nil
+		}
+		if len(contentChildren(el, "body")) > 0 || len(contentChildren(el, "thread")) > 0 {
+			return identity.JID{}, "", false, nil
+		}
+	}
 	var subject *Element
-	for _, candidate := range el.ChildrenNamed("", "subject") {
+	for _, candidate := range el.ChildrenNamed(NSClient, "subject") {
 		subject = candidate
 		break
 	}
 	if subject == nil {
-		for _, candidate := range el.ChildrenNamed(NSClient, "subject") {
+		for _, candidate := range el.ChildrenNamed("", "subject") {
 			subject = candidate
 			break
 		}
@@ -103,16 +125,10 @@ func DecodeMUCSubject(el *Element) (identity.JID, string, bool, error) {
 		return identity.JID{}, "", false, nil
 	}
 	from, err := identity.ParseJID(el.Attr("from"))
-	if err != nil {
+	if err != nil || from.Local == "" {
 		return identity.JID{}, "", true, errors.New("MUC subject has an invalid sender")
 	}
-	// XEP-0045 room subjects are authored by the room itself, never by an
-	// occupant JID. Ignore subject elements copied into occupant messages or
-	// presence rather than letting a participant spoof the room topic.
-	if from.Local == "" || !from.IsBare() {
-		return identity.JID{}, "", false, nil
-	}
-	if el.Name.Local == "message" && el.Attr("type") != "groupchat" {
+	if el.Name.Local == "presence" && !from.IsBare() {
 		return identity.JID{}, "", false, nil
 	}
 	if len(subject.Text) > 64<<10 {
@@ -131,20 +147,19 @@ func truncateUTF8(value string, maxBytes int) string {
 	return value[:maxBytes]
 }
 
-// MUCInvite is a mediated invitation to a room. The password is kept only
-// until the bridge can encrypt it for storage and is never put in event text.
+// MUCInvite is a mediated XEP-0045 §7.8 invitation to a room. The password is
+// kept only until the bridge can encrypt it for storage and is never put in
+// event text.
 type MUCInvite struct {
 	Room     identity.JID
 	Inviter  identity.JID
-	Invitee  identity.JID
 	Reason   string
 	Password string
-	Direct   bool
 }
 
-// DecodeMUCInvite recognises an invitation addressed to the account. Direct
-// invitations are accepted only when the sender names the room explicitly;
-// the room is never inferred from an unverified display name.
+// DecodeMUCInvite recognises an invitation addressed to the account. The room
+// comes only from the authenticated message sender; it is never inferred from
+// an unverified display name.
 func DecodeMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error) {
 	if el == nil || el.Name.Local != "message" {
 		return nil, false, nil
@@ -176,7 +191,6 @@ func DecodeMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error
 		if err != nil || !invitee.Bare().EqualBare(account.Bare()) {
 			return nil, true, errors.New("MUC invitation is addressed to another account")
 		}
-		out.Invitee = invitee.Bare()
 	}
 	if reason := invite.Child(NSMUCUser, "reason"); reason != nil {
 		out.Reason = strings.TrimSpace(reason.Text)

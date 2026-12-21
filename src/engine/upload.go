@@ -69,13 +69,13 @@ func (e *Engine) UploadFile(ctx context.Context, filename, contentType string, d
 	req.Header.Set("Content-Type", contentType)
 	for _, header := range put.ChildrenNamed(xmppwire.NSHTTPUpload, "header") {
 		name := strings.TrimSpace(header.Attr("name"))
-		value := strings.TrimSpace(header.Text)
-		if !validUploadHeader(name, value) || unsafeUploadHeader(name) {
+		if !allowedUploadHeader(name) || !validUploadHeader(name, header.Text) {
 			continue
 		}
-		// XEP-0363 slots may require a specific Content-Type (for example a
-		// signed value); honor it instead of silently overwriting it.
-		req.Header.Set(name, value)
+		// XEP-0363 §4/§9.2: only Authorization, Cookie and Expires may be
+		// supplied by a slot and all other header names must be ignored.
+		// Preserve repeated headers via Add instead of overwriting.
+		req.Header.Add(name, header.Text)
 	}
 	client := media.NewHTTPClient(media.FetchPolicy{
 		AllowHTTP: e.cfg.AllowHTTP, AllowPrivate: e.cfg.AllowPrivateHTTP, Timeout: 60 * time.Second,
@@ -107,7 +107,7 @@ func validateUploadURL(raw string, allowHTTP bool) (*url.URL, error) {
 }
 
 func validUploadHeader(name, value string) bool {
-	if name == "" || value == "" || strings.ContainsAny(value, "\r\n") {
+	if name == "" || value == "" || strings.ContainsAny(value, "\r\n\x00") {
 		return false
 	}
 	for _, r := range name {
@@ -118,9 +118,9 @@ func validUploadHeader(name, value string) bool {
 	return true
 }
 
-func unsafeUploadHeader(name string) bool {
-	switch strings.ToLower(name) {
-	case "host", "content-length", "transfer-encoding", "connection", "upgrade", "trailer", "proxy-authorization", "proxy-connection":
+func allowedUploadHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "cookie", "expires":
 		return true
 	default:
 		return false
@@ -151,6 +151,22 @@ func (e *Engine) uploadServiceInfo(ctx context.Context) (string, int64, error) {
 	}
 	e.uploadService, e.uploadMax, e.uploadChecked = service, maxSize, true
 	return service, maxSize, nil
+}
+
+func dataFormField(info *xmppwire.Element, variable string) *xmppwire.DataField {
+	if info == nil {
+		return nil
+	}
+	for _, x := range info.ChildrenNamed(xmppwire.NSDataForm, "x") {
+		form := xmppwire.ParseDataForm(x)
+		if form == nil {
+			continue
+		}
+		if field := form.Field(variable); field != nil {
+			return field
+		}
+	}
+	return nil
 }
 
 func (e *Engine) discoverUploadService(ctx context.Context) (string, int64, error) {
@@ -189,18 +205,14 @@ func (e *Engine) discoverUploadService(ctx context.Context) (string, int64, erro
 		if !found {
 			continue
 		}
+		formType, maxField := dataFormField(info, "FORM_TYPE"), dataFormField(info, "max-file-size")
+		if formType == nil || len(formType.Values) == 0 || formType.Values[0] != xmppwire.NSHTTPUpload {
+			continue
+		}
 		maxSize := int64(media.DefaultMaxFileSize)
-		for _, x := range info.ChildrenNamed(xmppwire.NSDataForm, "x") {
-			for _, field := range x.ChildrenNamed(xmppwire.NSDataForm, "field") {
-				if field.Attr("var") != "max-file-size" {
-					continue
-				}
-				value := field.Child(xmppwire.NSDataForm, "value")
-				if value != nil {
-					if parsed, err := strconv.ParseInt(strings.TrimSpace(value.Text), 10, 64); err == nil && parsed > 0 {
-						maxSize = parsed
-					}
-				}
+		if maxField != nil && len(maxField.Values) > 0 {
+			if parsed, err := strconv.ParseInt(strings.TrimSpace(maxField.Values[0]), 10, 64); err == nil && parsed > 0 {
+				maxSize = parsed
 			}
 		}
 		return jid, maxSize, nil

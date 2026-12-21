@@ -4,19 +4,23 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 const (
 	// EncryptionAESGCM identifies XEP-0454 OMEMO media sharing.
 	EncryptionAESGCM = "aesgcm"
 
+	// AESGCMKeySize is the 256-bit key length required by XEP-0454.
 	AESGCMKeySize = 32
-	AESGCMIVSize  = 12
+	// AESGCMIVSize is the 96-bit GCM nonce length required by XEP-0454.
+	AESGCMIVSize = 12
 	// AESGCMTagSize is the GCM authentication tag appended to the ciphertext.
 	AESGCMTagSize = 16
 
@@ -25,8 +29,10 @@ const (
 )
 
 var (
+	// ErrInvalidEncryption reports malformed XEP-0454 key, IV or scheme data.
 	ErrInvalidEncryption = errors.New("invalid attachment encryption")
-	ErrDecryptFailed     = errors.New("encrypted attachment authentication failed")
+	// ErrDecryptFailed reports forged or corrupted AES-GCM ciphertext.
+	ErrDecryptFailed = errors.New("encrypted attachment authentication failed")
 )
 
 // AttachmentEncryption carries the key material for an end-to-end encrypted
@@ -39,6 +45,7 @@ type AttachmentEncryption struct {
 	IV     []byte `json:"iv"`
 }
 
+// Validate enforces the XEP-0454 AES-GCM scheme, 32-byte key and 12-byte IV.
 func (e *AttachmentEncryption) Validate() error {
 	if e == nil {
 		return nil
@@ -197,6 +204,37 @@ func validThumbnailDataURI(uri string) bool {
 	comma := strings.IndexByte(uri, ',')
 	if comma <= len("data:image/") || comma == len(uri)-1 {
 		return false
+	}
+	meta, payload := uri[len("data:"):comma], uri[comma+1:]
+	parts := strings.Split(meta, ";")
+	mimeType := strings.ToLower(strings.TrimSpace(parts[0]))
+	switch mimeType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+	default:
+		return false
+	}
+	base64Encoded := false
+	for _, param := range parts[1:] {
+		if strings.EqualFold(strings.TrimSpace(param), "base64") {
+			base64Encoded = true
+			continue
+		}
+		if param != "" {
+			return false
+		}
+	}
+	if base64Encoded {
+		decoded, err := base64.StdEncoding.DecodeString(payload)
+		return err == nil && len(decoded) > 0
+	}
+	decoded, err := url.PathUnescape(payload)
+	if err != nil || len(decoded) == 0 {
+		return false
+	}
+	for _, r := range decoded {
+		if unicode.IsControl(r) {
+			return false
+		}
 	}
 	return true
 }

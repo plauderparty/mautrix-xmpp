@@ -21,6 +21,7 @@ type InboxItem struct {
 	LastError   string
 }
 
+// Validate checks required fields of a durable inbound item.
 func (i InboxItem) Validate() error {
 	if i.ID == "" || i.Account.IsZero() || i.Portal == "" || len(i.Payload) == 0 {
 		return errors.New("inbox item requires id, account, portal and payload")

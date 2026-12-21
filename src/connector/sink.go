@@ -39,6 +39,38 @@ func (c *XMPPClient) queueRemoteEvent(evt bridgev2.RemoteEvent) error {
 	return errors.New("bridge rejected inbound XMPP event")
 }
 
+// putEventRefs records every stable XEP-0359/archive identifier that an XMPP
+// peer may cite in replies, edits, reactions, retractions or receipts. Raw
+// stanza IDs remain separately available in message metadata.
+func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) error {
+	if ev == nil || ev.Kind != messaging.EventMessage || ev.RemoteID == "" || c.Main == nil || c.Main.Store == nil {
+		return nil
+	}
+	senderKey := ev.SenderKey()
+	seen := make(map[string]struct{}, len(ev.StanzaIDs)+3)
+	put := func(id string) error {
+		if id == "" {
+			return nil
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return nil
+		}
+		seen[id] = struct{}{}
+		return c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), id, senderKey, ev.RemoteID)
+	}
+	for _, id := range []string{ev.RawID, ev.OriginID, ev.ArchiveID} {
+		if err := put(id); err != nil {
+			return err
+		}
+	}
+	for _, sid := range ev.StanzaIDs {
+		if err := put(sid.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // HandleEvent is the engine sink. Returning nil means bridgev2 accepted the
 // event for durable processing; the engine may then commit its dedup claim.
 func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error {
@@ -52,6 +84,33 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		return fmt.Errorf("check XMPP block list: %w", err)
 	} else if blocked {
 		return nil
+	}
+	// Resolve control-event targets before creating a portal. An out-of-order
+	// edit or reaction for an unknown message must not manufacture an empty
+	// direct-chat portal/message request.
+	switch ev.Kind {
+	case messaging.EventEdit, messaging.EventRetraction, messaging.EventReactions:
+		targetID := ev.ReactsTo
+		if ev.Kind == messaging.EventEdit {
+			targetID = ev.Replaces
+		} else if ev.Kind == messaging.EventRetraction {
+			targetID = ev.Retracts
+		}
+		target, err := c.resolveTarget(ctx, ev, targetID, ev.Kind != messaging.EventReactions)
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			return nil
+		}
+	case messaging.EventReceipt, messaging.EventReadMarker:
+		target, err := c.resolveReceiptTarget(ctx, ev)
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			return nil
+		}
 	}
 	key := portalKey(c.UserLogin.ID, ev.Chat)
 	sender, senderID := c.senderFor(ev)
@@ -99,10 +158,8 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		}
 	}
 
-	if ev.Kind == messaging.EventMessage && ev.RawID != "" && ev.RemoteID != "" {
-		if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), ev.RawID, ev.SenderKey(), ev.RemoteID); err != nil {
-			return err
-		}
+	if err := c.putEventRefs(ctx, ev); err != nil {
+		return err
 	}
 	meta := simplevent.EventMeta{
 		PortalKey:    key,

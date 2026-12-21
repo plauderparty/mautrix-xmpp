@@ -217,7 +217,6 @@ type OMEMOStore interface {
 	SaveOMEMOAccountWithInbox(ctx context.Context, rec omemo.StoredAccount, expected uint64, item reliability.InboxItem) (uint64, bool, error)
 	LoadOMEMOPrepared(ctx context.Context, jobID string) ([]byte, error)
 	DeleteOMEMOPrepared(ctx context.Context, jobID string) error
-	DeleteOMEMOAccount(ctx context.Context, account identity.JID) error
 	SetOMEMONoticeState(ctx context.Context, account identity.JID, generation uint64, state string) error
 	SetOMEMOChatMode(ctx context.Context, account identity.JID, chat, mode string) error
 	GetOMEMOChatMode(ctx context.Context, account identity.JID, chat string) (string, error)

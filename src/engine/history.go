@@ -104,9 +104,6 @@ func (e *Engine) seedRecentChats(ctx context.Context) bool {
 		}
 	}
 
-	if newestID == "" {
-		return true
-	}
 	if err := e.store.SetCursor(ctx, e.cfg.Account, accountArchiveCursor, newestID); err != nil {
 		e.log.Warn().Err(err).Msg("Failed to save initial account archive position")
 		return false
@@ -313,7 +310,7 @@ func (e *Engine) acceptArchiveEvent(ctx context.Context, event *messaging.Event)
 // pass.
 func (e *Engine) catchUpAccountArchive(ctx context.Context) error {
 	cursor, ok, err := e.store.GetCursor(ctx, e.cfg.Account, accountArchiveCursor)
-	if err != nil || !ok || cursor == "" {
+	if err != nil || !ok {
 		return err
 	}
 	newChats := make(map[string]struct{})

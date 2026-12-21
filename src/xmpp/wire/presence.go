@@ -44,11 +44,13 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 		return nil, errors.New("presence has an unknown type")
 	}
 	if show := presenceChild(el, "show"); show != nil {
-		info.Show = strings.ToLower(strings.TrimSpace(show.Text))
-		switch info.Show {
+		switch raw := strings.ToLower(strings.TrimSpace(show.Text)); raw {
 		case "", "away", "chat", "dnd", "xa":
+			info.Show = raw
 		default:
-			return nil, errors.New("presence has an invalid show value")
+			// Unknown show values degrade to available presence. Dropping the
+			// whole stanza would leave stale availability cached indefinitely.
+			info.Show = ""
 		}
 	}
 	if status := presenceChild(el, "status"); status != nil {
@@ -58,9 +60,9 @@ func DecodePresence(el *Element) (*PresenceInfo, error) {
 		text := strings.TrimSpace(priority.Text)
 		if parsed, parseErr := strconv.Atoi(text); parseErr == nil && parsed >= -128 && parsed <= 127 {
 			info.Priority = parsed
-		} else if text != "" {
-			return nil, errors.New("presence has an invalid priority")
 		}
+		// Invalid or out-of-range priorities fall back to zero rather than
+		// discarding the availability and status in the same stanza.
 	}
 	return info, nil
 }

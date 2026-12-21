@@ -56,3 +56,23 @@ func TestDecodePresenceAvailabilityFields(t *testing.T) {
 		t.Fatalf("built presence = %#v", built)
 	}
 }
+
+func TestDecodePresenceToleratesUnknownShowAndPriority(t *testing.T) {
+	info, err := DecodePresence(parseXML(t, `<presence xmlns="jabber:client" from="peer@example.org/phone"><show>online</show><status>here</status><priority>999</priority></presence>`))
+	if err != nil {
+		t.Fatalf("unknown availability fields rejected stanza: %v", err)
+	}
+	if info.Show != "" || info.Status != "here" || info.Priority != 0 {
+		t.Fatalf("tolerant presence = %#v", info)
+	}
+	info, err = DecodePresence(parseXML(t, `<presence from="peer@example.org/phone"><show> DND </show><priority>not-a-number</priority></presence>`))
+	if err != nil {
+		t.Fatalf("invalid priority rejected stanza: %v", err)
+	}
+	if info.Show != "dnd" || info.Priority != 0 {
+		t.Fatalf("presence with invalid priority = %#v", info)
+	}
+	if _, err := DecodePresence(parseXML(t, `<presence type="unexpected" from="peer@example.org/phone"/>`)); err == nil {
+		t.Fatal("unknown presence type was accepted")
+	}
+}

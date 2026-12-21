@@ -73,9 +73,11 @@ type fakeMatrix struct {
 	redactFailures int
 	userIntentErr  error
 
-	userPresence  map[id.UserID]*mautrix.RespPresence
-	ghostPresence map[id.UserID]mautrix.ReqPresence
-	joinedRooms   []id.RoomID
+	userPresence          map[id.UserID]*mautrix.RespPresence
+	ghostPresence         map[id.UserID]mautrix.ReqPresence
+	ghostPresenceErr      map[id.UserID]error
+	ghostPresenceAttempts map[id.UserID]int
+	joinedRooms           []id.RoomID
 
 	profileConfigured bool
 	avatarURLs        map[id.UserID]id.ContentURIString
@@ -85,9 +87,11 @@ type fakeMatrix struct {
 func newFakeMatrix() *fakeMatrix {
 	return &fakeMatrix{
 		uploads: make(map[string][]byte), downloads: make(map[id.ContentURIString][]byte),
-		userPresence:  make(map[id.UserID]*mautrix.RespPresence),
-		ghostPresence: make(map[id.UserID]mautrix.ReqPresence),
-		avatarURLs:    make(map[id.UserID]id.ContentURIString),
+		userPresence:          make(map[id.UserID]*mautrix.RespPresence),
+		ghostPresence:         make(map[id.UserID]mautrix.ReqPresence),
+		ghostPresenceErr:      make(map[id.UserID]error),
+		ghostPresenceAttempts: make(map[id.UserID]int),
+		avatarURLs:            make(map[id.UserID]id.ContentURIString),
 	}
 }
 
@@ -128,6 +132,22 @@ func (m *fakeMatrix) setUserPresence(userID id.UserID, presence event.Presence, 
 	m.mu.Lock()
 	m.userPresence[userID] = &mautrix.RespPresence{Presence: presence, StatusMsg: status}
 	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) setGhostPresenceError(userID id.UserID, err error) {
+	m.mu.Lock()
+	if err == nil {
+		delete(m.ghostPresenceErr, userID)
+	} else {
+		m.ghostPresenceErr[userID] = err
+	}
+	m.mu.Unlock()
+}
+
+func (m *fakeMatrix) ghostPresenceAttemptCount(userID id.UserID) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ghostPresenceAttempts[userID]
 }
 
 func (m *fakeMatrix) snapshotGhostPresence() map[id.UserID]mautrix.ReqPresence {
@@ -346,8 +366,12 @@ func (i *fakeIntent) GetPresenceFor(_ context.Context, userID id.UserID) (*mautr
 
 func (i *fakeIntent) SetPresenceFor(_ context.Context, userID id.UserID, req mautrix.ReqPresence) error {
 	i.matrix.mu.Lock()
+	defer i.matrix.mu.Unlock()
+	i.matrix.ghostPresenceAttempts[userID]++
+	if err := i.matrix.ghostPresenceErr[userID]; err != nil {
+		return err
+	}
 	i.matrix.ghostPresence[userID] = req
-	i.matrix.mu.Unlock()
 	return nil
 }
 

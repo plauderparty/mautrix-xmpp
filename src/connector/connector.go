@@ -39,10 +39,12 @@ type Connector struct {
 	presenceModes presenceModeCache
 
 	rosterPresenceMu   sync.Mutex
-	rosterSources      map[string]map[string]presence.Summary
+	rosterSources      map[string]map[string]rosterPresenceSource
 	rosterDesired      map[string]rosterPresenceTarget
 	rosterApplied      map[string]rosterPresenceTarget
 	rosterDirty        map[string]struct{}
+	rosterRetry        map[string]rosterPresenceRetry
+	rosterPresenceSeq  uint64
 	rosterPresenceWake chan struct{}
 
 	contactNameMu   sync.Mutex
@@ -91,10 +93,11 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.Store = store.New(bridge.DB.Database, bridge.Log)
 	c.lifecycleWake = make(chan struct{}, 1)
 	c.rosterPresenceWake = make(chan struct{}, 1)
-	c.rosterSources = make(map[string]map[string]presence.Summary)
+	c.rosterSources = make(map[string]map[string]rosterPresenceSource)
 	c.rosterDesired = make(map[string]rosterPresenceTarget)
 	c.rosterApplied = make(map[string]rosterPresenceTarget)
 	c.rosterDirty = make(map[string]struct{})
+	c.rosterRetry = make(map[string]rosterPresenceRetry)
 	c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
 	c.contactNameWake = make(chan struct{}, 1)
 	c.contactAvatars = make(map[string]contactAvatarUpdate)

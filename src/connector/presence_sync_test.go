@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,99 @@ func TestRosterPresenceAggregatesMultipleLogins(t *testing.T) {
 	waitForCondition(t, 2*time.Second, func() bool {
 		return tb.matrix.snapshotGhostPresence()[ghostMXID].Presence == event.PresenceOffline
 	}, "all accounts forgotten")
+}
+
+func TestRosterPresenceUsesNewestStatusAcrossLogins(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	first := tb.createLogin("@alice:test", "one@example.com", "secret", "one")
+	second := tb.createLogin("@alice:test", "two@example.com", "secret", "two")
+	peer := identity.MustParseJID("peer@example.org")
+	uid := networkid.UserID(identity.UserID(peer))
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	ghostMXID := tb.matrix.FormatGhostMXID(uid)
+	if err := first.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Status: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Status: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
+		return got.Presence == event.PresenceOnline && got.StatusMsg == "second"
+	}, "newest login status")
+
+	if err := first.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Status: "newest"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return tb.matrix.snapshotGhostPresence()[ghostMXID].StatusMsg == "newest"
+	}, "later login status")
+
+	// A newer away summary must not hide the actively available login.
+	if err := second.HandleRosterPresence(tb.ctx, peer, presence.Summary{Known: true, Online: true, Show: "away", Status: "idle"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
+		return got.Presence == event.PresenceOnline && got.StatusMsg == "newest"
+	}, "away login hides online login")
+}
+
+func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	first := identity.MustParseJID("aaa@example.org")
+	second := identity.MustParseJID("zzz@example.org")
+	firstUID := networkid.UserID(identity.UserID(first))
+	secondUID := networkid.UserID(identity.UserID(second))
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, firstUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, secondUID); err != nil {
+		t.Fatal(err)
+	}
+	firstMXID := tb.matrix.FormatGhostMXID(firstUID)
+	secondMXID := tb.matrix.FormatGhostMXID(secondUID)
+	tb.matrix.setGhostPresenceError(firstMXID, errors.New("temporary Matrix failure"))
+	if err := client.HandleRosterPresence(tb.ctx, first, presence.Summary{Known: true, Online: true, Status: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return tb.matrix.ghostPresenceAttemptCount(firstMXID) == 1
+	}, "first ghost failed once")
+
+	if err := client.HandleRosterPresence(tb.ctx, second, presence.Summary{Known: true, Online: true, Status: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[secondMXID]
+		return got.Presence == event.PresenceOnline && got.StatusMsg == "second"
+	}, "second ghost updated while first is failing")
+
+	tb.matrix.setGhostPresenceError(firstMXID, nil)
+	waitForCondition(t, 3*time.Second, func() bool {
+		got := tb.matrix.snapshotGhostPresence()[firstMXID]
+		return got.Presence == event.PresenceOnline && got.StatusMsg == "first"
+	}, "first ghost retried")
+}
+
+func TestRosterPresenceRetryDelayBacksOffAndCaps(t *testing.T) {
+	cases := map[int]time.Duration{
+		0:   rosterPresenceRetryBase,
+		1:   rosterPresenceRetryBase,
+		2:   2 * time.Second,
+		3:   4 * time.Second,
+		5:   16 * time.Second,
+		6:   rosterPresenceRetryMax,
+		100: rosterPresenceRetryMax,
+	}
+	for failures, want := range cases {
+		if got := rosterPresenceRetryDelay(failures); got != want {
+			t.Errorf("rosterPresenceRetryDelay(%d) = %s, want %s", failures, got, want)
+		}
+	}
 }
 
 func TestMatrixUserPresenceDrivesOwnXMPPPresenceAway(t *testing.T) {

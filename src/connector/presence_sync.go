@@ -22,6 +22,8 @@ const (
 	userPresenceModePreference        = "presence_mode"
 	defaultMatrixPresencePollInterval = 15 * time.Second
 	presenceMatrixRequestTimeout      = 15 * time.Second
+	rosterPresenceRetryBase           = time.Second
+	rosterPresenceRetryMax            = 30 * time.Second
 )
 
 // rosterPresenceTarget is the Matrix-side presence derived from one or more
@@ -29,6 +31,30 @@ const (
 type rosterPresenceTarget struct {
 	Presence event.Presence
 	Status   string
+}
+
+type rosterPresenceSource struct {
+	Summary presence.Summary
+	Seen    uint64
+}
+
+type rosterPresenceRetry struct {
+	Failures int
+	Next     time.Time
+}
+
+func rosterPresenceRetryDelay(failures int) time.Duration {
+	if failures <= 1 {
+		return rosterPresenceRetryBase
+	}
+	delay := rosterPresenceRetryBase
+	for i := 1; i < failures; i++ {
+		if delay >= rosterPresenceRetryMax/2 {
+			return rosterPresenceRetryMax
+		}
+		delay *= 2
+	}
+	return delay
 }
 
 // presenceMatrixReader/Writer are narrow seams implemented by the fake Matrix
@@ -435,7 +461,7 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 	}
 	c.rosterPresenceMu.Lock()
 	if c.rosterSources == nil {
-		c.rosterSources = make(map[string]map[string]presence.Summary)
+		c.rosterSources = make(map[string]map[string]rosterPresenceSource)
 	}
 	if c.rosterDirty == nil {
 		c.rosterDirty = make(map[string]struct{})
@@ -443,6 +469,10 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 	sources := c.rosterSources[uid]
 	if !summary.Known {
 		if sources != nil {
+			if current, ok := sources[source]; ok && !current.Summary.Known {
+				c.rosterPresenceMu.Unlock()
+				return
+			}
 			delete(sources, source)
 			if len(sources) == 0 {
 				delete(c.rosterSources, uid)
@@ -450,15 +480,17 @@ func (c *Connector) queueRosterPresence(source string, jid identity.JID, summary
 		}
 	} else {
 		if sources == nil {
-			sources = make(map[string]presence.Summary)
+			sources = make(map[string]rosterPresenceSource)
 			c.rosterSources[uid] = sources
 		}
-		if current, ok := sources[source]; ok && current == summary {
+		if current, ok := sources[source]; ok && current.Summary == summary {
 			c.rosterPresenceMu.Unlock()
 			return
 		}
-		sources[source] = summary
+		c.rosterPresenceSeq++
+		sources[source] = rosterPresenceSource{Summary: summary, Seen: c.rosterPresenceSeq}
 	}
+	delete(c.rosterRetry, uid)
 	c.rosterDirty[uid] = struct{}{}
 	c.rosterPresenceMu.Unlock()
 	select {
@@ -477,24 +509,39 @@ func (c *Connector) aggregateRosterPresence(uid string) rosterPresenceTarget {
 		ids = append(ids, sourceID)
 	}
 	sort.Strings(ids)
-	var chosen presence.Summary
+	var chosen rosterPresenceSource
 	for _, sourceID := range ids {
-		summary := sources[sourceID]
-		if !summary.Online {
+		candidate := sources[sourceID]
+		if !candidate.Summary.Online {
 			continue
 		}
-		if !chosen.Online || summary.Priority > chosen.Priority {
-			chosen = summary
+		if !chosen.Summary.Online || rosterSourcePreferred(candidate, chosen) {
+			chosen = candidate
 		}
 	}
-	if !chosen.Online {
+	if !chosen.Summary.Online {
 		return rosterPresenceTarget{Presence: event.PresenceOffline}
 	}
-	update := presence.MatrixStateForSummary(chosen)
+	update := presence.MatrixStateForSummary(chosen.Summary)
 	return rosterPresenceTarget{Presence: event.Presence(update.Presence), Status: update.Status}
 }
 
-func (c *Connector) nextRosterPresenceUpdate() (string, rosterPresenceTarget, bool) {
+func rosterSourcePreferred(candidate, current rosterPresenceSource) bool {
+	candidateActive := candidate.Summary.ActivelyAvailable()
+	currentActive := current.Summary.ActivelyAvailable()
+	if candidateActive != currentActive {
+		return candidateActive
+	}
+	if candidate.Seen != current.Seen {
+		return candidate.Seen > current.Seen
+	}
+	return candidate.Summary.Priority > current.Summary.Priority
+}
+
+// nextRosterPresenceUpdate returns the next due ghost update. Updates whose
+// backoff has not elapsed remain dirty and contribute to the wait duration so a
+// permanently failing ghost cannot block or discard updates for other contacts.
+func (c *Connector) nextRosterPresenceUpdate(now time.Time) (string, rosterPresenceTarget, time.Duration, bool) {
 	c.rosterPresenceMu.Lock()
 	defer c.rosterPresenceMu.Unlock()
 	if c.rosterDesired == nil {
@@ -503,69 +550,113 @@ func (c *Connector) nextRosterPresenceUpdate() (string, rosterPresenceTarget, bo
 	if c.rosterApplied == nil {
 		c.rosterApplied = make(map[string]rosterPresenceTarget)
 	}
+	if c.rosterRetry == nil {
+		c.rosterRetry = make(map[string]rosterPresenceRetry)
+	}
 	if len(c.rosterDirty) == 0 {
-		return "", rosterPresenceTarget{}, false
+		return "", rosterPresenceTarget{}, 0, false
 	}
 	uids := make([]string, 0, len(c.rosterDirty))
 	for uid := range c.rosterDirty {
 		uids = append(uids, uid)
 	}
 	sort.Strings(uids)
+	wait := time.Duration(0)
+	haveWait := false
 	for _, uid := range uids {
+		if retry, ok := c.rosterRetry[uid]; ok && retry.Next.After(now) {
+			remaining := retry.Next.Sub(now)
+			if !haveWait || remaining < wait {
+				wait = remaining
+				haveWait = true
+			}
+			continue
+		}
 		delete(c.rosterDirty, uid)
 		target := c.aggregateRosterPresence(uid)
 		c.rosterDesired[uid] = target
 		if applied, ok := c.rosterApplied[uid]; ok && applied == target {
+			delete(c.rosterRetry, uid)
 			continue
 		}
-		return uid, target, true
+		return uid, target, 0, true
 	}
-	return "", rosterPresenceTarget{}, false
+	return "", rosterPresenceTarget{}, wait, false
+}
+
+func (c *Connector) retryRosterPresenceUpdate(uid string, err error) {
+	if c.br != nil {
+		c.br.Log.Debug().Err(err).Str("ghost_id", uid).Msg("Failed to update Matrix ghost presence")
+	}
+	c.rosterPresenceMu.Lock()
+	if c.rosterDirty == nil {
+		c.rosterDirty = make(map[string]struct{})
+	}
+	if c.rosterRetry == nil {
+		c.rosterRetry = make(map[string]rosterPresenceRetry)
+	}
+	if _, pending := c.rosterDirty[uid]; pending {
+		// A newer source state arrived while this write was in flight; retry
+		// immediately with the coalesced target instead of sleeping on the
+		// stale failure.
+		delete(c.rosterRetry, uid)
+		c.rosterPresenceMu.Unlock()
+		return
+	}
+	c.rosterDirty[uid] = struct{}{}
+	retry := c.rosterRetry[uid]
+	retry.Failures++
+	retry.Next = time.Now().Add(rosterPresenceRetryDelay(retry.Failures))
+	c.rosterRetry[uid] = retry
+	c.rosterPresenceMu.Unlock()
+}
+
+func (c *Connector) markRosterPresenceApplied(uid string, target rosterPresenceTarget) {
+	c.rosterPresenceMu.Lock()
+	if current, ok := c.rosterDesired[uid]; ok && current == target {
+		if c.rosterApplied == nil {
+			c.rosterApplied = make(map[string]rosterPresenceTarget)
+		}
+		c.rosterApplied[uid] = target
+	}
+	delete(c.rosterRetry, uid)
+	c.rosterPresenceMu.Unlock()
 }
 
 func (c *Connector) rosterPresenceLoop(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case <-c.rosterPresenceWake:
 		}
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-			uid, target, ok := c.nextRosterPresenceUpdate()
-			if !ok {
-				break
-			}
-			callCtx, cancel := context.WithTimeout(ctx, presenceMatrixRequestTimeout)
-			err := c.applyGhostPresence(callCtx, uid, target)
-			cancel()
-			if err != nil {
-				if c.br != nil {
-					c.br.Log.Debug().Err(err).Str("ghost_id", uid).Msg("Failed to update Matrix ghost presence")
+		uid, target, wait, ok := c.nextRosterPresenceUpdate(time.Now())
+		if !ok {
+			if wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-c.rosterPresenceWake:
+					timer.Stop()
+				case <-timer.C:
 				}
-				// Restore the dirty marker so the next pass retries instead of
-				// leaving desired and applied state permanently divergent.
-				c.rosterPresenceMu.Lock()
-				if c.rosterDirty == nil {
-					c.rosterDirty = make(map[string]struct{})
-				}
-				c.rosterDirty[uid] = struct{}{}
-				c.rosterPresenceMu.Unlock()
+			} else {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(time.Second):
+				case <-c.rosterPresenceWake:
 				}
-				continue
 			}
-			c.rosterPresenceMu.Lock()
-			if current, ok := c.rosterDesired[uid]; ok && current == target {
-				c.rosterApplied[uid] = target
-			}
-			c.rosterPresenceMu.Unlock()
+			continue
 		}
+		callCtx, cancel := context.WithTimeout(ctx, presenceMatrixRequestTimeout)
+		err := c.applyGhostPresence(callCtx, uid, target)
+		cancel()
+		if err != nil {
+			c.retryRosterPresenceUpdate(uid, err)
+			continue
+		}
+		c.markRosterPresenceApplied(uid, target)
 	}
 }
 
@@ -620,6 +711,7 @@ func (c *Connector) clearRosterPresenceForLogin(source string) {
 			if len(sources) == 0 {
 				delete(c.rosterSources, uid)
 			}
+			delete(c.rosterRetry, uid)
 			c.rosterDirty[uid] = struct{}{}
 		}
 	}

@@ -252,6 +252,7 @@ func TestDecisionPromptInPrivateContactChatAndAll(t *testing.T) {
 	}
 	edits := decisionEdits(tb, portal.MXID)
 	if len(edits) != 1 || !strings.Contains(edits[0].Body, "Approved") ||
+		!strings.Contains(edits[0].Body, "marked with 🔓") ||
 		!strings.Contains(edits[0].Body, "omemo reject peer@example.org 77 omemo2 me@example.com") ||
 		strings.Contains(edits[0].Body, "next bridge-bot message") {
 		t.Fatalf("approval edit = %#v", edits)
@@ -348,6 +349,7 @@ func TestDecisionMultipleDevicesAreApprovedTogether(t *testing.T) {
 	edits := decisionEdits(tb, portal.MXID)
 	if len(edits) != 1 || !containsPlain(edits[0].Body, "2 devices") ||
 		!containsPlain(edits[0].Body, "device ID 91") || !containsPlain(edits[0].Body, "device ID 92") ||
+		!strings.Contains(edits[0].Body, "marked with 🔓") ||
 		strings.Count(edits[0].Body, "omemo reject") != 2 {
 		t.Fatalf("multi-device approval edit = %#v", edits)
 	}

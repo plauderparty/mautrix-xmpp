@@ -76,7 +76,7 @@ never falls back to plaintext. `encrypted` requires OMEMO and fails rather than
 sending cleartext; `plaintext` explicitly sends cleartext even if the peer
 supports OMEMO and is never changed back by inbound encrypted traffic. Use
 `!xmpp omemo chat` to inspect or change the policy. Live unencrypted content in
-an encrypted chat carries a visible Matrix warning. Scheduled key rotation
+an encrypted chat is delivered with a leading 🔓 marker. Scheduled key rotation
 and prekey replenishment happen during setup/refresh; a used one-time prekey is
 removed from the published bundle after successful decryption.
 

@@ -23,7 +23,7 @@ One XMPP message can arrive directly, as a carbon and from MAM. All copies carry
 
 RFC 6121 message-type handling normalizes an omitted or unrecognized `type` to `normal`, and `chat`, `normal`, `headline` and `error` messages with user content are decoded instead of silently dropped. `groupchat` remains valid only for joined rooms.
 
-Incoming unencrypted content in an OMEMO-required direct chat gets an explicit warning prefix. Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. Archived MAM and carbon copies encrypted only for other devices are skipped instead of creating placeholders, while live direct copies remain visible placeholders. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
+Incoming unencrypted live content in an OMEMO-required direct chat is delivered with a leading 🔓 marker. Unsupported content creates a visible placeholder. Supported OMEMO 2 (including SCE content) and legacy OMEMO 0.3 direct messages are decrypted by the engine before conversion; decryption failures and unsupported encrypted content create a placeholder. Archived MAM and carbon copies encrypted only for other devices are skipped instead of creating placeholders, while live direct copies remain visible placeholders. A recipient never sees the fallback body of encrypted XMPP content as if it were plaintext.
 
 ## Tests
 

@@ -247,6 +247,7 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 	}
 	last := edits[0].Body
 	if !containsPlain(last, "OMEMO 2 · Geräte-ID 77") || !strings.Contains(last, "freigegeben") ||
+		!strings.Contains(last, "mit 🔓 markiert") ||
 		!strings.Contains(last, "omemo reject peer@example.org 77 omemo2 me@example.com") {
 		t.Fatalf("German acknowledgement = %q", last)
 	}
@@ -356,8 +357,8 @@ func TestLocalizedCommandsNoticesAndFormatting(t *testing.T) {
 		t.Fatalf("German block batch = %q", batch)
 	}
 	content := messageContentForLanguage("de", &messaging.Event{Body: "hallo", CleartextInEncrypted: true})
-	if !strings.HasPrefix(content.Body, "[Unverschlüsselte XMPP-Nachricht") || !strings.HasSuffix(content.Body, "hallo") {
-		t.Fatalf("German cleartext warning = %q", content.Body)
+	if content.Body != "🔓 hallo" {
+		t.Fatalf("German cleartext marker = %q", content.Body)
 	}
 }
 

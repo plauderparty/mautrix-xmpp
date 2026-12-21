@@ -260,7 +260,12 @@ func messageContentForLanguage(lang string, ev *messaging.Event) *event.MessageE
 		body = l.Render(lang, i18n.KeySinkUnsupportedContent, i18n.Params{"types": strings.Join(ev.Unsupported, ", ")})
 	}
 	if ev.CleartextInEncrypted {
-		body = l.Render(lang, i18n.KeySendCleartextPlaceholder, nil) + "\n\n" + body
+		marker := l.Render(lang, i18n.KeySendCleartextMarker, nil)
+		if strings.TrimSpace(body) == "" {
+			body = marker
+		} else {
+			body = marker + " " + body
+		}
 	}
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: body}
 	if ev.Formatting != nil && !ev.CleartextInEncrypted {

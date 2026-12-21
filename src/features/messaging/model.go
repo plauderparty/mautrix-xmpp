@@ -150,7 +150,7 @@ type Event struct {
 	ReceiptRequested bool     `json:"receipt_requested,omitempty"`
 	Typing           bool     `json:"typing,omitempty"`
 	// CleartextInEncrypted marks a live unencrypted message received in an
-	// OMEMO-required direct chat. It is a presentation warning only.
+	// OMEMO-required direct chat. It is a presentation marker only.
 	CleartextInEncrypted bool `json:"cleartext_in_encrypted,omitempty"`
 
 	// Unsupported names extensions the bridge could not represent. It allows

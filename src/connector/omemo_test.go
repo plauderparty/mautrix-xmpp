@@ -191,14 +191,22 @@ func TestOMEMOChatModeParsing(t *testing.T) {
 	}
 }
 
-func TestCleartextDowngradeWarningIsVisibleWithoutFormatting(t *testing.T) {
+func TestCleartextDowngradeMarkerIsVisibleWithoutFormatting(t *testing.T) {
 	content := messageContent(&messaging.Event{
 		Body: "hello", CleartextInEncrypted: true,
 	})
-	if !strings.HasPrefix(content.Body, "[Unencrypted XMPP message in an OMEMO-required chat]") || !strings.HasSuffix(content.Body, "hello") {
-		t.Fatalf("warning body = %q", content.Body)
+	if content.Body != "🔓 hello" {
+		t.Fatalf("marker body = %q", content.Body)
 	}
 	if content.Format != "" || content.FormattedBody != "" {
-		t.Fatalf("formatted body could hide the warning: %#v", content)
+		t.Fatalf("formatted body could hide the marker: %#v", content)
+	}
+	empty := messageContent(&messaging.Event{CleartextInEncrypted: true})
+	if empty.Body != "🔓" {
+		t.Fatalf("empty marker body = %q", empty.Body)
+	}
+	plain := messageContent(&messaging.Event{Body: "hello"})
+	if plain.Body != "hello" {
+		t.Fatalf("plain body changed: %q", plain.Body)
 	}
 }

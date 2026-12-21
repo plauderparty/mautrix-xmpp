@@ -115,13 +115,9 @@ var (
 	ErrOMEMONotActive          = errors.New("OMEMO is not active for this account")
 	ErrOMEMONoDevices          = errors.New("OMEMO has no usable recipient devices")
 	ErrOMEMOUnsupportedContent = errors.New("this content cannot be protected with OMEMO")
-	// ErrRetractionUnsupported marks a Matrix-side deletion that the chat's
-	// encryption cannot carry. Retractions are best-effort, so the connector
-	// treats this terminal outcome as an intentional skip rather than a failure.
-	ErrRetractionUnsupported = errors.New("retraction cannot be sent in this encrypted chat")
-	ErrRoomNotJoined         = errors.New("the room containing this conversation is no longer joined")
-	ErrRoomOccupantGone      = errors.New("the room occupant is no longer present")
-	ErrMessageExpired        = errors.New("message expired before it could be sent")
+	ErrRoomNotJoined           = errors.New("the room containing this conversation is no longer joined")
+	ErrRoomOccupantGone        = errors.New("the room occupant is no longer present")
+	ErrMessageExpired          = errors.New("message expired before it could be sent")
 )
 
 // SendFailureKind categorizes a terminal outbound failure for presentation.
@@ -147,7 +143,7 @@ func ClassifySendFailure(err error) SendFailureKind {
 		return SendFailureUnknown
 	case errors.Is(err, ErrRecipientBlocked):
 		return SendFailureBlocked
-	case errors.Is(err, ErrRetractionUnsupported), errors.Is(err, ErrOMEMOUnsupportedContent):
+	case errors.Is(err, ErrOMEMOUnsupportedContent):
 		return SendFailureOMEMOUnsupported
 	case errors.Is(err, omemo.ErrUntrusted):
 		return SendFailureOMEMOTrust
@@ -166,13 +162,6 @@ func ClassifySendFailure(err error) SendFailureKind {
 	default:
 		return SendFailureUnknown
 	}
-}
-
-// IsIgnoredSendFailure reports a terminal outcome that is deliberately
-// user-invisible. The job still ends so ordering and cleanup proceed, but the
-// connector must not present it as a failed Matrix message.
-func IsIgnoredSendFailure(err error) bool {
-	return errors.Is(err, ErrRetractionUnsupported)
 }
 
 // ResultSink is optionally implemented by a Sink to receive the final outcome

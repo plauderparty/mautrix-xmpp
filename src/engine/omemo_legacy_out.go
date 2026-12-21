@@ -44,9 +44,6 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		return nil, false, nil
 	}
 	if event.Kind != messaging.EventMessage {
-		if event.Kind == messaging.EventRetraction {
-			return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrRetractionUnsupported)
-		}
 		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
 	}
 	if len(event.Attachments) > 0 {

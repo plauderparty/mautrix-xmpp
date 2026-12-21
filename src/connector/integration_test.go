@@ -2641,7 +2641,7 @@ func TestBridgeIgnoresUnsupportedRetractionOutcome(t *testing.T) {
 		OriginID: "retract-origin", MatrixEventID: "$redact:test", Retracts: "remote-1",
 		Timestamp: time.Now().UTC(),
 	}
-	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrRetractionUnsupported)
+	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrOMEMOUnsupportedContent)
 	beforeEvents := len(tb.matrix.snapshotEvents())
 	beforeStatuses := len(tb.matrix.snapshotStatuses())
 	client.processSendResult(sendResult{event: ev, state: reliability.JobDead, err: cause})

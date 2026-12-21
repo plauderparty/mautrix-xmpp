@@ -239,7 +239,7 @@ func (e *Engine) finishJob(job reliability.Job, event *messaging.Event, state re
 	case reliability.JobBlocked:
 		e.log.Debug().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send blocked awaiting decision")
 	case reliability.JobDead:
-		if IsIgnoredSendFailure(cause) {
+		if event.Kind == messaging.EventRetraction && errors.Is(cause, ErrOMEMOUnsupportedContent) {
 			e.log.Debug().Err(cause).Str("job_id", job.ID).Str("kind", string(event.Kind)).Msg("XMPP send intentionally skipped")
 		} else {
 			e.log.Warn().Err(cause).Str("job_id", job.ID).Str("state", string(state)).Msg("XMPP send ended without acceptance")

@@ -1208,7 +1208,7 @@ func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {
 		result, ok = sinkA.resultForJob(job)
 		return ok
 	})
-	if result.state != reliability.JobDead || !errors.Is(result.err, ErrRetractionUnsupported) {
+	if result.state != reliability.JobDead || !errors.Is(result.err, ErrOMEMOUnsupportedContent) {
 		t.Fatalf("legacy retraction result = state %q err %v", result.state, result.err)
 	}
 	stored, err := storeA.Get(context.Background(), job)

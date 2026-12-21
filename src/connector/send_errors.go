@@ -46,7 +46,7 @@ func sendFailureNoticeKey(state reliability.JobState, cause error) i18n.Key {
 }
 
 func isIgnoredSendOutcome(ev *messaging.Event, cause error) bool {
-	return ev != nil && ev.Kind == messaging.EventRetraction && engine.IsIgnoredSendFailure(cause)
+	return ev != nil && ev.Kind == messaging.EventRetraction && errors.Is(cause, engine.ErrOMEMOUnsupportedContent)
 }
 
 func sendFailureNoticeBodyForLanguage(lang string, state reliability.JobState, cause error) string {
@@ -79,7 +79,7 @@ func (c *XMPPClient) enqueueSendTask(run func()) {
 // never blocked by Matrix I/O. The deterministic transaction ID makes retries
 // idempotent.
 func (c *XMPPClient) queueSendFailureNotice(ev *messaging.Event, state reliability.JobState, cause error) {
-	if ev == nil || !ev.Chat.Valid() || isIgnoredSendOutcome(ev, cause) {
+	if ev == nil || !ev.Chat.Valid() {
 		return
 	}
 	c.enqueueSendTask(func() { c.deliverSendFailureNotice(ev, state, cause) })

@@ -30,7 +30,6 @@ const (
 // with an empty ContentID represents a known removed/absent avatar.
 type UserAvatar struct {
 	ContentID string
-	MIMEType  string
 	Data      []byte
 }
 
@@ -47,7 +46,6 @@ func (c cachedUserAvatar) public() UserAvatar {
 	}
 	return UserAvatar{
 		ContentID: c.contentID,
-		MIMEType:  c.mimeType,
 		Data:      append([]byte(nil), c.data...),
 	}
 }
@@ -68,11 +66,10 @@ type avatarFetchRequest struct {
 }
 
 type ownAvatarPayload struct {
-	remove    bool
-	data      []byte
-	mimeType  string
-	contentID string
-	sha1      string
+	remove   bool
+	data     []byte
+	mimeType string
+	sha1     string
 }
 
 type avatarFetchResult struct {
@@ -128,10 +125,9 @@ func (e *Engine) SetOwnAvatar(_ context.Context, data []byte, mimeType string) e
 	}
 	detected := http.DetectContentType(data)
 	payload := &ownAvatarPayload{
-		data:      append([]byte(nil), data...),
-		mimeType:  detected,
-		contentID: sha256Hex(data),
-		sha1:      xmppwire.SHA1Hex(data),
+		data:     append([]byte(nil), data...),
+		mimeType: detected,
+		sha1:     xmppwire.SHA1Hex(data),
 	}
 	e.ownAvatarMu.Lock()
 	e.ownAvatarDesired = payload
@@ -153,15 +149,6 @@ func (e *Engine) ClearOwnAvatar(_ context.Context) error {
 	e.ownAvatarMu.Unlock()
 	signalChannel(e.ownAvatarWake)
 	return nil
-}
-
-// RefreshOwnAvatar asks the engine to fetch the current XMPP account avatar.
-// It is used for external changes detected through presence or PEP hints.
-func (e *Engine) RefreshOwnAvatar() {
-	if e == nil {
-		return
-	}
-	e.requestOwnAvatarRefresh()
 }
 
 func (e *Engine) requestOwnAvatarRefresh() {
@@ -457,12 +444,22 @@ func (e *Engine) fetchAvatarWithSources(ctx context.Context, jid identity.JID, s
 	return avatarFetchResult{}, nil
 }
 
-func (e *Engine) fetchVCardAvatar(ctx context.Context, jid identity.JID) (avatarFetchResult, error) {
-	resp, err := e.RequestIQFrom(ctx, xmppwire.BuildVCardGet(jid.Bare().String(), randomID("avatar-vcard-")), jid.Bare().String())
+func (e *Engine) requestVCard(ctx context.Context, jid identity.JID) (*xmppwire.Element, error) {
+	resp, err := e.RequestIQFrom(ctx,
+		xmppwire.BuildVCardGet(jid.Bare().String(), randomID("avatar-vcard-")),
+		jid.Bare().String())
 	if err != nil {
 		if isIQCondition(err, "item-not-found") {
-			return avatarFetchResult{}, nil
+			return nil, nil
 		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (e *Engine) fetchVCardAvatar(ctx context.Context, jid identity.JID) (avatarFetchResult, error) {
+	resp, err := e.requestVCard(ctx, jid)
+	if err != nil || resp == nil {
 		return avatarFetchResult{}, err
 	}
 	data, mimeType, present, err := xmppwire.DecodeVCardPhotoMaybe(resp)
@@ -570,9 +567,6 @@ func isIQCondition(err error, conditions ...string) bool {
 }
 
 func isPEPUnavailableError(err error) bool {
-	if err == nil {
-		return false
-	}
 	return isIQCondition(err, "item-not-found", "feature-not-found", "service-unavailable", "not-allowed", "forbidden", "not-acceptable")
 }
 
@@ -683,9 +677,6 @@ func (e *Engine) ownAvatarLoop(ctx context.Context, conn Connection) {
 				continue
 			}
 			seenDesired = desiredGen
-			if refreshGen != seenRefresh {
-				seenRefresh = refreshGen
-			}
 			first = false
 			backoff = 0
 			continue
@@ -738,19 +729,6 @@ func waitOwnAvatar(ctx context.Context, wake <-chan struct{}, delay time.Duratio
 	}
 }
 
-func (e *Engine) requestOwnVCard(ctx context.Context, own identity.JID) (*xmppwire.Element, error) {
-	resp, err := e.RequestIQFrom(ctx,
-		xmppwire.BuildVCardGet(own.String(), randomID("avatar-own-vcard-get-")),
-		own.String())
-	if err != nil {
-		if isIQCondition(err, "item-not-found") {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return resp, nil
-}
-
 func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownAvatarPayload) error {
 	if desired == nil {
 		return nil
@@ -759,7 +737,7 @@ func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownA
 	defer cancel()
 	own := e.cfg.Account.Bare()
 	if desired.remove {
-		existing, err := e.requestOwnVCard(runCtx, own)
+		existing, err := e.requestVCard(runCtx, own)
 		if err != nil {
 			return fmt.Errorf("fetch own vCard before clearing avatar: %w", err)
 		}
@@ -778,7 +756,7 @@ func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownA
 		}
 		if !matches {
 			if err := e.publishOwnPEPRemove(runCtx, own); err != nil {
-				if !isPEPUnsupportedError(err) {
+				if !isPEPUnavailableError(err) {
 					return fmt.Errorf("clear own PEP avatar: %w", err)
 				}
 				e.log.Debug().Err(err).Msg("XMPP server does not support clearing PEP avatars")
@@ -789,7 +767,7 @@ func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownA
 		return nil
 	}
 
-	existing, err := e.requestOwnVCard(runCtx, own)
+	existing, err := e.requestVCard(runCtx, own)
 	if err != nil {
 		return fmt.Errorf("fetch own vCard before setting avatar: %w", err)
 	}
@@ -813,7 +791,7 @@ func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownA
 	}
 	if !matches {
 		if err := e.publishOwnPEPAvatar(runCtx, own, desired); err != nil {
-			if !isPEPUnsupportedError(err) {
+			if !isPEPUnavailableError(err) {
 				return fmt.Errorf("publish own PEP avatar: %w", err)
 			}
 			e.log.Debug().Err(err).Msg("XMPP server does not support PEP avatars")
@@ -899,30 +877,11 @@ func (e *Engine) publishOwnPEPItem(ctx context.Context, own identity.JID, node, 
 	return publish()
 }
 
-func isPEPUnsupportedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var iqErr *IQError
-	if !errors.As(err, &iqErr) {
-		return false
-	}
-	switch strings.ToLower(iqErr.Condition) {
-	case "feature-not-found", "service-unavailable", "not-allowed", "forbidden", "item-not-found":
-		return true
-	}
-	return false
-}
-
-func (e *Engine) fetchOwnAvatar(ctx context.Context) (avatarFetchResult, error) {
-	return e.fetchAvatarWithSources(ctx, e.cfg.Account.Bare(), avatarSourceInitial, false, "")
-}
-
 func (e *Engine) refreshOwnAvatarState(ctx context.Context, _ Connection, desired *ownAvatarPayload) error {
 	runCtx, cancel := context.WithTimeout(ctx, avatarRequestTimeout)
 	defer cancel()
 	own := e.cfg.Account.Bare()
-	result, err := e.fetchOwnAvatar(runCtx)
+	result, err := e.fetchAvatarWithSources(runCtx, own, avatarSourceInitial, false, "")
 	if err != nil {
 		return err
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -479,9 +478,6 @@ func TestFetchAvatarDoesNotClearOnSourceError(t *testing.T) {
 		t.Fatalf("invalid/error avatar emitted %d callbacks", got)
 	}
 }
-
-// keep imports used if assertions change
-var _ = errors.New
 
 func TestDiscoInfoAnswersCapsNodeAndUnknownNode(t *testing.T) {
 	conn := newFakeConn()

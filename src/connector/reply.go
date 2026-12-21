@@ -39,9 +39,10 @@ func (c *XMPPClient) replyAuthorJIDForEvent(ev *messaging.Event) string {
 		return ""
 	}
 	account := c.Account.Bare()
+	isSelf := ev.FromSelf || (!ev.Sender.IsZero() && ev.Sender.EqualBare(account))
 	switch ev.Chat.Kind {
 	case messaging.ChatDirect:
-		if ev.FromSelf || (!ev.Sender.IsZero() && ev.Sender.EqualBare(account)) {
+		if isSelf {
 			return account.String()
 		}
 		if !ev.Sender.IsZero() {
@@ -58,7 +59,7 @@ func (c *XMPPClient) replyAuthorJIDForEvent(ev *messaging.Event) string {
 		if occupant != "" {
 			return ev.Chat.Peer.Bare().String() + "/" + occupant
 		}
-		if ev.FromSelf || (!ev.Sender.IsZero() && ev.Sender.EqualBare(account)) {
+		if isSelf {
 			return account.String()
 		}
 		if !ev.Sender.IsZero() {
@@ -85,9 +86,9 @@ func (c *XMPPClient) outboundReplyTarget(chat messaging.Chat, target *database.M
 	if target == nil {
 		return "", identity.JID{}
 	}
-	meta, _ := target.Metadata.(*MessageMetadata)
 	var id string
-	if meta != nil {
+	var to identity.JID
+	if meta, _ := target.Metadata.(*MessageMetadata); meta != nil {
 		if chat.Kind == messaging.ChatGroup {
 			room := chat.Peer.Bare().String()
 			for _, sid := range meta.StanzaIDs {
@@ -98,20 +99,15 @@ func (c *XMPPClient) outboundReplyTarget(chat messaging.Chat, target *database.M
 			}
 		}
 		if id == "" {
-			if meta.OriginID != "" {
-				id = meta.OriginID
-			} else {
+			id = meta.OriginID
+			if id == "" {
 				id = meta.RemoteID
 			}
 		}
-	}
-	if id == "" {
-		id = remoteIDOf(target)
-	}
-	var to identity.JID
-	if meta != nil && meta.AuthorJID != "" {
-		if parsed, err := identity.ParseJID(meta.AuthorJID); err == nil {
-			to = parsed
+		if meta.AuthorJID != "" {
+			if parsed, err := identity.ParseJID(meta.AuthorJID); err == nil {
+				to = parsed
+			}
 		}
 	}
 	if to.IsZero() {
@@ -125,36 +121,30 @@ func (c *XMPPClient) inferReplyAuthorJID(chat messaging.Chat, target *database.M
 		return identity.JID{}
 	}
 	if target.SenderID == c.GetUserID() {
-		if chat.Kind == messaging.ChatGroup && c.MUCNick != "" {
-			if jid, err := identity.ParseJID(chat.Peer.Bare().String() + "/" + c.MUCNick); err == nil {
+		if raw := c.replyAuthorJIDForOutbound(chat); raw != "" {
+			if jid, err := identity.ParseJID(raw); err == nil {
 				return jid
 			}
 		}
 		return c.Account.Bare()
 	}
 	raw := string(target.SenderID)
-	if strings.HasPrefix(raw, "xmpp:") {
-		if jid, err := identity.ParseJID(strings.TrimPrefix(raw, "xmpp:")); err == nil {
+	if value, ok := strings.CutPrefix(raw, "xmpp:"); ok {
+		if jid, err := identity.ParseJID(value); err == nil {
 			return jid.Bare()
 		}
 	}
-	if strings.HasPrefix(raw, "muc:") && chat.Kind != messaging.ChatDirect {
-		rest := strings.TrimPrefix(raw, "muc:")
-		roomPart, occupantPart, ok := strings.Cut(rest, "/")
-		if ok {
-			occupant, err := url.PathUnescape(occupantPart)
-			if err == nil && occupant != "" {
+	if value, ok := strings.CutPrefix(raw, "muc:"); ok && chat.Kind != messaging.ChatDirect {
+		if roomPart, occupantPart, ok := strings.Cut(value, "/"); ok {
+			if occupant, err := url.PathUnescape(occupantPart); err == nil && occupant != "" {
 				if jid, err := identity.ParseJID(roomPart + "/" + occupant); err == nil {
 					return jid
 				}
 			}
 		}
 	}
-	switch chat.Kind {
-	case messaging.ChatDirect:
+	if chat.Kind == messaging.ChatDirect {
 		return chat.Peer
-	case messaging.ChatGroup, messaging.ChatPM:
-		return identity.JID{}
 	}
 	return identity.JID{}
 }
@@ -164,40 +154,14 @@ func (c *XMPPClient) replySenderKeys(ev *messaging.Event) []string {
 		return nil
 	}
 	to := ev.ReplyToJID
-	account := ev.Account.Bare()
-	keys := make([]string, 0, 3)
-	add := func(key string) {
-		if key == "" {
-			return
+	if ev.Chat.Kind != messaging.ChatDirect && to.Resource != "" && to.Bare().EqualBare(ev.Chat.Peer.Bare()) {
+		occupantKey := ev.Chat.Peer.Bare().String() + "/" + to.Resource
+		if to.Resource == c.MUCNick {
+			return []string{occupantKey, ev.Account.Bare().String()}
 		}
-		for _, existing := range keys {
-			if existing == key {
-				return
-			}
-		}
-		keys = append(keys, key)
+		return []string{occupantKey}
 	}
-	switch ev.Chat.Kind {
-	case messaging.ChatDirect:
-		add(to.Bare().String())
-		if to.Bare().EqualBare(account) {
-			add(account.String())
-		}
-	case messaging.ChatGroup, messaging.ChatPM:
-		room := ev.Chat.Peer.Bare()
-		if to.Resource != "" && to.Bare().EqualBare(room) {
-			add(room.String() + "/" + to.Resource)
-			if to.Resource == c.MUCNick {
-				add(account.String())
-			}
-		} else {
-			add(to.Bare().String())
-			if to.Bare().EqualBare(account) {
-				add(account.String())
-			}
-		}
-	}
-	return keys
+	return []string{to.Bare().String()}
 }
 
 // resolveReplyTarget finds the Matrix message referenced by an inbound XEP-0461
@@ -280,9 +244,8 @@ func (c *XMPPClient) persistSuppressedEchoMetadata(ev *messaging.Event) {
 			return
 		}
 		if msg != nil {
-			meta, _ := msg.Metadata.(*MessageMetadata)
 			updated := &MessageMetadata{}
-			if meta != nil {
+			if meta, _ := msg.Metadata.(*MessageMetadata); meta != nil {
 				*updated = *meta
 				updated.StanzaIDs = append([]messaging.StanzaID(nil), meta.StanzaIDs...)
 			}
@@ -309,9 +272,7 @@ func (c *XMPPClient) persistSuppressedEchoMetadata(ev *messaging.Event) {
 			}
 			msg.Metadata = updated
 			if err := c.Main.br.DB.Message.Update(ctx, msg); err != nil {
-				if c.UserLogin != nil {
-					c.UserLogin.Log.Warn().Err(err).Str("portal", ev.Chat.PortalID()).Msg("Failed to store sent XMPP message echo aliases")
-				}
+				c.UserLogin.Log.Warn().Err(err).Str("portal", ev.Chat.PortalID()).Msg("Failed to store sent XMPP message echo aliases")
 			}
 			return
 		}

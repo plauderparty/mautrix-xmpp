@@ -118,15 +118,10 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 		if event.ReplyTo != "" {
 			reply := New(NSReply, "reply").SetAttr("id", event.ReplyTo)
 			// XEP-0461's "to" names the author of the referenced message. The
-			// connector supplies that address; for legacy direct events the
-			// peer is still the only possible author. In an anonymous MUC the
-			// caller omits it rather than leaking the room or a hidden JID.
-			to := event.ReplyToJID
-			if to.IsZero() && event.Chat.Kind == messaging.ChatDirect {
-				to = event.Chat.Peer
-			}
-			if !to.IsZero() {
-				reply.SetAttr("to", to.String())
+			// connector supplies that address; in an anonymous MUC it may be
+			// omitted rather than leaking the room or a hidden JID.
+			if !event.ReplyToJID.IsZero() {
+				reply.SetAttr("to", event.ReplyToJID.String())
 			}
 			msg.Add(reply)
 			// Do not emit an empty <fallback/>: per XEP-0428 that would mark

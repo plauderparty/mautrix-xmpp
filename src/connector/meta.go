@@ -56,24 +56,19 @@ func (m *MessageMetadata) CopyFrom(other any) {
 }
 
 func mergeStanzaIDs(existing, added []messaging.StanzaID) []messaging.StanzaID {
-	out := append([]messaging.StanzaID(nil), existing...)
-	for _, sid := range added {
-		if sid.ID == "" || sid.By == "" {
-			continue
-		}
-		duplicate := false
-		for _, have := range out {
-			if have == sid {
-				duplicate = true
-				break
+	out := make([]messaging.StanzaID, 0, min(len(existing)+len(added), messaging.MaxStanzaIDs))
+	seen := make(map[messaging.StanzaID]struct{}, len(existing)+len(added))
+	for _, list := range [][]messaging.StanzaID{existing, added} {
+		for _, sid := range list {
+			if sid.ID == "" || sid.By == "" || len(out) >= messaging.MaxStanzaIDs {
+				continue
 			}
-		}
-		if !duplicate {
+			if _, duplicate := seen[sid]; duplicate {
+				continue
+			}
+			seen[sid] = struct{}{}
 			out = append(out, sid)
 		}
-	}
-	if len(out) > messaging.MaxStanzaIDs {
-		out = out[:messaging.MaxStanzaIDs]
 	}
 	return out
 }

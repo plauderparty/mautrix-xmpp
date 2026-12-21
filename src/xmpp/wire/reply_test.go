@@ -161,17 +161,17 @@ func TestBuildReplyUsesAuthorAndNeverMarksWholeBodyFallback(t *testing.T) {
 		t.Fatalf("outbound reply emitted misleading fallback: %#v", fallback)
 	}
 
-	// Legacy constructed direct events without ReplyToJID still address the
-	// direct peer as the only possible author.
-	legacy := testEvent(t, "reply text")
-	legacy.ReplyTo = "target-2"
-	msg, err = BuildMessage(legacy)
+	// A direct event without an explicit author omits "to" instead of
+	// inventing one; callers that know the target author must set it.
+	noAuthor := testEvent(t, "reply text")
+	noAuthor.ReplyTo = "target-2"
+	msg, err = BuildMessage(noAuthor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reply = msg.Child(NSReply, "reply")
-	if reply == nil || reply.Attr("to") != "bob@example.org" {
-		t.Fatalf("legacy direct reply = %#v", reply)
+	if reply == nil || reply.Attr("id") != "target-2" || reply.Attr("to") != "" {
+		t.Fatalf("direct reply without author = %#v", reply)
 	}
 
 	// Group replies preserve the explicitly supplied author address (or omit

@@ -594,14 +594,12 @@ func replyFallbackRanges(inner *Element, body string) []messaging.TextRange {
 		return nil
 	}
 	var ranges []messaging.TextRange
-	explicit := false
 	for _, fallback := range inner.ChildrenNamed(NSFallback, "fallback") {
 		if forSpec := fallback.Attr("for"); forSpec != "" && forSpec != NSReply {
 			continue
 		}
 		if len(fallback.Children) == 0 {
 			ranges = append(ranges, messaging.TextRange{Start: 0, End: len(runes)})
-			explicit = true
 			continue
 		}
 		bodies := fallback.ChildrenNamed(NSFallback, "body")
@@ -629,14 +627,13 @@ func replyFallbackRanges(inner *Element, body string) []messaging.TextRange {
 				}
 				end = int(parsed)
 			}
-			if start < 0 || end > len(runes) || start >= end {
+			if end > len(runes) || start >= end {
 				continue
 			}
 			ranges = append(ranges, messaging.TextRange{Start: start, End: end})
-			explicit = true
 		}
 	}
-	if explicit {
+	if len(ranges) > 0 {
 		return normalizeFallbackRanges(ranges, len(runes))
 	}
 	return leadingQuoteFallbackRanges(runes)

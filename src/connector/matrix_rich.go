@@ -265,10 +265,7 @@ func (c *XMPPClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 // handleMatrixMedia downloads Matrix media and rehosts it via XEP-0363.
 // Direct chats that use OMEMO upload only an XEP-0454 encrypted copy.
 func (c *XMPPClient) handleMatrixMedia(ctx context.Context, msg *bridgev2.MatrixMessage, chat messaging.Chat) (*bridgev2.MatrixMessageResponse, error) {
-	content := replyTrimmedMatrixContent(msg.Content, msg.ReplyTo != nil)
-	if content != msg.Content {
-		msg.Content = content
-	}
+	content := msg.Content
 	if content.URL == "" && content.File == nil {
 		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixMediaNoURL, nil)))
 	}

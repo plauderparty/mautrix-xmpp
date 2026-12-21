@@ -382,6 +382,7 @@ func (e *Event) WithoutReplyFallback() Event {
 		prefixLen = r.End
 	}
 	var remaining strings.Builder
+	remaining.Grow(len(e.Body))
 	pos := 0
 	for _, r := range e.ReplyFallback {
 		if r.Start < pos || r.Start < 0 || r.End <= r.Start || r.End > len(runes) {

@@ -12,10 +12,11 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-// ownerChatMember represents the Matrix user who owns this XMPP login. Portal
-// member lists must include it explicitly: bridgev2 only invites members
-// supplied by the connector and does not add the source login automatically
-// when a member list is present.
+// ownerChatMember represents the Matrix user who owns this XMPP login for
+// group chats, where the owner's own ghost is also part of the remote member
+// set. Portal member lists must include the owner explicitly: bridgev2 only
+// invites members supplied by the connector and does not add the source login
+// automatically when a member list is present.
 func (c *XMPPClient) ownerChatMember() bridgev2.ChatMember {
 	member := bridgev2.ChatMember{
 		EventSender: bridgev2.EventSender{
@@ -30,12 +31,27 @@ func (c *XMPPClient) ownerChatMember() bridgev2.ChatMember {
 	return member
 }
 
+// ownerDirectChatMember represents the Matrix owner in a direct portal. It
+// deliberately carries no network sender: bridgev2 resolves IsFromMe to the
+// Matrix owner (directly or through double-puppeting) and never invites the
+// owner's XMPP self-ghost as a third room member.
+func (c *XMPPClient) ownerDirectChatMember() bridgev2.ChatMember {
+	member := bridgev2.ChatMember{
+		EventSender: bridgev2.EventSender{IsFromMe: true},
+		Membership:  event.MembershipJoin,
+	}
+	if c.UserLogin != nil {
+		member.SenderLogin = c.UserLogin.ID
+	}
+	return member
+}
+
 func (c *XMPPClient) directChatMembers(chat messaging.Chat) *bridgev2.ChatMemberList {
 	members := &bridgev2.ChatMemberList{
 		IsFull:    true,
 		MemberMap: bridgev2.ChatMemberMap{},
 	}
-	members.MemberMap.Set(c.ownerChatMember())
+	members.MemberMap.Set(c.ownerDirectChatMember())
 	switch chat.Kind {
 	case messaging.ChatPM:
 		members.MemberMap.Set(bridgev2.ChatMember{

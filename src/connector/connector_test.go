@@ -140,15 +140,27 @@ func TestDirectChatMembersIncludeOwnerExactlyOnce(t *testing.T) {
 		Account:   account,
 		UserLogin: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: networkid.UserLoginID("me@example.com")}},
 	}
+	requireOwner := func(members *bridgev2.ChatMemberList) {
+		t.Helper()
+		var owners []bridgev2.ChatMember
+		for _, member := range members.MemberMap {
+			if member.IsFromMe {
+				owners = append(owners, member)
+			}
+			if member.Sender == client.GetUserID() {
+				t.Fatalf("direct chat included own XMPP ghost: %#v", members.MemberMap)
+			}
+		}
+		if len(owners) != 1 || owners[0].Sender != "" || owners[0].SenderLogin != client.UserLogin.ID || owners[0].Membership != event.MembershipJoin {
+			t.Fatalf("owner members = %#v", owners)
+		}
+	}
 	peer := identity.MustParseJID("peer@example.org")
 	members := client.directChatMembers(messaging.DirectChat(peer))
 	if len(members.MemberMap) != 2 {
 		t.Fatalf("direct members = %#v", members.MemberMap)
 	}
-	owner := members.MemberMap[client.GetUserID()]
-	if !owner.IsFromMe || owner.SenderLogin != client.UserLogin.ID || owner.Membership != event.MembershipJoin {
-		t.Fatalf("owner member = %#v", owner)
-	}
+	requireOwner(members)
 	if _, ok := members.MemberMap[networkid.UserID(identity.UserID(peer))]; !ok {
 		t.Fatalf("peer missing from direct members: %#v", members.MemberMap)
 	}
@@ -157,10 +169,13 @@ func TestDirectChatMembersIncludeOwnerExactlyOnce(t *testing.T) {
 	if len(selfMembers.MemberMap) != 1 {
 		t.Fatalf("self chat members = %#v", selfMembers.MemberMap)
 	}
-	self := selfMembers.MemberMap[client.GetUserID()]
-	if !self.IsFromMe || self.Membership != event.MembershipJoin {
-		t.Fatalf("self chat owner member = %#v", self)
+	requireOwner(selfMembers)
+
+	pmMembers := client.directChatMembers(messaging.PrivateChat(identity.MustParseJID("room@conference.example.org"), "occupant"))
+	if len(pmMembers.MemberMap) != 2 {
+		t.Fatalf("private chat members = %#v", pmMembers.MemberMap)
 	}
+	requireOwner(pmMembers)
 }
 
 func TestSenderIdentity(t *testing.T) {

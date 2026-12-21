@@ -1488,6 +1488,33 @@ func requireChatMember(t *testing.T, info *bridgev2.ChatInfo, sender networkid.U
 	return member
 }
 
+func requireDirectOwnerMember(t *testing.T, info *bridgev2.ChatInfo, wantLogin networkid.UserLoginID) bridgev2.ChatMember {
+	t.Helper()
+	if info == nil || info.Members == nil {
+		t.Fatalf("chat info has no member list: %#v", info)
+	}
+	var found *bridgev2.ChatMember
+	for _, member := range info.Members.MemberMap {
+		if !member.IsFromMe {
+			continue
+		}
+		if found != nil {
+			t.Fatalf("multiple owner members in direct chat: %#v", info.Members.MemberMap)
+		}
+		copied := member
+		found = &copied
+	}
+	if found == nil || found.Sender != "" || found.SenderLogin != wantLogin || found.Membership != event.MembershipJoin {
+		t.Fatalf("direct owner member = %#v, members = %#v", found, info.Members.MemberMap)
+	}
+	for _, member := range info.Members.MemberMap {
+		if member.Sender != "" && member.IsFromMe {
+			t.Fatalf("direct chat owner used ghost sender: %#v", member)
+		}
+	}
+	return *found
+}
+
 func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -1510,8 +1537,11 @@ func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	if info.Members == nil || len(info.Members.MemberMap) != 2 {
 		t.Fatalf("DM members = %#v", info.Members)
 	}
-	requireChatMember(t, info, client.GetUserID(), true, client.UserLogin.ID)
+	requireDirectOwnerMember(t, info, client.UserLogin.ID)
 	requireChatMember(t, info, networkid.UserID(identity.UserID(peer)), false, "")
+	if _, ok := info.Members.MemberMap[client.GetUserID()]; ok {
+		t.Fatalf("DM included own XMPP ghost: %#v", info.Members)
+	}
 
 	pmChat := messaging.PrivateChat(identity.MustParseJID("room@conference.example.org"), "occupant")
 	pmPortal, err := tb.bridge.GetPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, pmChat))
@@ -1525,8 +1555,11 @@ func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 	if pmInfo.Members == nil || len(pmInfo.Members.MemberMap) != 2 {
 		t.Fatalf("MUC PM members = %#v", pmInfo.Members)
 	}
-	requireChatMember(t, pmInfo, client.GetUserID(), true, client.UserLogin.ID)
+	requireDirectOwnerMember(t, pmInfo, client.UserLogin.ID)
 	requireChatMember(t, pmInfo, networkid.UserID(mucPMGhostID(pmChat)), false, "")
+	if _, ok := pmInfo.Members.MemberMap[client.GetUserID()]; ok {
+		t.Fatalf("MUC PM included own XMPP ghost: %#v", pmInfo.Members)
+	}
 
 	dmCaps := client.GetCapabilities(tb.ctx, dm)
 	if dmCaps.DeleteChat || dmCaps.Edit != event.CapLevelFullySupported || dmCaps.Reaction != event.CapLevelFullySupported {
@@ -1596,8 +1629,11 @@ func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
 	if resp.Chat.PortalInfo.Members == nil || len(resp.Chat.PortalInfo.Members.MemberMap) != 2 {
 		t.Fatalf("resolved chat members = %#v", resp.Chat.PortalInfo.Members)
 	}
-	requireChatMember(t, resp.Chat.PortalInfo, client.GetUserID(), true, client.UserLogin.ID)
+	requireDirectOwnerMember(t, resp.Chat.PortalInfo, client.UserLogin.ID)
 	requireChatMember(t, resp.Chat.PortalInfo, resp.UserID, false, "")
+	if _, ok := resp.Chat.PortalInfo.Members.MemberMap[client.GetUserID()]; ok {
+		t.Fatalf("resolved chat included own XMPP ghost: %#v", resp.Chat.PortalInfo.Members)
+	}
 	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, resp.Chat.PortalKey)
 	if err != nil || portal == nil || portal.OtherUserID != resp.UserID {
 		t.Fatalf("saved resolved portal = %#v, %v", portal, err)

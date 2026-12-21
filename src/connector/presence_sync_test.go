@@ -42,7 +42,7 @@ func TestRosterPresenceUpdatesGhostPresence(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
-		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "lunch"
+		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "Away: lunch"
 	}, "away ghost presence")
 
 	if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
@@ -131,8 +131,57 @@ func TestRosterPresenceUsesNewestStatusAcrossLogins(t *testing.T) {
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
 		got := tb.matrix.snapshotGhostPresence()[ghostMXID]
-		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "idle"
+		return got.Presence == event.PresenceUnavailable && got.StatusMsg == "Away: idle"
 	}, "newest away login")
+}
+
+func TestRosterPresenceUpdatesForEveryXMPPShowTransition(t *testing.T) {
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	peer := identity.MustParseJID("peer@example.org")
+	uid := networkid.UserID(identity.UserID(peer))
+	if _, err := tb.bridge.GetGhostByID(tb.ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	ghostMXID := tb.matrix.FormatGhostMXID(uid)
+	type transition struct {
+		show     string
+		status   string
+		presence event.Presence
+		matrix   string
+	}
+	transitions := []transition{
+		{"", "working", event.PresenceOnline, "working"},
+		{"chat", "working", event.PresenceOnline, "Chat: working"},
+		{"away", "working", event.PresenceUnavailable, "Away: working"},
+		{"xa", "working", event.PresenceUnavailable, "Extended away: working"},
+		{"dnd", "working", event.PresenceUnavailable, "Do not disturb: working"},
+		{"away", "", event.PresenceUnavailable, "Away"},
+		{"", "working", event.PresenceOnline, "working"},
+	}
+	for i, step := range transitions {
+		if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
+			Known: true, Online: true, Show: step.show, Status: step.status,
+		}); err != nil {
+			t.Fatalf("transition %d: %v", i, err)
+		}
+		wantAttempts := i + 1
+		waitForCondition(t, 2*time.Second, func() bool {
+			got := tb.matrix.snapshotGhostPresence()[ghostMXID]
+			return got.Presence == step.presence && got.StatusMsg == step.matrix &&
+				tb.matrix.ghostPresenceAttemptCount(ghostMXID) == wantAttempts
+		}, "XMPP show transition "+step.show+" -> "+step.matrix)
+	}
+	last := transitions[len(transitions)-1]
+	if err := client.HandleRosterPresence(tb.ctx, peer, presence.Summary{
+		Known: true, Online: true, Show: last.show, Status: last.status,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := tb.matrix.ghostPresenceAttemptCount(ghostMXID); got != len(transitions) {
+		t.Fatalf("duplicate presence caused Matrix write: attempts=%d, want %d", got, len(transitions))
+	}
 }
 
 func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {

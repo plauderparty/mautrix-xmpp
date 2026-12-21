@@ -118,19 +118,43 @@ func OwnPresence(mode Mode, matrix MatrixState, base Options) Options {
 }
 
 // MatrixStateForSummary maps an aggregated XMPP roster summary to Matrix
-// presence. Matrix has no distinct away/dnd states, so all non-available XMPP
-// shows map to unavailable while the XMPP status remains visible as status text.
+// presence. Matrix only has online/unavailable/offline values, so chat maps to
+// online and away/xa/dnd map to unavailable, while the XMPP show label is
+// preserved in the status text to keep distinct XMPP states observable and
+// trigger updates between away, xa and dnd.
 func MatrixStateForSummary(summary Summary) MatrixState {
 	if !summary.Known || !summary.Online {
 		return MatrixState{Presence: MatrixPresenceOffline}
 	}
-	status := NormalizeStatus(summary.Status)
-	switch NormalizeShow(summary.Show) {
+	show := NormalizeShow(summary.Show)
+	status := matrixStatusForShow(show, summary.Status)
+	switch show {
 	case "away", "xa", "dnd":
 		return MatrixState{Presence: MatrixPresenceUnavailable, Status: status}
 	default:
 		return MatrixState{Presence: MatrixPresenceOnline, Status: status}
 	}
+}
+
+func matrixStatusForShow(show, status string) string {
+	status = NormalizeStatus(status)
+	var label string
+	switch show {
+	case "chat":
+		label = "Chat"
+	case "away":
+		label = "Away"
+	case "xa":
+		label = "Extended away"
+	case "dnd":
+		label = "Do not disturb"
+	default:
+		return status
+	}
+	if status == "" {
+		return label
+	}
+	return NormalizeStatus(label + ": " + status)
 }
 
 // Summary is the aggregate availability of one bare JID.

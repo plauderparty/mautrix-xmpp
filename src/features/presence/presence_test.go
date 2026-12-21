@@ -192,9 +192,12 @@ func TestMatrixStateMapping(t *testing.T) {
 	cases := map[Summary]MatrixState{
 		{}:            {Presence: MatrixPresenceOffline},
 		{Known: true}: {Presence: MatrixPresenceOffline},
-		{Known: true, Online: true, Show: "chat", Status: "hi"}:  {Presence: MatrixPresenceOnline, Status: "hi"},
-		{Known: true, Online: true, Show: "away", Status: "brb"}: {Presence: MatrixPresenceUnavailable, Status: "brb"},
-		{Known: true, Online: true, Show: "dnd"}:                 {Presence: MatrixPresenceUnavailable},
+		{Known: true, Online: true, Status: "working"}:           {Presence: MatrixPresenceOnline, Status: "working"},
+		{Known: true, Online: true, Show: "chat", Status: "hi"}:  {Presence: MatrixPresenceOnline, Status: "Chat: hi"},
+		{Known: true, Online: true, Show: "away", Status: "brb"}: {Presence: MatrixPresenceUnavailable, Status: "Away: brb"},
+		{Known: true, Online: true, Show: "xa"}:                  {Presence: MatrixPresenceUnavailable, Status: "Extended away"},
+		{Known: true, Online: true, Show: "dnd"}:                 {Presence: MatrixPresenceUnavailable, Status: "Do not disturb"},
+		{Known: true, Online: true, Show: "dnd", Status: "busy"}: {Presence: MatrixPresenceUnavailable, Status: "Do not disturb: busy"},
 	}
 	for summary, want := range cases {
 		if got := MatrixStateForSummary(summary); got != want {
@@ -206,6 +209,24 @@ func TestMatrixStateMapping(t *testing.T) {
 	}
 	if got := NormalizeMatrixPresence("bogus"); got != MatrixPresenceUnknown {
 		t.Fatalf("normalize bogus = %q", got)
+	}
+}
+
+func TestMatrixStateMappingDistinguishesShowStates(t *testing.T) {
+	status := "same status"
+	seen := make(map[MatrixState]string)
+	for _, show := range []string{"", "chat", "away", "xa", "dnd"} {
+		state := MatrixStateForSummary(Summary{Known: true, Online: true, Show: show, Status: status})
+		if previous, exists := seen[state]; exists {
+			t.Fatalf("show %q and %q mapped to identical Matrix state %+v", previous, show, state)
+		}
+		seen[state] = show
+	}
+	long := MatrixStateForSummary(Summary{
+		Known: true, Online: true, Show: "dnd", Status: strings.Repeat("é", MaxStatusBytes),
+	})
+	if len(long.Status) > MaxStatusBytes || !utf8.ValidString(long.Status) || !strings.HasPrefix(long.Status, "Do not disturb: ") {
+		t.Fatalf("bounded DND status = %q (len %d, valid %v)", long.Status, len(long.Status), utf8.ValidString(long.Status))
 	}
 }
 

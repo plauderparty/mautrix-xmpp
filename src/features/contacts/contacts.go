@@ -5,6 +5,9 @@ package contacts
 
 import (
 	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
@@ -32,6 +35,12 @@ type Record struct {
 	SubscribedTo     bool
 	SubscribedFrom   bool
 	SubscribePending bool
+
+	// RosterName is the name the account owner assigned to the contact in
+	// the XMPP roster. AdvertisedNick is the last nickname the contact
+	// advertised about themself with XEP-0172. Both are display hints only.
+	RosterName     string
+	AdvertisedNick string
 }
 
 // Validate rejects malformed persistent records.
@@ -45,7 +54,61 @@ func (r Record) Validate() error {
 	if r.NeedsSubscribe && !r.Accepted {
 		return errors.New("unaccepted contact cannot have a pending subscription request")
 	}
+	if !isNormalizedDisplayName(r.RosterName) || !isNormalizedDisplayName(r.AdvertisedNick) {
+		return errors.New("contact display name is not normalized")
+	}
 	return nil
+}
+
+// MaxDisplayNameBytes bounds roster names and advertised nicknames. These are
+// untrusted display text, so they are kept short and single-line before being
+// persisted or used as a Matrix room name.
+const MaxDisplayNameBytes = 256
+
+// NormalizeDisplayName converts untrusted roster or presence text into a
+// bounded, single-line display name. It collapses whitespace and control
+// characters, trims surrounding space and truncates on a UTF-8 boundary.
+func NormalizeDisplayName(raw string) string {
+	var out strings.Builder
+	space := false
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			space = out.Len() > 0
+			continue
+		}
+		size := utf8.RuneLen(r)
+		if size < 0 {
+			continue
+		}
+		extra := size
+		if space {
+			extra++
+		}
+		if out.Len()+extra > MaxDisplayNameBytes {
+			break
+		}
+		if space {
+			out.WriteByte(' ')
+			space = false
+		}
+		out.WriteRune(r)
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func isNormalizedDisplayName(name string) bool {
+	return len(name) <= MaxDisplayNameBytes && NormalizeDisplayName(name) == name
+}
+
+// SetRosterName stores a normalized roster name. An empty value clears it.
+func (r *Record) SetRosterName(name string) {
+	r.RosterName = NormalizeDisplayName(name)
+}
+
+// SetAdvertisedNick stores a normalized XEP-0172 nickname. An empty value
+// clears it.
+func (r *Record) SetAdvertisedNick(nick string) {
+	r.AdvertisedNick = NormalizeDisplayName(nick)
 }
 
 // NewFromRoster creates a record for a contact that already exists on the
@@ -92,6 +155,8 @@ func (r *Record) Remove() {
 	r.NeedsAccept = false
 	r.NeedsSubscribe = false
 	r.NeedsRevoke = true
+	r.RosterName = ""
+	r.AdvertisedNick = ""
 }
 
 // AppliedSubscription processes a presence stanza that confirms a change to
@@ -124,6 +189,8 @@ func (r *Record) AppliedRosterItem(subscription, ask string, exists bool) {
 		r.SubscribedTo = false
 		r.SubscribedFrom = false
 		r.SubscribePending = false
+		r.RosterName = ""
+		r.AdvertisedNick = ""
 		if !r.NeedsRevoke {
 			r.Accepted = false
 			r.PendingIn = false

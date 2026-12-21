@@ -21,14 +21,15 @@ func lifecycleBoolInt(v bool) int {
 }
 
 const contactColumns = `account, jid, accepted, pending_in, needs_accept, needs_subscribe, needs_revoke,
-	subscribed_to, subscribed_from, subscribe_pending`
+	subscribed_to, subscribed_from, subscribe_pending, roster_name, advertised_nick`
 
 func (s *SQLStore) scanContact(row rowScanner) (*contacts.Record, error) {
 	var rec contacts.Record
 	var account, jid string
 	var accepted, pendingIn, needsAccept, needsSubscribe, needsRevoke, subscribedTo, subscribedFrom, subscribePending int
+	var rosterName, advertisedNick string
 	err := row.Scan(&account, &jid, &accepted, &pendingIn, &needsAccept, &needsSubscribe, &needsRevoke,
-		&subscribedTo, &subscribedFrom, &subscribePending)
+		&subscribedTo, &subscribedFrom, &subscribePending, &rosterName, &advertisedNick)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -47,6 +48,7 @@ func (s *SQLStore) scanContact(row rowScanner) (*contacts.Record, error) {
 		JID: parsedJID.Bare(), Exists: true, Accepted: accepted != 0, PendingIn: pendingIn != 0,
 		NeedsAccept: needsAccept != 0, NeedsSubscribe: needsSubscribe != 0, NeedsRevoke: needsRevoke != 0,
 		SubscribedTo: subscribedTo != 0, SubscribedFrom: subscribedFrom != 0, SubscribePending: subscribePending != 0,
+		RosterName: rosterName, AdvertisedNick: advertisedNick,
 	}
 	if parsedAccount.Bare().String() != account {
 		return nil, fmt.Errorf("stored contact account is not bare")
@@ -58,7 +60,8 @@ func contactRecordEqual(a, b contacts.Record) bool {
 	return a.JID.EqualBare(b.JID) &&
 		a.Accepted == b.Accepted && a.PendingIn == b.PendingIn &&
 		a.NeedsAccept == b.NeedsAccept && a.NeedsSubscribe == b.NeedsSubscribe && a.NeedsRevoke == b.NeedsRevoke &&
-		a.SubscribedTo == b.SubscribedTo && a.SubscribedFrom == b.SubscribedFrom && a.SubscribePending == b.SubscribePending
+		a.SubscribedTo == b.SubscribedTo && a.SubscribedFrom == b.SubscribedFrom && a.SubscribePending == b.SubscribePending &&
+		a.RosterName == b.RosterName && a.AdvertisedNick == b.AdvertisedNick
 }
 
 // MutateContact applies mutate to the latest record inside a transaction.
@@ -90,7 +93,7 @@ func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid 
 			// transaction; the following locked select observes its committed
 			// state.
 			res, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_contacts (`+contactColumns+`, updated_at)
-				VALUES ($1, $2, 0, 0, 0, 0, 0, 0, 0, 0, $3)
+				VALUES ($1, $2, 0, 0, 0, 0, 0, 0, 0, 0, '', '', $3)
 				ON CONFLICT (account, jid) DO NOTHING`,
 				account.String(), jid.String(), timeToDB(time.Now()))
 			if err != nil {
@@ -128,16 +131,18 @@ func (s *SQLStore) MutateContact(ctx context.Context, account identity.JID, jid 
 			return nil
 		}
 		_, err = s.Exec(ctx, `INSERT INTO mautrix_xmpp_contacts (`+contactColumns+`, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (account, jid) DO UPDATE SET
 				accepted = excluded.accepted, pending_in = excluded.pending_in,
 				needs_accept = excluded.needs_accept, needs_subscribe = excluded.needs_subscribe,
 				needs_revoke = excluded.needs_revoke, subscribed_to = excluded.subscribed_to,
 				subscribed_from = excluded.subscribed_from, subscribe_pending = excluded.subscribe_pending,
+				roster_name = excluded.roster_name, advertised_nick = excluded.advertised_nick,
 				updated_at = excluded.updated_at`,
 			account.String(), jid.String(), lifecycleBoolInt(rec.Accepted), lifecycleBoolInt(rec.PendingIn),
 			lifecycleBoolInt(rec.NeedsAccept), lifecycleBoolInt(rec.NeedsSubscribe), lifecycleBoolInt(rec.NeedsRevoke),
-			lifecycleBoolInt(rec.SubscribedTo), lifecycleBoolInt(rec.SubscribedFrom), lifecycleBoolInt(rec.SubscribePending), timeToDB(time.Now()))
+			lifecycleBoolInt(rec.SubscribedTo), lifecycleBoolInt(rec.SubscribedFrom), lifecycleBoolInt(rec.SubscribePending),
+			rec.RosterName, rec.AdvertisedNick, timeToDB(time.Now()))
 		if err != nil {
 			return fmt.Errorf("write contact: %w", err)
 		}

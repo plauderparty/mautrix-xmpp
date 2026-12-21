@@ -83,3 +83,37 @@ func TestSpaceMutationIsAtomicAcrossOverlappingTransitions(t *testing.T) {
 		t.Fatalf("space after ordered mutations = %#v", st)
 	}
 }
+
+func TestContactDisplayNamesPersistAndChange(t *testing.T) {
+	s, _ := newSQLStore(t)
+	ctx := context.Background()
+	acct := identity.MustParseJID("owner@example.org")
+	peer := identity.MustParseJID("peer@example.org")
+	rec, err := s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+		rec.SetRosterName("Peer Name")
+		rec.SetAdvertisedNick("Peer Nick")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.RosterName != "Peer Name" || rec.AdvertisedNick != "Peer Nick" {
+		t.Fatalf("stored names = %q / %q", rec.RosterName, rec.AdvertisedNick)
+	}
+	rec, err = s.GetContact(ctx, acct, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.RosterName != "Peer Name" || rec.AdvertisedNick != "Peer Nick" {
+		t.Fatalf("read names = %q / %q", rec.RosterName, rec.AdvertisedNick)
+	}
+	rec, err = s.MutateContact(ctx, acct, peer, func(rec *contacts.Record) {
+		rec.SetRosterName("")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.RosterName != "" || rec.AdvertisedNick != "Peer Nick" {
+		t.Fatalf("changed names = %q / %q", rec.RosterName, rec.AdvertisedNick)
+	}
+}

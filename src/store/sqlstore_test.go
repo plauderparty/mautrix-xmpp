@@ -64,8 +64,8 @@ func TestSchemaUpgradesIdempotently(t *testing.T) {
 	if err := s.QueryRow(ctx, `SELECT version, compat FROM mautrix_xmpp_version`).Scan(&version, &compat); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 3 || compat != 3 {
-		t.Fatalf("schema version = %d/%d, want 3/3", version, compat)
+	if version != 4 || compat != 4 {
+		t.Fatalf("schema version = %d/%d, want 4/4", version, compat)
 	}
 	for _, table := range []string{
 		"mautrix_xmpp_outbox",

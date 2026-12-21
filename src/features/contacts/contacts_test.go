@@ -2,6 +2,7 @@ package contacts
 
 import (
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 )
@@ -113,5 +114,44 @@ func TestInboundSubscriptionCancellationDirections(t *testing.T) {
 	}
 	if !rec.SubscribedFrom {
 		t.Fatalf("unsubscribed incorrectly cleared From state: %#v", rec)
+	}
+}
+
+func TestDisplayNamesAreNormalizedAndClearedOnRemoval(t *testing.T) {
+	rec := NewFromRoster(identity.MustParseJID("alice@example.org"))
+	rec.SetRosterName("  Alice \n Smith  ")
+	rec.SetAdvertisedNick("Alice\tNick")
+	if rec.RosterName != "Alice Smith" || rec.AdvertisedNick != "Alice Nick" {
+		t.Fatalf("normalized names = %q / %q", rec.RosterName, rec.AdvertisedNick)
+	}
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("normalized record rejected: %v", err)
+	}
+	rec.RosterName = " Alice "
+	if err := rec.Validate(); err == nil {
+		t.Fatal("unnormalized display name accepted")
+	}
+	rec.SetRosterName("Alice")
+	rec.Remove()
+	if rec.RosterName != "" || rec.AdvertisedNick != "" {
+		t.Fatalf("removed contact kept display names: %#v", rec)
+	}
+}
+
+func TestDisplayNameNormalizationBoundsAndWhitespace(t *testing.T) {
+	raw := " \x00 Alice\u00a0\u2028Smith " + string(make([]byte, 0))
+	if got := NormalizeDisplayName(raw); got != "Alice Smith" {
+		t.Fatalf("normalized = %q", got)
+	}
+	long := ""
+	for i := 0; i < 300; i++ {
+		long += "é"
+	}
+	got := NormalizeDisplayName(long)
+	if len(got) > MaxDisplayNameBytes {
+		t.Fatalf("normalized length = %d, want <= %d", len(got), MaxDisplayNameBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("truncated display name is not valid UTF-8")
 	}
 }

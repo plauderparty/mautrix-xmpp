@@ -283,3 +283,64 @@ func TestIncomingSubscriptionRequestIsSurfacedOnce(t *testing.T) {
 		t.Fatalf("subscription request notifications = %d, want 1", count)
 	}
 }
+
+type contactNameUpdate struct {
+	jid        identity.JID
+	roster     string
+	advertised string
+}
+
+type contactNameSink struct {
+	updates []contactNameUpdate
+}
+
+func (s *contactNameSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
+func (s *contactNameSink) HandleContactName(_ context.Context, jid identity.JID, rosterName, advertisedNick string) error {
+	s.updates = append(s.updates, contactNameUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick})
+	return nil
+}
+
+func TestRosterPushStoresNameAndNotifiesOnlyOnChange(t *testing.T) {
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	sink := &contactNameSink{}
+	eng.sink = sink
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+	})
+	buildPush := func(id, name, subscription string) *xmppwire.Element {
+		push := xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "set").SetAttr("id", id)
+		query := xmppwire.New(roster.NSRoster, "query")
+		item := xmppwire.New(roster.NSRoster, "item").SetAttr("jid", peer.String()).SetAttr("subscription", subscription)
+		if name != "" {
+			item.SetAttr("name", name)
+		}
+		query.Add(item)
+		push.Add(query)
+		return push
+	}
+	if !eng.handleRosterPush(context.Background(), conn, buildPush("push-1", "  Roster   Name ", "both")) {
+		t.Fatal("roster push was not handled")
+	}
+	if len(sink.updates) != 1 || sink.updates[0].roster != "Roster Name" {
+		t.Fatalf("name updates = %#v", sink.updates)
+	}
+	rosterName, advertised, err := eng.ContactNameHints(context.Background(), peer)
+	if err != nil || rosterName != "Roster Name" || advertised != "" {
+		t.Fatalf("name hints = %q / %q, %v", rosterName, advertised, err)
+	}
+	// Repeating the same roster state must not emit another Matrix update.
+	if !eng.handleRosterPush(context.Background(), conn, buildPush("push-2", "Roster Name", "both")) {
+		t.Fatal("duplicate roster push was not handled")
+	}
+	if len(sink.updates) != 1 {
+		t.Fatalf("unchanged roster name emitted update: %#v", sink.updates)
+	}
+	if !eng.handleRosterPush(context.Background(), conn, buildPush("push-3", "", "remove")) {
+		t.Fatal("roster removal was not handled")
+	}
+	if len(sink.updates) != 2 || sink.updates[1].roster != "" {
+		t.Fatalf("removal updates = %#v", sink.updates)
+	}
+}

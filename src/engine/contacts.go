@@ -46,15 +46,55 @@ func (e *Engine) RemoveContact(ctx context.Context, jid identity.JID) error {
 	if store == nil {
 		return nil
 	}
-	_, err := store.MutateContact(ctx, e.cfg.Account, jid.Bare(), func(rec *contacts.Record) {
+	changed := false
+	result, err := store.MutateContact(ctx, e.cfg.Account, jid.Bare(), func(rec *contacts.Record) {
+		beforeRoster, beforeNick := rec.RosterName, rec.AdvertisedNick
 		rec.Remove()
+		changed = rec.RosterName != beforeRoster || rec.AdvertisedNick != beforeNick
 	})
 	if err != nil {
 		return fmt.Errorf("remove XMPP contact: %w", err)
 	}
+	if changed && result != nil {
+		e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
+	}
 	e.forgetPresence(ctx, jid)
 	e.signalContacts()
 	return nil
+}
+
+// ContactNameHints returns the roster name and last advertised XEP-0172
+// nickname for a contact. Both are empty when the contact is unknown or has
+// not provided that hint. They are display text, never contact identity.
+func (e *Engine) ContactNameHints(ctx context.Context, jid identity.JID) (rosterName, advertisedNick string, err error) {
+	store := e.contactStore()
+	if store == nil {
+		return "", "", nil
+	}
+	rec, err := store.GetContact(ctx, e.cfg.Account, jid.Bare())
+	if err != nil {
+		return "", "", fmt.Errorf("read XMPP contact names: %w", err)
+	}
+	if rec == nil {
+		return "", "", nil
+	}
+	return rec.RosterName, rec.AdvertisedNick, nil
+}
+
+func (e *Engine) notifyContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) {
+	if e == nil || e.sink == nil || jid.IsZero() {
+		return
+	}
+	sink, ok := e.sink.(ContactNameSink)
+	if !ok {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := sink.HandleContactName(ctx, jid.Bare(), rosterName, advertisedNick); err != nil {
+		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to forward XMPP contact name update")
+	}
 }
 
 // ContactAccepted reports whether the peer may send without becoming a new
@@ -118,14 +158,21 @@ func (e *Engine) fetchRoster(ctx context.Context) error {
 		if item.Subscription == "remove" {
 			continue
 		}
-		_, err := store.MutateContact(ctx, e.cfg.Account, item.JID, func(rec *contacts.Record) {
+		changed := false
+		result, err := store.MutateContact(ctx, e.cfg.Account, item.JID, func(rec *contacts.Record) {
 			if !rec.Exists {
 				*rec = contacts.NewFromRoster(item.JID)
 			}
+			beforeRoster := rec.RosterName
 			rec.AppliedRosterItem(item.Subscription, item.Ask, true)
+			rec.SetRosterName(item.Name)
+			changed = rec.RosterName != beforeRoster
 		})
 		if err != nil {
 			return fmt.Errorf("merge roster item: %w", err)
+		}
+		if changed && result != nil {
+			e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
 		}
 	}
 	return nil
@@ -266,15 +313,24 @@ func (e *Engine) handleRosterPush(ctx context.Context, conn Connection, stanza *
 			if item.Subscription == "remove" && !existed {
 				continue
 			}
-			_, err := store.MutateContact(ctx, e.cfg.Account, item.JID, func(rec *contacts.Record) {
+			nameChanged := false
+			result, err := store.MutateContact(ctx, e.cfg.Account, item.JID, func(rec *contacts.Record) {
 				if !rec.Exists && item.Subscription != "remove" {
 					*rec = contacts.NewFromRoster(item.JID)
 				}
+				beforeRoster, beforeNick := rec.RosterName, rec.AdvertisedNick
 				rec.AppliedRosterItem(item.Subscription, item.Ask, item.Subscription != "remove")
+				if item.Subscription != "remove" {
+					rec.SetRosterName(item.Name)
+				}
+				nameChanged = rec.RosterName != beforeRoster || rec.AdvertisedNick != beforeNick
 			})
 			if err != nil {
 				e.log.Warn().Err(err).Str("jid", item.JID.String()).Msg("Failed to apply XMPP roster push")
 				continue
+			}
+			if nameChanged && result != nil {
+				e.notifyContactName(ctx, result.JID, result.RosterName, result.AdvertisedNick)
 			}
 			if item.Subscription == "remove" || (item.Subscription != "to" && item.Subscription != "both") {
 				e.forgetPresence(ctx, item.JID)

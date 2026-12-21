@@ -14,11 +14,11 @@ import (
 func TestBlocklistNoticeBodyStatesWhatHappened(t *testing.T) {
 	account := identity.MustParseJID("me@example.com")
 	peer := identity.MustParseJID("peer@example.org")
-	localBlock := blocklistNoticeBody(account, peer, true, engine.BlockSourceMatrix)
+	localBlock := blocklistNoticeBodyForLanguage("en", account, peer, true, engine.BlockSourceMatrix)
 	if !strings.Contains(localBlock, "now blocked by the bridge") || !strings.Contains(localBlock, "Synchronization with the XMPP server runs in the background") {
 		t.Fatalf("matrix block notice = %q", localBlock)
 	}
-	serverUnblock := blocklistNoticeBody(account, peer, false, engine.BlockSourcePush)
+	serverUnblock := blocklistNoticeBodyForLanguage("en", account, peer, false, engine.BlockSourcePush)
 	if !strings.Contains(serverUnblock, "no longer blocked by this entry") || strings.Contains(serverUnblock, "now blocked by the bridge") {
 		t.Fatalf("server unblock notice = %q", serverUnblock)
 	}
@@ -35,7 +35,7 @@ func TestBlocklistBatchNoticeIsBounded(t *testing.T) {
 	changes = append(changes, engine.BlockChange{
 		JID: identity.MustParseJID("removed@example.org"), Blocked: false,
 	})
-	body := blocklistChangesNoticeBody(account, changes)
+	body := blocklistChangesNoticeBodyForLanguage("en", account, changes)
 	if !strings.Contains(body, "12 entries added, 1 entry removed") {
 		t.Fatalf("batch summary missing counts: %q", body)
 	}

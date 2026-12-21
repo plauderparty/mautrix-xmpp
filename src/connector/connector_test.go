@@ -240,7 +240,7 @@ func TestControlOriginIDDependsOnKindAndTargetEvent(t *testing.T) {
 
 func TestMessageContentFallback(t *testing.T) {
 	ev := &messaging.Event{Unsupported: []string{"encrypted:urn:xmpp:omemo:2"}}
-	content := messageContent(ev)
+	content := messageContentForLanguage("en", ev)
 	if content.Body == "" || content.MsgType != event.MsgText {
 		t.Fatalf("unsupported content = %#v", content)
 	}
@@ -278,7 +278,7 @@ func TestFormattingSurvivesConnectorContentConversion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := messageContent(&messaging.Event{Body: "hi link", Formatting: doc})
+	content := messageContentForLanguage("en", &messaging.Event{Body: "hi link", Formatting: doc})
 	if content.Format != event.FormatHTML || !strings.Contains(content.FormattedBody, "<strong>hi</strong>") {
 		t.Fatalf("formatted content = %#v", content)
 	}

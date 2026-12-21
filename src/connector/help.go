@@ -378,10 +378,6 @@ func formatUserHelpWith(l *i18n.Localizer, lang, prefix string, inManagementRoom
 	return b.String()
 }
 
-func formatUserHelp(prefix string, inManagementRoom, inPortal bool) string {
-	return formatUserHelpWith(i18n.Default(), string(i18n.English), prefix, inManagementRoom, inPortal)
-}
-
 func formatCommandHelpWith(l *i18n.Localizer, lang, prefix string, inManagementRoom, inPortal bool, command *helpCommandInfo) string {
 	var b strings.Builder
 	b.WriteString(formatHelpHeaderWith(l, lang, prefix, inManagementRoom, inPortal))

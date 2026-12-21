@@ -15,6 +15,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/connector/i18n"
 )
 
 func setupHelpTestBridge(t *testing.T, admin bool) (*testBridge, *bridgev2.User, *time.Time) {
@@ -198,7 +200,7 @@ func TestHelpCommandDetailsAndPrefixContexts(t *testing.T) {
 	if got := lastMatrixBody(t, tb, "!other:test"); !strings.Contains(got, "This is not your management room: prefixing commands with `!xmpp` is required.") {
 		t.Fatalf("other-room help prefix notice = %q", got)
 	}
-	if got := formatUserHelp("!xmpp", false, true); !strings.Contains(got, "**This is a portal room**: you must always prefix commands with `!xmpp`.") {
+	if got := formatUserHelpWith(i18n.Default(), "en", "!xmpp", false, true); !strings.Contains(got, "**This is a portal room**: you must always prefix commands with `!xmpp`.") {
 		t.Fatalf("portal help prefix notice = %q", got)
 	}
 }

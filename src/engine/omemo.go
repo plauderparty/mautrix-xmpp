@@ -80,26 +80,6 @@ func omemoSupportedMarker(marker string) bool {
 	return marker == omemo2PlaceholderMarker || marker == legacyPlaceholderMarker
 }
 
-// markOMEMOChatEncrypted persists the sticky per-chat policy and reports
-// whether this call made the transition. Callers must not hold omemoMu when
-// passing a store that could block; the OMEMO inbound handlers call it while
-// serializing ratchet state.
-func markOMEMOChatEncrypted(ctx context.Context, store OMEMOStore, account identity.JID, chat messaging.Chat) (bool, error) {
-	mode, err := store.GetOMEMOChatMode(ctx, account, chat.PortalID())
-	if err != nil {
-		return false, err
-	}
-	if mode == omemo.ChatEncrypted || mode == omemo.ChatPlaintext {
-		// Required chats are already sticky; an explicit plaintext chat must
-		// not be silently switched back to encrypted by inbound traffic.
-		return false, nil
-	}
-	if err := store.SetOMEMOChatMode(ctx, account, chat.PortalID(), omemo.ChatEncrypted); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // ensureOMEMOChatEncrypted serializes automatic encryption transitions with
 // explicit commands so a concurrent plaintext choice cannot be overwritten. It
 // returns the policy observed before the possible transition.

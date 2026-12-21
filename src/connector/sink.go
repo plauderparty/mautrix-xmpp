@@ -87,7 +87,9 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 	}
 	// Resolve control-event targets before creating a portal. An out-of-order
 	// edit or reaction for an unknown message must not manufacture an empty
-	// direct-chat portal/message request.
+	// direct-chat portal/message request. Keep the resolved target for routing
+	// below instead of reading the reference store twice.
+	var resolvedTarget networkid.MessageID
 	switch ev.Kind {
 	case messaging.EventEdit, messaging.EventRetraction, messaging.EventReactions:
 		targetID := ev.ReactsTo
@@ -103,6 +105,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		if target == "" {
 			return nil
 		}
+		resolvedTarget = target
 	case messaging.EventReceipt, messaging.EventReadMarker:
 		target, err := c.resolveReceiptTarget(ctx, ev)
 		if err != nil {
@@ -111,6 +114,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 		if target == "" {
 			return nil
 		}
+		resolvedTarget = target
 	}
 	key := portalKey(c.UserLogin.ID, ev.Chat)
 	sender, senderID := c.senderFor(ev)
@@ -188,32 +192,20 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			return err
 		}
 	case messaging.EventEdit:
-		target, err := c.resolveTarget(ctx, ev, ev.Replaces, true)
-		if err != nil || target == "" {
-			return err
-		}
 		meta.Type = bridgev2.RemoteEventEdit
 		msg := &simplevent.Message[*messaging.Event]{
-			EventMeta: meta, Data: ev, ID: networkid.MessageID(ev.RemoteID), TargetMessage: target,
+			EventMeta: meta, Data: ev, ID: networkid.MessageID(ev.RemoteID), TargetMessage: resolvedTarget,
 			ConvertEditFunc: c.convertEdit,
 		}
 		if err := c.queueRemoteEvent(msg); err != nil {
 			return err
 		}
 	case messaging.EventRetraction:
-		target, err := c.resolveTarget(ctx, ev, ev.Retracts, true)
-		if err != nil || target == "" {
-			return err
-		}
 		meta.Type = bridgev2.RemoteEventMessageRemove
-		if err := c.queueRemoteEvent(&simplevent.MessageRemove{EventMeta: meta, TargetMessage: target}); err != nil {
+		if err := c.queueRemoteEvent(&simplevent.MessageRemove{EventMeta: meta, TargetMessage: resolvedTarget}); err != nil {
 			return err
 		}
 	case messaging.EventReactions:
-		target, err := c.resolveTarget(ctx, ev, ev.ReactsTo, false)
-		if err != nil || target == "" {
-			return err
-		}
 		meta.Type = bridgev2.RemoteEventReactionSync
 		reactions := make([]*bridgev2.BackfillReaction, 0, len(ev.Reactions))
 		for _, emoji := range ev.Reactions {
@@ -222,7 +214,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			})
 		}
 		sync := &simplevent.ReactionSync{
-			EventMeta: meta, TargetMessage: target,
+			EventMeta: meta, TargetMessage: resolvedTarget,
 			Reactions: &bridgev2.ReactionSyncData{
 				Users: map[networkid.UserID]*bridgev2.ReactionSyncUser{
 					senderID: {Reactions: reactions, HasAllReactions: true},
@@ -233,19 +225,7 @@ func (c *XMPPClient) HandleEvent(ctx context.Context, ev *messaging.Event) error
 			return err
 		}
 	case messaging.EventReceipt, messaging.EventReadMarker:
-		target, err := c.resolveReceiptTarget(ctx, ev)
-		if err != nil {
-			return err
-		}
-		if target == "" {
-			c.UserLogin.Log.Debug().
-				Str("portal", ev.Chat.PortalID()).
-				Str("xmpp_kind", string(ev.Kind)).
-				Str("receipt_for", ev.ReceiptFor).
-				Str("sender", ev.SenderKey()).
-				Msg("Ignoring read indicator with unknown target message")
-			return nil
-		}
+		target := resolvedTarget
 		meta.Type = bridgev2.RemoteEventReadReceipt
 		if err := c.queueRemoteEvent(&simplevent.Receipt{
 			EventMeta: meta, LastTarget: target, ReadUpTo: ev.Timestamp,
@@ -377,10 +357,6 @@ func messageContentForLanguage(lang string, ev *messaging.Event) *event.MessageE
 		}
 	}
 	return content
-}
-
-func messageContent(ev *messaging.Event) *event.MessageEventContent {
-	return messageContentForLanguage(string(i18n.English), ev)
 }
 
 func (c *XMPPClient) convertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, ev *messaging.Event) (*bridgev2.ConvertedMessage, error) {

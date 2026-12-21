@@ -110,20 +110,11 @@ func DecodeMUCSubject(el *Element) (identity.JID, string, bool, error) {
 			return identity.JID{}, "", false, nil
 		}
 	}
-	var subject *Element
-	for _, candidate := range el.ChildrenNamed(NSClient, "subject") {
-		subject = candidate
-		break
-	}
-	if subject == nil {
-		for _, candidate := range el.ChildrenNamed("", "subject") {
-			subject = candidate
-			break
-		}
-	}
-	if subject == nil {
+	subjects := contentChildren(el, "subject")
+	if len(subjects) == 0 {
 		return identity.JID{}, "", false, nil
 	}
+	subject := subjects[0]
 	from, err := identity.ParseJID(el.Attr("from"))
 	if err != nil || from.Local == "" {
 		return identity.JID{}, "", true, errors.New("MUC subject has an invalid sender")

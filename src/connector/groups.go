@@ -48,19 +48,9 @@ func (c *XMPPClient) groupChatInfo(room identity.JID) *bridgev2.ChatInfo {
 	}
 	if c.Engine != nil {
 		for _, occ := range c.Engine.Occupants(room) {
-			ghostID := occ.GhostID(room, c.Main.Config.AllowRealJID)
-			if ghostID == identity.UserID(c.Account) || (occ.RealJID != nil && occ.RealJID.EqualBare(c.Account)) {
-				continue
+			if !c.isSelfMUCOccupant(room, occ) {
+				info.Members.MemberMap.Set(c.mucChatMember(room, occ, event.MembershipJoin))
 			}
-			level := groups.PowerLevel(occ.Affiliation, occ.Role)
-			displayName := occ.DisplayName(c.Main.Config.AllowRealJID)
-			info.Members.MemberMap.Set(bridgev2.ChatMember{
-				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
-				Membership:  event.MembershipJoin,
-				PowerLevel:  &level,
-				Nickname:    &displayName,
-				UserInfo:    &bridgev2.UserInfo{Name: &displayName},
-			})
 		}
 	}
 	info.Members.MemberMap.Set(c.ownerChatMember())
@@ -98,15 +88,29 @@ func (c *XMPPClient) resolveMUC(ctx context.Context, identifier string, createCh
 	return resp, nil
 }
 
+func (c *XMPPClient) isSelfMUCOccupant(room identity.JID, occ groups.Occupant) bool {
+	return occ.GhostID(room, c.Main.Config.AllowRealJID) == identity.UserID(c.Account) ||
+		(occ.RealJID != nil && occ.RealJID.EqualBare(c.Account))
+}
+
+func (c *XMPPClient) mucChatMember(room identity.JID, occ groups.Occupant, membership event.Membership) bridgev2.ChatMember {
+	level := groups.PowerLevel(occ.Affiliation, occ.Role)
+	displayName := occ.DisplayName(c.Main.Config.AllowRealJID)
+	return bridgev2.ChatMember{
+		EventSender: bridgev2.EventSender{Sender: networkid.UserID(occ.GhostID(room, c.Main.Config.AllowRealJID))},
+		Membership:  membership,
+		PowerLevel:  &level,
+		Nickname:    &displayName,
+		UserInfo:    &bridgev2.UserInfo{Name: &displayName},
+	}
+}
+
 // HandleGroupPresence turns one occupant change into a Matrix membership and
 // power-level update. It can create the portal when presence wins a race with
 // the room-create response.
 func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.Presence) error {
-	if presence == nil || presence.Room.IsZero() || presence.Occupant.ID == "" {
-		return nil
-	}
-	ghostID := presence.Occupant.GhostID(presence.Room, c.Main.Config.AllowRealJID)
-	if ghostID == identity.UserID(c.Account) || (presence.Occupant.RealJID != nil && presence.Occupant.RealJID.EqualBare(c.Account)) {
+	if presence == nil || presence.Room.IsZero() || presence.Occupant.ID == "" ||
+		c.isSelfMUCOccupant(presence.Room, presence.Occupant) {
 		return nil
 	}
 	chat := messaging.GroupChat(presence.Room)
@@ -118,24 +122,17 @@ func (c *XMPPClient) HandleGroupPresence(ctx context.Context, presence *groups.P
 	if presence.Occupant.Affiliation == groups.AffiliationOutcast {
 		membership = event.MembershipBan
 	}
-	level := groups.PowerLevel(presence.Occupant.Affiliation, presence.Occupant.Role)
-	displayName := presence.Occupant.DisplayName(c.Main.Config.AllowRealJID)
+	member := c.mucChatMember(presence.Room, presence.Occupant, membership)
 	change := &bridgev2.ChatInfoChange{
 		MemberChanges: &bridgev2.ChatMemberList{
-			MemberMap: bridgev2.ChatMemberMap{}.Set(bridgev2.ChatMember{
-				EventSender: bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
-				Membership:  membership,
-				PowerLevel:  &level,
-				Nickname:    &displayName,
-				UserInfo:    &bridgev2.UserInfo{Name: &displayName},
-			}),
+			MemberMap: bridgev2.ChatMemberMap{}.Set(member),
 		},
 	}
 	evt := &simplevent.ChatInfoChange{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventChatInfoChange, PortalKey: key, CreatePortal: true,
 			Timestamp: time.Now().UTC(),
-			Sender:    bridgev2.EventSender{Sender: networkid.UserID(ghostID)},
+			Sender:    member.EventSender,
 			LogContext: func(lc zerolog.Context) zerolog.Context {
 				return lc.Str("xmpp_group_action", string(presence.Action)).Str("xmpp_occupant", presence.Occupant.ID)
 			},

@@ -19,7 +19,7 @@ import (
 
 func TestOMEMOStatusFormatting(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
-	active := formatOMEMOStatusLine(engine.OMEMOStatus{
+	active := formatOMEMOStatusLineForLanguage("en", engine.OMEMOStatus{
 		Account: "alice@example.org", Status: omemo.StatusActive, DeviceID: 42,
 		Protocols: "omemo2,omemo0", Fingerprint: "ABCD EF01",
 	})
@@ -27,11 +27,11 @@ func TestOMEMOStatusFormatting(t *testing.T) {
 		!strings.Contains(active, "ABCD EF01") || !strings.Contains(active, "omemo2") {
 		t.Fatalf("active status = %q", active)
 	}
-	pending := formatOMEMOStatusLine(engine.OMEMOStatus{Account: "alice@example.org", Status: omemo.StatusPending})
+	pending := formatOMEMOStatusLineForLanguage("en", engine.OMEMOStatus{Account: "alice@example.org", Status: omemo.StatusPending})
 	if !strings.Contains(pending, "pending") || !strings.Contains(pending, "alice@example.org") {
 		t.Fatalf("pending status = %q", pending)
 	}
-	autoDisabled := formatOMEMOStatusLine(engine.OMEMOStatus{
+	autoDisabled := formatOMEMOStatusLineForLanguage("en", engine.OMEMOStatus{
 		Account: "alice@example.org", Status: omemo.StatusDisabled, Reason: omemo.ReasonUnsupported,
 		Detail: "missing feature", UpdatedAt: now,
 	})
@@ -39,7 +39,7 @@ func TestOMEMOStatusFormatting(t *testing.T) {
 		!strings.Contains(autoDisabled, "try again") {
 		t.Fatalf("disabled status = %q", autoDisabled)
 	}
-	userDisabled := formatOMEMOStatusLine(engine.OMEMOStatus{
+	userDisabled := formatOMEMOStatusLineForLanguage("en", engine.OMEMOStatus{
 		Account: "alice@example.org", Status: omemo.StatusDisabled, Reason: omemo.ReasonUserDisabled, UpdatedAt: now,
 	})
 	if !strings.Contains(userDisabled, "owner") || strings.Contains(userDisabled, "try again") {
@@ -49,7 +49,7 @@ func TestOMEMOStatusFormatting(t *testing.T) {
 
 func TestOMEMONoticeContentAndIdempotencyKey(t *testing.T) {
 	rec := &omemo.StoredAccount{Reason: omemo.ReasonSetupFailed, Generation: 3}
-	body := omemoNoticeBody("alice@example.org", rec, "!bridge")
+	body := omemoNoticeBodyForLanguage("en", "alice@example.org", rec, "!bridge")
 	for _, want := range []string{"alice@example.org", "!bridge omemo status", "!bridge omemo enable alice@example.org", "will not be decrypted", "plaintext"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("notice body missing %q: %s", want, body)
@@ -68,8 +68,8 @@ func TestOMEMONoticeContentAndIdempotencyKey(t *testing.T) {
 	if a == "" || len(a) > 255 {
 		t.Fatalf("invalid Matrix transaction ID length %d", len(a))
 	}
-	if !strings.Contains(omemoReasonText(omemo.ReasonIntegrity), "decrypted") {
-		t.Fatalf("integrity reason text = %q", omemoReasonText(omemo.ReasonIntegrity))
+	if !strings.Contains(localizedOMEMOReason("en", omemo.ReasonIntegrity), "decrypted") {
+		t.Fatalf("integrity reason text = %q", localizedOMEMOReason("en", omemo.ReasonIntegrity))
 	}
 }
 
@@ -192,7 +192,7 @@ func TestOMEMOChatModeParsing(t *testing.T) {
 }
 
 func TestCleartextDowngradeMarkerIsVisibleWithoutFormatting(t *testing.T) {
-	content := messageContent(&messaging.Event{
+	content := messageContentForLanguage("en", &messaging.Event{
 		Body: "hello", CleartextInEncrypted: true,
 	})
 	if content.Body != "🔓 hello" {
@@ -201,11 +201,11 @@ func TestCleartextDowngradeMarkerIsVisibleWithoutFormatting(t *testing.T) {
 	if content.Format != "" || content.FormattedBody != "" {
 		t.Fatalf("formatted body could hide the marker: %#v", content)
 	}
-	empty := messageContent(&messaging.Event{CleartextInEncrypted: true})
+	empty := messageContentForLanguage("en", &messaging.Event{CleartextInEncrypted: true})
 	if empty.Body != "🔓" {
 		t.Fatalf("empty marker body = %q", empty.Body)
 	}
-	plain := messageContent(&messaging.Event{Body: "hello"})
+	plain := messageContentForLanguage("en", &messaging.Event{Body: "hello"})
 	if plain.Body != "hello" {
 		t.Fatalf("plain body changed: %q", plain.Body)
 	}

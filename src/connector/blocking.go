@@ -291,10 +291,6 @@ func blocklistChangesNoticeBodyForLanguage(lang string, account identity.JID, ch
 	return body
 }
 
-func blocklistChangesNoticeBody(account identity.JID, changes []engine.BlockChange) string {
-	return blocklistChangesNoticeBodyForLanguage(string(i18n.English), account, changes)
-}
-
 func blocklistNoticeBodyForLanguage(lang string, account, jid identity.JID, blocked bool, source string) string {
 	l := i18n.Default()
 	var key i18n.Key
@@ -315,10 +311,6 @@ func blocklistNoticeBodyForLanguage(lang string, account, jid identity.JID, bloc
 		"account": account.Bare().String(),
 		"person":  jid.String(),
 	})
-}
-
-func blocklistNoticeBody(account, jid identity.JID, blocked bool, source string) string {
-	return blocklistNoticeBodyForLanguage(string(i18n.English), account, jid, blocked, source)
 }
 
 // queueBlocklistNoticeFunc chains notice delivery behind the previous notice so

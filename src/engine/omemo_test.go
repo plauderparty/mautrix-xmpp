@@ -1694,7 +1694,7 @@ func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
 	if err != nil || plan != nil {
 		t.Fatalf("plaintext plan = %#v, %v", plan, err)
 	}
-	if changed, err := markOMEMOChatEncrypted(ctx, store, account, chat); err != nil || changed {
+	if _, changed, err := eng.ensureOMEMOChatEncrypted(ctx, store, chat); err != nil || changed {
 		t.Fatalf("inbound encrypted changed explicit plaintext chat: changed=%v err=%v", changed, err)
 	}
 	if mode, err := eng.OMEMOChatMode(ctx, chat); err != nil || mode != omemo.ChatPlaintext {
@@ -1703,7 +1703,7 @@ func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
 	if err := eng.SetOMEMOChatMode(ctx, chat, omemo.ChatEncrypted); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := markOMEMOChatEncrypted(ctx, store, account, chat); err != nil || changed {
+	if _, changed, err := eng.ensureOMEMOChatEncrypted(ctx, store, chat); err != nil || changed {
 		t.Fatalf("required chat was marked again: changed=%v err=%v", changed, err)
 	}
 	if err := eng.SetOMEMOChatMode(ctx, messaging.GroupChat(peer), omemo.ChatPlaintext); err == nil {

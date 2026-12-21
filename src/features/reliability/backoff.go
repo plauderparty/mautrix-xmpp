@@ -62,5 +62,3 @@ func (c BackoffConfig) Delay(attempt int, randFloat func() float64) time.Duratio
 	}
 	return time.Duration(d)
 }
-
-// OrDefault fills unset base, maximum and jitter fields with defaults.

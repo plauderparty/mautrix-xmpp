@@ -2622,15 +2622,15 @@ func TestBridgeSendFailureNoticePostedInChat(t *testing.T) {
 }
 
 func TestSendFailureNoticeWording(t *testing.T) {
-	uncertain := sendFailureNoticeBody(reliability.JobUncertain, errors.New("ambiguous"))
+	uncertain := sendFailureNoticeBodyForLanguage("en", reliability.JobUncertain, errors.New("ambiguous"))
 	if !strings.Contains(uncertain, "Could not confirm whether the message was sent") {
 		t.Fatalf("uncertain notice = %q", uncertain)
 	}
-	blocked := sendFailureNoticeBody(reliability.JobDead, engine.ErrRecipientBlocked)
+	blocked := sendFailureNoticeBodyForLanguage("en", reliability.JobDead, engine.ErrRecipientBlocked)
 	if !strings.Contains(blocked, "blocked this contact") {
 		t.Fatalf("blocked notice = %q", blocked)
 	}
-	generic := sendFailureNoticeBody(reliability.JobDead, errors.New("network broke"))
+	generic := sendFailureNoticeBodyForLanguage("en", reliability.JobDead, errors.New("network broke"))
 	if !strings.Contains(generic, "Could not send the message because") {
 		t.Fatalf("generic notice = %q", generic)
 	}

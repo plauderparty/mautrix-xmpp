@@ -49,10 +49,6 @@ func sendFailureNoticeBodyForLanguage(lang string, state reliability.JobState, c
 	return i18n.Default().Render(lang, sendFailureNoticeKey(state, cause), nil)
 }
 
-func sendFailureNoticeBody(state reliability.JobState, cause error) string {
-	return sendFailureNoticeBodyForLanguage(string(i18n.English), state, cause)
-}
-
 func sendFailureNoticeTransactionID(account identity.JID, chat messaging.Chat, originID string, state reliability.JobState) string {
 	return "xmpp-send-fail-" + identity.StableID("send-failure-notice", account.Bare().String(), chat.PortalID(), originID, string(state))
 }

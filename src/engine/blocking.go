@@ -677,7 +677,7 @@ func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xep0191.Bloc
 		// XEP-0191 §3.5: an empty <unblock/> means the server cleared the
 		// whole list. Preserve locally desired dirty blocks for the sync
 		// worker, but remove synchronized server entries and notify Matrix.
-		for key, cached := range e.blocks {
+		for _, cached := range e.blocks {
 			if cached.Blocked && cached.Dirty {
 				conflict = true
 				continue
@@ -688,7 +688,6 @@ func (e *Engine) applyBlockingPushLocked(ctx context.Context, push *xep0191.Bloc
 			if cached.Blocked {
 				changes = append(changes, BlockChange{JID: cached.JID, Blocked: false, Source: BlockSourcePush})
 			}
-			_ = key
 		}
 		return changes, conflict, nil
 	}

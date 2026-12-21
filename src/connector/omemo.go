@@ -36,10 +36,6 @@ func localizedOMEMOReason(lang, reason string) string {
 	return i18n.Default().Render(lang, key, nil)
 }
 
-func omemoReasonText(reason string) string {
-	return localizedOMEMOReason(string(i18n.English), reason)
-}
-
 func omemoNoticeCommand(command string) string {
 	prefix := "!xmpp"
 	if command != "" {
@@ -59,10 +55,6 @@ func omemoNoticeBodyForLanguage(lang, account string, rec *omemo.StoredAccount, 
 		"reason":         reason,
 		"status_command": command,
 	})
-}
-
-func omemoNoticeBody(account string, rec *omemo.StoredAccount, commandPrefix string) string {
-	return omemoNoticeBodyForLanguage(string(i18n.English), account, rec, commandPrefix)
 }
 
 func omemoNoticeTransactionID(account string, generation uint64) string {
@@ -150,11 +142,7 @@ func (c *XMPPClient) HandleOMEMODisabled(ctx context.Context, account identity.J
 		prefix = c.Main.br.Config.CommandPrefix
 	}
 	lang := c.effectiveLanguage(ctx)
-	reason := localizedOMEMOReason(lang, "")
-	if rec != nil {
-		reason = localizedOMEMOReason(lang, rec.Reason)
-	}
-	body := c.text(ctx, i18n.KeyOMEMONoticeDisabled, i18n.Params{"account": account.Bare().String(), "reason": reason, "status_command": omemoNoticeCommand(prefix)})
+	body := omemoNoticeBodyForLanguage(lang, account.Bare().String(), rec, prefix)
 	var generation uint64
 	if rec != nil {
 		generation = rec.Generation
@@ -268,10 +256,6 @@ func formatOMEMOStatusLineForLanguage(lang string, st engine.OMEMOStatus) string
 		b.WriteString(l.Render(lang, i18n.KeyOMEMOStatusUnknown, nil))
 	}
 	return b.String()
-}
-
-func formatOMEMOStatusLine(st engine.OMEMOStatus) string {
-	return formatOMEMOStatusLineForLanguage(string(i18n.English), st)
 }
 
 func (c *Connector) commandOMEMO(ce *commands.Event) {

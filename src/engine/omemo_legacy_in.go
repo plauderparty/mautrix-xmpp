@@ -125,7 +125,17 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 	keyMaterial, decErr := acct.LegacyDecryptKeyMaterial(senderBare.String(), senderDevice, enc.Legacy.Key, enc.Legacy.PreKey, now.Unix())
 	if decErr != nil {
 		e.omemoMu.Unlock()
-		e.log.Debug().Str("error_type", errorCategory(decErr)).Msg("Legacy OMEMO message could not be decrypted")
+		if errors.Is(decErr, omemo.ErrDuplicate) {
+			// The ratchet already consumed this message key. This is expected
+			// for duplicate live/MAM/carbon copies and must never become a
+			// visible unsupported-content placeholder.
+			acknowledge(conn, stanza)
+			return true, nil
+		}
+		e.log.Debug().
+			Str("error_type", errorCategory(decErr)).
+			Bool("is_mam", base.IsMAM).
+			Msg("Legacy OMEMO message could not be decrypted")
 		return false, nil
 	}
 	if err := e.trustOwnOMEMODevice(acct, omemo.ProtocolLegacy, senderBare, senderDevice, now); err != nil {

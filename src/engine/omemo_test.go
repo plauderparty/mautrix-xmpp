@@ -1124,6 +1124,116 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 	}
 }
 
+func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
+	server := newOMEMOTestServer()
+	connA := newOMEMOTestConn(server, account.String())
+	connB := newOMEMOTestConn(server, peer.String())
+	engA, storeA, _, _ := newOMEMOTestEngine(t, account, connA)
+	engB, _, sinkB, _ := newOMEMOTestEngine(t, peer, connB)
+	startEngine(t, engA)
+	startEngine(t, engB)
+	var stA, stB OMEMOStatus
+	waitFor(t, 2*time.Second, "both OMEMO accounts active", func() bool {
+		stA, _ = engA.OMEMOStatus(context.Background())
+		stB, _ = engB.OMEMOStatus(context.Background())
+		return stA.Status == omemo.StatusActive && stB.Status == omemo.StatusActive
+	})
+	server.mu.Lock()
+	delete(server.nodes[account.String()], xmppwire.OMEMONodeDevices)
+	delete(server.nodes[peer.String()], xmppwire.OMEMONodeDevices)
+	server.mu.Unlock()
+	send := func(origin, body string) string {
+		t.Helper()
+		job, err := engA.Enqueue(context.Background(), &messaging.Event{
+			Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+			OriginID: origin, Kind: messaging.EventMessage, Body: body, Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	firstJob := send("legacy-duplicate-1", "first legacy message")
+	waitFor(t, 2*time.Second, "untrusted legacy device blocks first send", func() bool {
+		j, err := storeA.Get(context.Background(), firstJob)
+		return err == nil && j.State == reliability.JobDead
+	})
+	if err := engA.SetOMEMOTrust(context.Background(), peer.String(), stB.DeviceID, omemo.TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	send("legacy-duplicate-2", "first legacy message")
+	waitFor(t, 3*time.Second, "bob decrypts first legacy message", func() bool { return sinkB.count() == 1 })
+
+	server.mu.Lock()
+	var sent *xmppwire.Element
+	for i := len(server.messages) - 1; i >= 0; i-- {
+		if server.messages[i].Child(xmppwire.NSLegacyOMEMO, "encrypted") != nil &&
+			server.messages[i].Attr("to") == peer.String() {
+			sent = server.messages[i]
+			break
+		}
+	}
+	server.mu.Unlock()
+	if sent == nil {
+		t.Fatal("missing sent legacy OMEMO stanza")
+	}
+	raw, err := xmppwire.EncodeXML(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := xmppwire.ParseXML(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := duplicate.Attrs[:0]
+	for _, attr := range duplicate.Attrs {
+		if attr.Name.Local != "id" {
+			attrs = append(attrs, attr)
+		}
+	}
+	duplicate.Attrs = attrs
+	children := duplicate.Children[:0]
+	for _, child := range duplicate.Children {
+		if child.Name.Space != xmppwire.NSStanzaID {
+			children = append(children, child)
+		}
+	}
+	duplicate.Children = children
+	select {
+	case connB.in <- duplicate:
+	default:
+		t.Fatal("could not inject duplicate legacy stanza")
+	}
+	// Queue a fresh message behind the duplicate so the serial receive loop
+	// proves the duplicate was processed without creating a placeholder.
+	send("legacy-duplicate-3", "second legacy message")
+	waitFor(t, 3*time.Second, "bob decrypts second legacy message", func() bool {
+		sinkB.mu.Lock()
+		defer sinkB.mu.Unlock()
+		for _, ev := range sinkB.events {
+			if ev.Body == "second legacy message" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(100 * time.Millisecond)
+	sinkB.mu.Lock()
+	events := append([]*messaging.Event(nil), sinkB.events...)
+	sinkB.mu.Unlock()
+	if len(events) != 2 {
+		t.Fatalf("delivered events = %d, want 2: %+v", len(events), events)
+	}
+	for _, ev := range events {
+		if len(ev.Unsupported) != 0 {
+			t.Fatalf("duplicate produced unsupported placeholder: %+v", ev)
+		}
+	}
+	if events[0].Body != "first legacy message" || events[1].Body != "second legacy message" {
+		t.Fatalf("legacy bodies = %q, %q", events[0].Body, events[1].Body)
+	}
+}
+
 func TestOMEMODisabledStateSurvivesReconnectWithoutSecondNotice(t *testing.T) {
 	server := newOMEMOTestServer()
 	server.setSupported(peer.String(), false)

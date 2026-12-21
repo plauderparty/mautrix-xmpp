@@ -326,6 +326,25 @@ func TestLegacyDecryptResultAndErrorClassification(t *testing.T) {
 	if !bytes.Equal(afterFirst, afterDuplicate) || bytes.Equal(before, afterDuplicate) {
 		t.Fatal("legacy duplicate changed stored state")
 	}
+	// A duplicate normal ratchet message (as opposed to a prekey retransmit)
+	// is classified identically and leaves the session untouched.
+	replyKey := bytes.Repeat([]byte{0x66}, 32)
+	replyWire, replyPreKey, err := bob.LegacyEncryptKeyMaterial("alice@example.org", alice.DeviceID, replyKey, now.Unix())
+	if err != nil || replyPreKey {
+		t.Fatalf("encrypt legacy reply: prekey=%v err=%v", replyPreKey, err)
+	}
+	reply, err := alice.LegacyDecryptKeyMaterialResult("bob@example.org", bob.DeviceID, replyWire, false, now.Unix())
+	if err != nil || !bytes.Equal(reply.KeyMaterial, replyKey) || reply.ConsumedPreKey {
+		t.Fatalf("legacy reply result = %+v err=%v", reply, err)
+	}
+	afterReply, _ := alice.Marshal()
+	if _, err := alice.LegacyDecryptKeyMaterialResult("bob@example.org", bob.DeviceID, replyWire, false, now.Unix()); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("duplicate legacy reply error = %v, want ErrDuplicate", err)
+	}
+	afterReplyDuplicate, _ := alice.Marshal()
+	if !bytes.Equal(afterReply, afterReplyDuplicate) {
+		t.Fatal("duplicate legacy reply changed stored state")
+	}
 
 	cases := []struct {
 		name string

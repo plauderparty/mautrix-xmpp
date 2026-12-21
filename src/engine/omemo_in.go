@@ -129,7 +129,10 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 			acknowledge(conn, stanza)
 			return true, nil
 		}
-		e.log.Debug().Str("error_type", errorCategory(decErr)).Msg("OMEMO message could not be decrypted")
+		e.log.Debug().
+			Str("error_type", errorCategory(decErr)).
+			Bool("is_mam", base.IsMAM).
+			Msg("OMEMO message could not be decrypted")
 		return false, nil
 	}
 	if err := e.trustOwnOMEMODevice(acct, omemo.Protocol2, senderBare, enc.OMEMO2.SID, now); err != nil {

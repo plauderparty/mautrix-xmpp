@@ -99,14 +99,14 @@ func TestBridgeDirectChatRenamesWhenNicknameChanges(t *testing.T) {
 		t.Fatalf("portal = %#v, %v", portal, err)
 	}
 	roomID := portal.MXID
-	if err := client.HandleContactName(tb.ctx, peer, "Peer Roster", "Peer Nick"); err != nil {
+	if err := client.HandleContactProfile(tb.ctx, peer, "Peer Roster", "Peer Nick", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
 		name, _ := directChatRoomMeta(tb, roomID)
 		return name == "Peer Roster"
 	}, "direct chat rename to roster name")
-	if err := client.HandleContactName(tb.ctx, peer, "", "Peer Nick"); err != nil {
+	if err := client.HandleContactProfile(tb.ctx, peer, "", "Peer Nick", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
@@ -120,7 +120,7 @@ func TestBridgeDirectChatRenamesWhenNicknameChanges(t *testing.T) {
 		_, topic := directChatRoomMeta(tb, roomID)
 		return topic == "Available to chat\n\nXMPP private chat with peer@example.com"
 	}, "direct chat profile status topic")
-	if err := client.HandleContactName(tb.ctx, peer, "", ""); err != nil {
+	if err := client.HandleContactProfile(tb.ctx, peer, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	waitForCondition(t, time.Second, func() bool {
@@ -153,15 +153,15 @@ func directChatRoomMeta(tb *testBridge, roomID id.RoomID) (name, topic string) {
 func TestDirectChatCustomNameSurvivesContactUpdates(t *testing.T) {
 	parallelTest(t)
 	client := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
-	update := contactNameUpdate{jid: identity.MustParseJID("peer@example.com"), rosterName: "Peer Roster"}
-	info := contactNameChatInfo(client, true, update)
+	update := contactProfileUpdate{jid: identity.MustParseJID("peer@example.com"), rosterName: "Peer Roster"}
+	info := contactProfileChatInfo(client, true, update)
 	if info.Name != nil {
 		t.Fatalf("custom direct chat was renamed to %q", *info.Name)
 	}
 	if info.Topic == nil || *info.Topic != "XMPP private chat with peer@example.com" {
 		t.Fatalf("custom direct chat topic = %v", info.Topic)
 	}
-	info = contactNameChatInfo(client, false, update)
+	info = contactProfileChatInfo(client, false, update)
 	if info.Name == nil || *info.Name != "Peer Roster" {
 		t.Fatalf("automatic direct chat name = %v", info.Name)
 	}

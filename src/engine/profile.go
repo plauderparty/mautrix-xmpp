@@ -148,7 +148,7 @@ func (e *Engine) contactProfileLoop(ctx context.Context, conn Connection) {
 }
 
 func (e *Engine) fetchContactVCardProfile(ctx context.Context, jid identity.JID) {
-	before := e.presenceSummaryNoConnCheck(jid)
+	before := e.presenceSnapshot(jid)
 	resp, err := e.requestVCard(ctx, jid)
 	if err != nil || resp == nil {
 		return
@@ -157,7 +157,7 @@ func (e *Engine) fetchContactVCardProfile(ctx context.Context, jid identity.JID)
 	if err != nil {
 		return
 	}
-	after := e.presenceSummaryNoConnCheck(jid)
+	after := e.presenceSnapshot(jid)
 	if before != after {
 		// Live presence changed while the vCard request was in flight. Presence
 		// is newer and authoritative; never let the older snapshot overwrite
@@ -166,13 +166,12 @@ func (e *Engine) fetchContactVCardProfile(ctx context.Context, jid identity.JID)
 	}
 	var nickname, status *string
 	if profile.HasNickname {
-		if value := normalizeProfileText(profile.Nickname); value != "" &&
-			(!after.Online || e.advertisedNicknameNoConnCheck(jid) == "") {
+		if value := normalizeProfileText(profile.Nickname); value != "" && (!after.summary.Online || after.nickname == "") {
 			nickname = &value
 		}
 	}
 	if profile.HasStatus {
-		if value := normalizeProfileText(profile.Status); value != "" && after.Status == "" {
+		if value := normalizeProfileText(profile.Status); value != "" && after.summary.Status == "" {
 			status = &value
 		}
 	}
@@ -181,22 +180,21 @@ func (e *Engine) fetchContactVCardProfile(ctx context.Context, jid identity.JID)
 	}
 }
 
-func (e *Engine) presenceSummaryNoConnCheck(jid identity.JID) presence.Summary {
-	if e == nil || jid.IsZero() {
-		return presence.Summary{}
-	}
-	e.presenceMu.Lock()
-	defer e.presenceMu.Unlock()
-	return e.presence.Summary(jid.Bare().String())
+type presenceProfileSnapshot struct {
+	summary  presence.Summary
+	nickname string
 }
 
-func (e *Engine) advertisedNicknameNoConnCheck(jid identity.JID) string {
+func (e *Engine) presenceSnapshot(jid identity.JID) presenceProfileSnapshot {
 	if e == nil || jid.IsZero() {
-		return ""
+		return presenceProfileSnapshot{}
 	}
+	bare := jid.Bare().String()
 	e.presenceMu.Lock()
 	defer e.presenceMu.Unlock()
-	return e.presence.AdvertisedNickname(jid.Bare().String())
+	return presenceProfileSnapshot{
+		summary: e.presence.Summary(bare), nickname: e.presence.AdvertisedNickname(bare),
+	}
 }
 
 func (e *Engine) fetchContactPEPNick(ctx context.Context, jid identity.JID) {
@@ -270,8 +268,8 @@ func (e *Engine) ownProfileLoop(ctx context.Context, conn Connection) {
 		}
 		if err := e.applyOwnProfile(ctx, conn, desired); err != nil {
 			e.log.Debug().Err(err).Msg("Failed to apply XMPP account profile")
-			backoff = nextAvatarRetry(backoff)
-			if !waitOwnAvatar(ctx, e.ownProfileWake, backoff) {
+			backoff = nextProfileRetry(backoff)
+			if !waitProfileWake(ctx, e.ownProfileWake, backoff) {
 				return
 			}
 			continue

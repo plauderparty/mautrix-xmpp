@@ -65,14 +65,6 @@ func (e *Engine) RemoveContact(ctx context.Context, jid identity.JID) error {
 	return nil
 }
 
-// ContactNameHints returns the roster name and last advertised XEP-0172
-// nickname for a contact. Both are empty when the contact is unknown or has
-// not provided that hint. They are display text, never contact identity.
-func (e *Engine) ContactNameHints(ctx context.Context, jid identity.JID) (rosterName, advertisedNick string, err error) {
-	rosterName, advertisedNick, _, err = e.ContactProfileHints(ctx, jid)
-	return
-}
-
 // ContactProfileHints returns the roster name and last advertised nickname and
 // status for a contact. They are display hints, never contact identity.
 func (e *Engine) ContactProfileHints(ctx context.Context, jid identity.JID) (rosterName, advertisedNick, advertisedStatus string, err error) {
@@ -88,10 +80,6 @@ func (e *Engine) ContactProfileHints(ctx context.Context, jid identity.JID) (ros
 		return "", "", "", nil
 	}
 	return rec.RosterName, rec.AdvertisedNick, rec.AdvertisedStatus, nil
-}
-
-func (e *Engine) updateAdvertisedNick(ctx context.Context, jid identity.JID, advertisedNick string) {
-	e.updateAdvertisedProfile(ctx, jid, &advertisedNick, nil)
 }
 
 // updateAdvertisedProfile persists whichever profile hints have a new
@@ -141,28 +129,12 @@ func (e *Engine) notifyContactProfile(ctx context.Context, jid identity.JID, ros
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if sink, ok := e.sink.(ContactProfileSink); ok {
-		if err := sink.HandleContactProfile(ctx, jid.Bare(), rosterName, advertisedNick, advertisedStatus); err != nil {
-			e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to forward XMPP contact profile update")
-		}
-		return
-	}
-	e.notifyContactName(ctx, jid, rosterName, advertisedNick)
-}
-
-func (e *Engine) notifyContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) {
-	if e == nil || e.sink == nil || jid.IsZero() {
-		return
-	}
-	sink, ok := e.sink.(ContactNameSink)
+	sink, ok := e.sink.(ContactProfileSink)
 	if !ok {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := sink.HandleContactName(ctx, jid.Bare(), rosterName, advertisedNick); err != nil {
-		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to forward XMPP contact name update")
+	if err := sink.HandleContactProfile(ctx, jid.Bare(), rosterName, advertisedNick, advertisedStatus); err != nil {
+		e.log.Debug().Err(err).Str("jid", jid.String()).Msg("Failed to forward XMPP contact profile update")
 	}
 }
 

@@ -13,10 +13,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-var (
-	_ engine.ContactNameSink    = (*XMPPClient)(nil)
-	_ engine.ContactProfileSink = (*XMPPClient)(nil)
-)
+var _ engine.ContactProfileSink = (*XMPPClient)(nil)
 
 // directChatTopic is the description for a direct XMPP chat. It always
 // contains the full bare JID, even when the room name is shortened. A current
@@ -98,7 +95,7 @@ func (c *XMPPClient) directChatAvatar(ctx context.Context, peer identity.JID) *b
 	return nil
 }
 
-func contactNameChatInfo(client *XMPPClient, customName bool, update contactNameUpdate) *bridgev2.ChatInfo {
+func contactProfileChatInfo(client *XMPPClient, customName bool, update contactProfileUpdate) *bridgev2.ChatInfo {
 	topic := directChatTopic(update.jid, update.advertisedStatus)
 	info := &bridgev2.ChatInfo{Topic: &topic}
 	if !customName {
@@ -117,25 +114,12 @@ func portalMetadata(portal *bridgev2.Portal) *PortalMetadata {
 	return meta
 }
 
-type contactNameUpdate struct {
+type contactProfileUpdate struct {
 	client           *XMPPClient
 	jid              identity.JID
 	rosterName       string
 	advertisedNick   string
 	advertisedStatus string
-}
-
-// HandleContactName implements engine.ContactNameSink. It coalesces the latest
-// display-name hints in memory and wakes a worker so the XMPP receive loop is
-// never blocked on bridgev2 or Matrix I/O.
-func (c *XMPPClient) HandleContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) error {
-	advertisedStatus := ""
-	if eng := c.getEngine(); eng != nil && !jid.IsZero() {
-		if _, _, status, err := eng.ContactProfileHints(ctx, jid.Bare()); err == nil {
-			advertisedStatus = status
-		}
-	}
-	return c.HandleContactProfile(ctx, jid, rosterName, advertisedNick, advertisedStatus)
 }
 
 // HandleContactProfile implements engine.ContactProfileSink. The whole latest
@@ -153,37 +137,37 @@ func (c *Connector) queueContactProfile(client *XMPPClient, jid identity.JID, ro
 		return
 	}
 	key := portalKey(client.UserLogin.ID, messaging.DirectChat(jid.Bare()))
-	c.contactNameMu.Lock()
-	if c.contactNames == nil {
-		c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
+	c.contactProfileMu.Lock()
+	if c.contactProfiles == nil {
+		c.contactProfiles = make(map[networkid.PortalKey]contactProfileUpdate)
 	}
-	c.contactNames[key] = contactNameUpdate{
+	c.contactProfiles[key] = contactProfileUpdate{
 		client: client, jid: jid, rosterName: rosterName,
 		advertisedNick: advertisedNick, advertisedStatus: advertisedStatus,
 	}
-	c.contactNameMu.Unlock()
+	c.contactProfileMu.Unlock()
 	select {
-	case c.contactNameWake <- struct{}{}:
+	case c.contactProfileWake <- struct{}{}:
 	default:
 	}
 }
 
-func (c *Connector) contactNameLoop(ctx context.Context) {
+func (c *Connector) contactProfileLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-c.contactNameWake:
-			c.flushContactNames(ctx)
+		case <-c.contactProfileWake:
+			c.flushContactProfiles(ctx)
 		}
 	}
 }
 
-func (c *Connector) flushContactNames(ctx context.Context) {
-	c.contactNameMu.Lock()
-	pending := c.contactNames
-	c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
-	c.contactNameMu.Unlock()
+func (c *Connector) flushContactProfiles(ctx context.Context) {
+	c.contactProfileMu.Lock()
+	pending := c.contactProfiles
+	c.contactProfiles = make(map[networkid.PortalKey]contactProfileUpdate)
+	c.contactProfileMu.Unlock()
 	for key, update := range pending {
 		if ctx.Err() != nil {
 			return
@@ -204,7 +188,7 @@ func (c *Connector) flushContactNames(ctx context.Context) {
 		if meta, ok := portal.Metadata.(*PortalMetadata); ok && meta != nil {
 			customName = meta.CustomName
 		}
-		info := contactNameChatInfo(client, customName, update)
+		info := contactProfileChatInfo(client, customName, update)
 		client.queueChatInfoChange(key, info, "contact_name_update")
 	}
 }

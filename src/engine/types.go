@@ -99,19 +99,11 @@ type ContactSink interface {
 	HandleContactRemoved(ctx context.Context, jid identity.JID) error
 }
 
-// ContactNameSink is optionally implemented by a Sink to receive changes to a
-// contact's display-name hints. RosterName is the name assigned in the XMPP
-// roster and AdvertisedNick is the contact's last XEP-0172 nickname. Both are
-// display text only and are empty when unknown. Implementations must queue
-// Matrix work and return promptly because callbacks may run on the receive
-// loop.
-type ContactNameSink interface {
-	HandleContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) error
-}
-
-// ContactProfileSink extends ContactNameSink with the contact's latest
-// advertised profile status. Implementations must queue Matrix work and return
-// promptly; callbacks may run on the receive loop.
+// ContactProfileSink is optionally implemented by a Sink to receive changes
+// to a contact's display hints. RosterName is assigned in the XMPP roster,
+// AdvertisedNick/Status come from the contact's XMPP profile, and all are
+// display text only and empty when unknown. Implementations must queue Matrix
+// work and return promptly; callbacks may run on the receive loop.
 type ContactProfileSink interface {
 	HandleContactProfile(ctx context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error
 }

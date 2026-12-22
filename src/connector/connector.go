@@ -47,9 +47,9 @@ type Connector struct {
 	rosterPresenceSeq  uint64
 	rosterPresenceWake chan struct{}
 
-	contactNameMu   sync.Mutex
-	contactNames    map[networkid.PortalKey]contactNameUpdate
-	contactNameWake chan struct{}
+	contactProfileMu   sync.Mutex
+	contactProfiles    map[networkid.PortalKey]contactProfileUpdate
+	contactProfileWake chan struct{}
 
 	contactAvatarMu    sync.Mutex
 	contactAvatars     map[string]contactAvatarUpdate
@@ -105,8 +105,8 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 	c.rosterApplied = make(map[string]rosterPresenceTarget)
 	c.rosterDirty = make(map[string]struct{})
 	c.rosterRetry = make(map[string]rosterPresenceRetry)
-	c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
-	c.contactNameWake = make(chan struct{}, 1)
+	c.contactProfiles = make(map[networkid.PortalKey]contactProfileUpdate)
+	c.contactProfileWake = make(chan struct{}, 1)
 	c.contactAvatars = make(map[string]contactAvatarUpdate)
 	c.contactAvatarWake = make(chan struct{}, 1)
 	c.matrixProfiles = make(map[id.UserID]*matrixProfileState)
@@ -150,7 +150,7 @@ func (c *Connector) Start(ctx context.Context) error {
 	c.ensureNetworkIcon(ctx)
 	go c.lifecycleLoop(ctx)
 	go c.rosterPresenceLoop(ctx)
-	go c.contactNameLoop(ctx)
+	go c.contactProfileLoop(ctx)
 	go c.matrixPresenceLoop(ctx)
 	go c.contactAvatarLoop(ctx)
 	go c.profileAvatarLoop(ctx)

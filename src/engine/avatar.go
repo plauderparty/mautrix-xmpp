@@ -670,8 +670,8 @@ func (e *Engine) ownAvatarLoop(ctx context.Context, conn Connection) {
 		if applyDesired {
 			if err := e.applyOwnAvatar(ctx, conn, desired); err != nil {
 				e.log.Warn().Err(err).Msg("Failed to apply XMPP account avatar")
-				backoff = nextAvatarRetry(backoff)
-				if !waitOwnAvatar(ctx, e.ownAvatarWake, backoff) {
+				backoff = nextProfileRetry(backoff)
+				if !waitProfileWake(ctx, e.ownAvatarWake, backoff) {
 					return
 				}
 				continue
@@ -684,8 +684,8 @@ func (e *Engine) ownAvatarLoop(ctx context.Context, conn Connection) {
 		if fetchCurrent {
 			if err := e.refreshOwnAvatarState(ctx, conn, desired); err != nil {
 				e.log.Debug().Err(err).Msg("Failed to refresh XMPP account avatar")
-				backoff = nextAvatarRetry(backoff)
-				if !waitOwnAvatar(ctx, e.ownAvatarWake, backoff) {
+				backoff = nextProfileRetry(backoff)
+				if !waitProfileWake(ctx, e.ownAvatarWake, backoff) {
 					return
 				}
 				continue
@@ -705,7 +705,7 @@ func (e *Engine) ownAvatarLoop(ctx context.Context, conn Connection) {
 	}
 }
 
-func nextAvatarRetry(current time.Duration) time.Duration {
+func nextProfileRetry(current time.Duration) time.Duration {
 	if current <= 0 {
 		return avatarRetryBase
 	}
@@ -716,7 +716,7 @@ func nextAvatarRetry(current time.Duration) time.Duration {
 	return next
 }
 
-func waitOwnAvatar(ctx context.Context, wake <-chan struct{}, delay time.Duration) bool {
+func waitProfileWake(ctx context.Context, wake <-chan struct{}, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

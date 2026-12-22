@@ -293,25 +293,20 @@ func TestIncomingSubscriptionRequestIsSurfacedOnce(t *testing.T) {
 	}
 }
 
-type contactNameUpdate struct {
+type contactProfileUpdate struct {
 	jid        identity.JID
 	roster     string
 	advertised string
 	status     string
 }
 
-type contactNameSink struct {
-	updates []contactNameUpdate
+type contactProfileSink struct {
+	updates []contactProfileUpdate
 }
 
-func (s *contactNameSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
-func (s *contactNameSink) HandleContactName(_ context.Context, jid identity.JID, rosterName, advertisedNick string) error {
-	s.updates = append(s.updates, contactNameUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick})
-	return nil
-}
-
-func (s *contactNameSink) HandleContactProfile(_ context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error {
-	s.updates = append(s.updates, contactNameUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick, status: advertisedStatus})
+func (s *contactProfileSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
+func (s *contactProfileSink) HandleContactProfile(_ context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error {
+	s.updates = append(s.updates, contactProfileUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick, status: advertisedStatus})
 	return nil
 }
 
@@ -320,7 +315,7 @@ func TestRosterPushStoresNameAndNotifiesOnlyOnChange(t *testing.T) {
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
-	sink := &contactNameSink{}
+	sink := &contactProfileSink{}
 	eng.sink = sink
 	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
 		*rec = contacts.NewFromRoster(peer)
@@ -342,7 +337,7 @@ func TestRosterPushStoresNameAndNotifiesOnlyOnChange(t *testing.T) {
 	if len(sink.updates) != 1 || sink.updates[0].roster != "Roster Name" {
 		t.Fatalf("name updates = %#v", sink.updates)
 	}
-	rosterName, advertised, err := eng.ContactNameHints(context.Background(), peer)
+	rosterName, advertised, _, err := eng.ContactProfileHints(context.Background(), peer)
 	if err != nil || rosterName != "Roster Name" || advertised != "" {
 		t.Fatalf("name hints = %q / %q, %v", rosterName, advertised, err)
 	}
@@ -374,7 +369,7 @@ func TestPresenceAdvertisedNickUpdatesContactWithoutChangingOnOffline(t *testing
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
-	sink := &contactNameSink{}
+	sink := &contactProfileSink{}
 	eng.sink = sink
 	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
 		*rec = contacts.NewFromRoster(peer)
@@ -418,7 +413,7 @@ func TestPresenceStatusAndPEPNickUpdateContactProfile(t *testing.T) {
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
-	sink := &contactNameSink{}
+	sink := &contactProfileSink{}
 	eng.sink = sink
 	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
 		*rec = contacts.NewFromRoster(peer)

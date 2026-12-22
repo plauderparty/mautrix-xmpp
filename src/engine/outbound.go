@@ -15,25 +15,51 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
 
-const outboxClaimBatch = 32
+const (
+	outboxClaimBatch          = 32
+	defaultMaxConcurrentSends = 16
+)
 
-// sendLoop dispatches one job per portal concurrently. The store guarantees
-// that only the oldest unfinished job of a portal is claimed, so a failed
-// portal never overtakes itself or blocks unrelated portals.
+// sendLoop dispatches outbox jobs concurrently up to a fixed per-account
+// limit. The store guarantees that only the oldest unfinished job of a portal
+// is claimed, so a failed portal never overtakes itself or blocks unrelated
+// portals. The limit prevents a burst across many portals from creating an
+// unbounded number of goroutines waiting on the single serialized XMPP stream.
 func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 	base := e.cfg.ClaimInterval
 	if base <= 0 {
 		base = 500 * time.Millisecond
 	}
+	limit := e.cfg.MaxConcurrentSends
+	if limit <= 0 {
+		limit = defaultMaxConcurrentSends
+	}
 	interval := time.Duration(0)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	completed := make(chan struct{}, limit)
+	active := 0
 	var workers sync.WaitGroup
 	defer workers.Wait()
+
+	drainCompleted := func() {
+		for {
+			select {
+			case <-completed:
+				active--
+			default:
+				return
+			}
+		}
+	}
+
 	for {
+		drainCompleted()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-completed:
+			active--
 		case <-timer.C:
 		case <-e.wake:
 			interval = 0
@@ -43,19 +69,34 @@ func (e *Engine) sendLoop(ctx context.Context, conn Connection) error {
 			interval = 0
 		default:
 		}
+		drainCompleted()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		jobs, err := e.store.ClaimDue(ctx, e.cfg.Account, e.cfg.Now(), outboxClaimBatch)
+		available := limit - active
+		if available <= 0 {
+			// Keep the timer stopped while every slot is occupied so a
+			// completion or explicit wake can claim work immediately.
+			continue
+		}
+		claimLimit := outboxClaimBatch
+		if claimLimit > available {
+			claimLimit = available
+		}
+		jobs, err := e.store.ClaimDue(ctx, e.cfg.Account, e.cfg.Now(), claimLimit)
 		if err != nil {
 			e.log.Warn().Err(err).Msg("Failed to claim XMPP outbox jobs")
 		}
 		for i := range jobs {
 			job := jobs[i]
+			active++
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
 				e.sendClaimed(ctx, conn, job)
+				// Capacity equals the maximum number of active workers, so
+				// there is always room for every completion signal.
+				completed <- struct{}{}
 			}()
 		}
 		if err == nil && len(jobs) > 0 {

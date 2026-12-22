@@ -169,6 +169,9 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 	if cfg.OutboundTimeout <= 0 {
 		cfg.OutboundTimeout = 2 * time.Minute
 	}
+	if cfg.MaxConcurrentSends <= 0 {
+		cfg.MaxConcurrentSends = defaultMaxConcurrentSends
+	}
 	if cfg.OMEMODeviceCacheTTL <= 0 {
 		cfg.OMEMODeviceCacheTTL = 5 * time.Minute
 	}

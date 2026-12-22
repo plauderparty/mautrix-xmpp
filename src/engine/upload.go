@@ -67,14 +67,26 @@ func (e *Engine) UploadFile(ctx context.Context, filename, contentType string, d
 	}
 	req.ContentLength = int64(len(data))
 	req.Header.Set("Content-Type", contentType)
+	slotContentType := false
+	var headerBytes int
 	for _, header := range put.ChildrenNamed(xmppwire.NSHTTPUpload, "header") {
 		name := strings.TrimSpace(header.Attr("name"))
-		if !allowedUploadHeader(name) || !validUploadHeader(name, header.Text) {
+		if !validUploadHeader(name, header.Text) || reservedUploadHeader(name) {
 			continue
 		}
-		// XEP-0363 §4/§9.2: only Authorization, Cookie and Expires may be
-		// supplied by a slot and all other header names must be ignored.
+		headerBytes += len(name) + len(header.Text)
+		if headerBytes > 64<<10 {
+			return "", errors.New("upload slot headers exceed safety limit")
+		}
+		// XEP-0363 requires the client to include every header supplied in
+		// the slot, including arbitrary authorization headers chosen by the
+		// upload component. Only request-framing headers are excluded so a
+		// slot cannot alter the target, body length or connection semantics.
 		// Preserve repeated headers via Add instead of overwriting.
+		if strings.EqualFold(name, "Content-Type") && !slotContentType {
+			req.Header.Del("Content-Type")
+			slotContentType = true
+		}
 		req.Header.Add(name, header.Text)
 	}
 	client := media.NewHTTPClient(media.FetchPolicy{
@@ -118,9 +130,11 @@ func validUploadHeader(name, value string) bool {
 	return true
 }
 
-func allowedUploadHeader(name string) bool {
+func reservedUploadHeader(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "authorization", "cookie", "expires":
+	case "host", "content-length", "transfer-encoding", "connection",
+		"keep-alive", "proxy-connection", "proxy-authenticate",
+		"proxy-authorization", "te", "trailer", "upgrade":
 		return true
 	default:
 		return false

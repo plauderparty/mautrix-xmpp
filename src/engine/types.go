@@ -294,6 +294,11 @@ type Config struct {
 	StableSession    time.Duration
 	OutboundTimeout  time.Duration
 	ClaimInterval    time.Duration
+	// MaxConcurrentSends bounds how many outbox jobs may be prepared and sent
+	// concurrently for this account. Zero uses the default. Per-portal order
+	// is still enforced by the outbox claim; this limit only bounds independent
+	// portals and prevents burst traffic from creating unbounded waiting work.
+	MaxConcurrentSends int
 	// OMEMODeviceCacheTTL bounds how long outbound sends reuse a cached PEP
 	// device list before refreshing it. Zero uses the default.
 	OMEMODeviceCacheTTL time.Duration

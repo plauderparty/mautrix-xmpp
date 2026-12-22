@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,6 +160,75 @@ func TestIdleOutboxPollingBacksOffAndWakesOnEnqueue(t *testing.T) {
 		job, err := store.Get(context.Background(), jobID)
 		return err == nil && job.State == reliability.JobSent
 	})
+}
+
+func TestOutboundConcurrencyIsBounded(t *testing.T) {
+	conn := newFakeConn()
+	e, _, _, store := newTestEngine(conn)
+	e.cfg.MaxConcurrentSends = 2
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWorkers := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWorkers()
+	var mu sync.Mutex
+	active, peak := 0, 0
+	entered := make(chan struct{}, 8)
+	conn.onSend = func(stanza *xmppwire.Element) {
+		if stanza.Name.Local != "message" {
+			return
+		}
+		mu.Lock()
+		active++
+		if active > peak {
+			peak = active
+		}
+		mu.Unlock()
+		entered <- struct{}{}
+		<-release
+		mu.Lock()
+		active--
+		mu.Unlock()
+	}
+	startEngine(t, e)
+	waitConnected(t, e)
+	ids := make([]string, 0, 8)
+	for i := 0; i < 8; i++ {
+		recipient := identity.MustParseJID("peer" + strconv.Itoa(i) + "@example.org")
+		id, err := e.Enqueue(context.Background(), &messaging.Event{
+			Kind: messaging.EventMessage, Account: account, Chat: messaging.DirectChat(recipient),
+			Sender: account, OriginID: "bounded-" + strconv.Itoa(i), Body: "message", Timestamp: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("bounded send workers did not start")
+		}
+	}
+	time.Sleep(25 * time.Millisecond)
+	mu.Lock()
+	if active > 2 || peak > 2 {
+		mu.Unlock()
+		t.Fatalf("outbound concurrency exceeded limit: active=%d peak=%d", active, peak)
+	}
+	mu.Unlock()
+	releaseWorkers()
+	for _, id := range ids {
+		eventually(t, "queued job completion", func() bool {
+			job, err := store.Get(context.Background(), id)
+			return err == nil && job.State == reliability.JobSent
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak != 2 {
+		t.Fatalf("expected both send slots to be used, peak=%d", peak)
+	}
 }
 
 func TestNextIdlePollInterval(t *testing.T) {
@@ -607,11 +677,11 @@ func TestFetchMAMWithoutConnectionFails(t *testing.T) {
 func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	var uploaded []byte
 	var gotAuth, gotType string
-	sawEphemeral := false
+	sawSlotOnly := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotType = r.Header.Get("Content-Type")
-		sawEphemeral = r.Header.Get("X-Slot-Only") != "" || r.Header.Get("X-Ephemeral") != ""
+		sawSlotOnly = r.Header.Get("X-Slot-Only") == "must-be-included"
 		uploaded, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -647,7 +717,7 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "put").SetAttr("url", server.URL+"/upload").
 				Add(xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "Bearer token").SetAttr("name", "Authorization"),
 					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "image/x-required").SetAttr("name", "Content-Type"),
-					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "must-be-ignored").SetAttr("name", "X-Slot-Only")))
+					xmppwire.WithText(xmppwire.NSHTTPUpload, "header", "must-be-included").SetAttr("name", "X-Slot-Only")))
 			slot.Add(xmppwire.New(xmppwire.NSHTTPUpload, "get").SetAttr("url", server.URL+"/get/file"))
 			reply.Add(slot)
 		default:
@@ -666,8 +736,8 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" || gotType != "image/png" || sawEphemeral {
-		t.Fatalf("upload result url=%q data=%q auth=%q type=%q ephemeral=%v", url, uploaded, gotAuth, gotType, sawEphemeral)
+	if url != server.URL+"/get/file" || string(uploaded) != "png-data" || gotAuth != "Bearer token" || gotType != "image/x-required" || !sawSlotOnly {
+		t.Fatalf("upload result url=%q data=%q auth=%q type=%q slot_only=%v", url, uploaded, gotAuth, gotType, sawSlotOnly)
 	}
 }
 

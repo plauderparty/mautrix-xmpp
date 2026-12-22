@@ -153,6 +153,9 @@ type Event struct {
 	InviteReason     string        `json:"invite_reason,omitempty"`
 	// InvitePassword is always sealed before the event is persisted.
 	InvitePassword string `json:"invite_password,omitempty"`
+	// InviteDirect marks a direct XEP-0249 invitation, which has no standard
+	// XMPP decline stanza.
+	InviteDirect bool `json:"invite_direct,omitempty"`
 	// DeliveryTarget is resolved from the live MUC roster immediately before a
 	// private message is built. It is not part of the portal identity.
 	DeliveryTarget identity.JID `json:"delivery_target,omitempty"`

@@ -102,6 +102,28 @@ func TestDecodeMUCInvitationAndAddressValidation(t *testing.T) {
 	}
 }
 
+func TestDecodeDirectMUCInvitation(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	el := parseXML(t, `<message xmlns="jabber:client" from="alice@example.org/phone" to="me@example.com" type="normal">
+		<x xmlns="jabber:x:conference" jid="room@conference.example.org" password="secret" reason="join us"/>
+	</message>`)
+	inv, ok, err := DecodeDirectMUCInvite(el, account)
+	if err != nil || !ok || inv.Room.String() != "room@conference.example.org" || inv.Inviter.String() != "alice@example.org" || inv.Password != "secret" || inv.Reason != "join us" {
+		t.Fatalf("invite = %#v, ok=%v, err=%v", inv, ok, err)
+	}
+	for _, raw := range []string{
+		`<message from="alice@example.org"><x xmlns="jabber:x:conference" jid="room@conference.example.org/resource"/></message>`,
+		`<message from="alice@example.org"><x xmlns="jabber:x:conference" jid="invalid"/></message>`,
+		`<message from="alice@example.org" to="other@example.com"><x xmlns="jabber:x:conference" jid="room@conference.example.org"/></message>`,
+		`<message from="alice@example.org" type="groupchat"><x xmlns="jabber:x:conference" jid="room@conference.example.org"/></message>`,
+		`<message from="alice@example.org"><x xmlns="jabber:x:conference" jid="room@conference.example.org" password="` + strings.Repeat("x", 1025) + `"/></message>`,
+	} {
+		if _, _, err := DecodeDirectMUCInvite(parseXML(t, raw), account); err == nil {
+			t.Fatalf("invalid direct invitation accepted: %s", raw)
+		}
+	}
+}
+
 func TestDataFormPreservesServerFields(t *testing.T) {
 	el := parseXML(t, `<iq type="result"><query xmlns="http://jabber.org/protocol/muc#owner">
 		<x xmlns="jabber:x:data" type="form"><field var="FORM_TYPE"><value>http://jabber.org/protocol/muc#roomconfig</value></field>

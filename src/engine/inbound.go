@@ -115,6 +115,12 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 		return e.handleMUCInvite(ctx, conn, invite, stanza)
 	}
+	if invite, ok, err := xmppwire.DecodeDirectMUCInvite(stanza, e.cfg.Account); ok {
+		if err != nil {
+			return err
+		}
+		return e.handleMUCInvite(ctx, conn, invite, stanza)
+	}
 	opts := xmppwire.DecodeOptions{
 		Account:   e.cfg.Account,
 		AllowHTTP: e.cfg.AllowHTTP,

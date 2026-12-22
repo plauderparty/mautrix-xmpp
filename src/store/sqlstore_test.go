@@ -64,8 +64,8 @@ func TestSchemaUpgradesIdempotently(t *testing.T) {
 	if err := s.QueryRow(ctx, `SELECT version, compat FROM mautrix_xmpp_version`).Scan(&version, &compat); err != nil {
 		t.Fatalf("read schema version: %v", err)
 	}
-	if version != 4 || compat != 4 {
-		t.Fatalf("schema version = %d/%d, want 4/4", version, compat)
+	if version != 5 || compat != 5 {
+		t.Fatalf("schema version = %d/%d, want 5/5", version, compat)
 	}
 	for _, table := range []string{
 		"mautrix_xmpp_outbox",
@@ -562,11 +562,11 @@ func TestPendingInviteAndStreamSessionStorage(t *testing.T) {
 	ctx := context.Background()
 	room := identity.MustParseJID("room@conference.example.org")
 	inviter := identity.MustParseJID("alice@example.org")
-	if err := s.SaveInvite(ctx, PendingInvite{Login: acct.String(), Room: room, Inviter: inviter, Password: "v1:sealed"}); err != nil {
+	if err := s.SaveInvite(ctx, PendingInvite{Login: acct.String(), Room: room, Inviter: inviter, Password: "v1:sealed", Direct: true}); err != nil {
 		t.Fatal(err)
 	}
 	inv, err := s.GetInvite(ctx, acct.String(), room)
-	if err != nil || inv == nil || inv.Password != "v1:sealed" || inv.Inviter.String() != inviter.String() {
+	if err != nil || inv == nil || inv.Password != "v1:sealed" || inv.Inviter.String() != inviter.String() || !inv.Direct {
 		t.Fatalf("invite = %#v, %v", inv, err)
 	}
 	if err := s.DeleteInvite(ctx, acct.String(), room); err != nil {

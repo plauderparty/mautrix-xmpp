@@ -27,6 +27,7 @@ func (e *Engine) handleMUCInvite(ctx context.Context, conn Connection, invite *x
 		Sender:       invite.Inviter,
 		Inviter:      invite.Inviter,
 		InviteReason: invite.Reason,
+		InviteDirect: invite.Direct,
 		Timestamp:    e.cfg.Now().UTC(),
 		RawID:        stanza.Attr("id"),
 	}

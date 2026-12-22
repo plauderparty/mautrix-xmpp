@@ -25,6 +25,7 @@ const (
 	NSMAMRSM             = "http://jabber.org/protocol/rsm"          // XEP-0059
 	NSMUC                = "http://jabber.org/protocol/muc"          // XEP-0045
 	NSMUCUser            = "http://jabber.org/protocol/muc#user"     // XEP-0045
+	NSDirectInvite       = "jabber:x:conference"                     // XEP-0249
 	NSDiscoInfo          = "http://jabber.org/protocol/disco#info"   // XEP-0030
 	NSDiscoItems         = "http://jabber.org/protocol/disco#items"  // XEP-0030
 	NSVCard              = "vcard-temp"                              // XEP-0054

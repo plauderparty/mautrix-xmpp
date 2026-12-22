@@ -146,6 +146,8 @@ type MUCInvite struct {
 	Inviter  identity.JID
 	Reason   string
 	Password string
+	// Direct distinguishes XEP-0249 invitations from mediated XEP-0045 ones.
+	Direct bool
 }
 
 // DecodeMUCInvite recognises an invitation addressed to the account. The room
@@ -192,6 +194,51 @@ func DecodeMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error
 		if len(out.Password) > 1024 {
 			return nil, true, errors.New("MUC invitation password is too long")
 		}
+	}
+	return out, true, nil
+}
+
+// DecodeDirectMUCInvite recognises a direct XEP-0249 room invitation. The
+// inviter comes from the authenticated message sender, while the room JID and
+// optional password/reason come from the jabber:x:conference payload. It never
+// treats a room-typed message or a forwarded/carbon copy as a direct invite.
+func DecodeDirectMUCInvite(el *Element, account identity.JID) (*MUCInvite, bool, error) {
+	if el == nil || el.Name.Local != "message" {
+		return nil, false, nil
+	}
+	x := el.Child(NSDirectInvite, "x")
+	if x == nil {
+		return nil, false, nil
+	}
+	msgType := strings.ToLower(strings.TrimSpace(el.Attr("type")))
+	if msgType != "" && msgType != "normal" && msgType != "chat" {
+		return nil, true, errors.New("direct MUC invitation has an unsupported message type")
+	}
+	from, err := identity.ParseJID(el.Attr("from"))
+	if err != nil || from.Local == "" {
+		return nil, true, errors.New("direct MUC invitation has an invalid sender")
+	}
+	if toRaw := el.Attr("to"); toRaw != "" {
+		to, err := identity.ParseJID(toRaw)
+		if err != nil || !to.Bare().EqualBare(account.Bare()) {
+			return nil, true, errors.New("direct MUC invitation is addressed to another account")
+		}
+	}
+	room, err := identity.ParseJID(x.Attr("jid"))
+	if err != nil || room.Local == "" || !room.IsBare() {
+		return nil, true, errors.New("direct MUC invitation has an invalid room")
+	}
+	out := &MUCInvite{
+		Room:    room.Bare(),
+		Inviter: from.Bare(),
+		Reason:  truncateUTF8(strings.TrimSpace(x.Attr("reason")), 1024),
+		Direct:  true,
+	}
+	if password := x.Attr("password"); password != "" {
+		if len(password) > 1024 {
+			return nil, true, errors.New("direct MUC invitation password is too long")
+		}
+		out.Password = password
 	}
 	return out, true, nil
 }

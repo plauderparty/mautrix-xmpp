@@ -25,7 +25,7 @@ func (c *XMPPClient) handleMUCInvite(ctx context.Context, ev *messaging.Event) e
 	loginID := string(c.UserLogin.ID)
 	if err := c.Main.Store.SaveInvite(ctx, store.PendingInvite{
 		Login: loginID, Room: ev.Chat.Peer, Inviter: ev.Inviter,
-		Password: ev.InvitePassword, RemoteID: ev.RemoteID, CreatedAt: ev.Timestamp,
+		Password: ev.InvitePassword, RemoteID: ev.RemoteID, Direct: ev.InviteDirect, CreatedAt: ev.Timestamp,
 	}); err != nil {
 		return err
 	}
@@ -104,7 +104,9 @@ func (c *XMPPClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.M
 		if pending == nil {
 			return nil, nil
 		}
-		if eng := c.getEngine(); eng != nil && c.loggedIn.Load() {
+		if eng := c.getEngine(); eng != nil && c.loggedIn.Load() && !pending.Direct {
+			// XEP-0249 has no standard decline stanza, so direct invitations
+			// are declined only by removing the pending Matrix invitation.
 			declineCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := eng.DeclineMUC(declineCtx, chat.Peer, pending.Inviter, "Declined in Matrix")
 			cancel()

@@ -23,7 +23,7 @@ import (
 	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 )
 
-//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().
@@ -994,6 +994,7 @@ type PendingInvite struct {
 	Inviter   identity.JID
 	Password  string
 	RemoteID  string
+	Direct    bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -1007,12 +1008,12 @@ func (s *SQLStore) SaveInvite(ctx context.Context, invite PendingInvite) error {
 		invite.CreatedAt = now
 	}
 	_, err := s.Exec(ctx, `INSERT INTO mautrix_xmpp_invites
-		(login, room, inviter, password, remote_id, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		(login, room, inviter, password, remote_id, direct, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (login, room) DO UPDATE SET inviter = excluded.inviter, password = excluded.password,
-			remote_id = excluded.remote_id, updated_at = excluded.updated_at`,
+			remote_id = excluded.remote_id, direct = excluded.direct, updated_at = excluded.updated_at`,
 		invite.Login, invite.Room.Bare().String(), invite.Inviter.Bare().String(), invite.Password,
-		invite.RemoteID, timeToDB(invite.CreatedAt), timeToDB(now))
+		invite.RemoteID, invite.Direct, timeToDB(invite.CreatedAt), timeToDB(now))
 	if err != nil {
 		return fmt.Errorf("save pending invitation: %w", err)
 	}
@@ -1023,9 +1024,9 @@ func (s *SQLStore) GetInvite(ctx context.Context, login string, room identity.JI
 	var inv PendingInvite
 	var roomRaw, inviterRaw string
 	var created, updated int64
-	err := s.QueryRow(ctx, `SELECT login, room, inviter, password, remote_id, created_at, updated_at
+	err := s.QueryRow(ctx, `SELECT login, room, inviter, password, remote_id, direct, created_at, updated_at
 		FROM mautrix_xmpp_invites WHERE login = $1 AND room = $2`, login, room.Bare().String()).
-		Scan(&inv.Login, &roomRaw, &inviterRaw, &inv.Password, &inv.RemoteID, &created, &updated)
+		Scan(&inv.Login, &roomRaw, &inviterRaw, &inv.Password, &inv.RemoteID, &inv.Direct, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

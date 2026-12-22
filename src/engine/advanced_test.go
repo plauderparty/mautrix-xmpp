@@ -162,6 +162,37 @@ func TestIncomingInviteIsSpooledWithSealedPassword(t *testing.T) {
 	}
 }
 
+func TestIncomingDirectInviteIsSpooled(t *testing.T) {
+	box, err := testBox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := identity.MustParseJID("me@example.com")
+	e := New(Config{Account: account, InviteBox: box}, nil, reliability.NewMemoryStore(), newSink(), testLogger())
+	conn := newFakeConn()
+	el := &xmppwire.Element{Name: xml.Name{Space: xmppwire.NSClient, Local: "message"}}
+	el.SetAttr("from", "alice@example.org/phone").SetAttr("to", account.String()).SetAttr("type", "normal").SetAttr("id", "direct-1")
+	el.Add(xmppwire.New(xmppwire.NSDirectInvite, "x").
+		SetAttr("jid", "room@conference.example.org").
+		SetAttr("password", "secret").
+		SetAttr("reason", "come in"))
+	if err := e.handleMessage(context.Background(), conn, el); err != nil {
+		t.Fatal(err)
+	}
+	sink := e.sink.(*collectingSink)
+	if sink.count() != 1 {
+		t.Fatalf("delivered invites = %d", sink.count())
+	}
+	ev := sink.events[0]
+	if ev.Kind != messaging.EventInvite || ev.Chat.Peer.String() != "room@conference.example.org" || ev.Inviter.String() != "alice@example.org" || ev.InviteReason != "come in" || ev.InvitePassword == "" {
+		t.Fatalf("direct invite event = %#v", ev)
+	}
+	password, err := InvitePassword(box, account.String(), ev.Chat.Peer.String(), ev.InvitePassword)
+	if err != nil || password != "secret" {
+		t.Fatalf("decrypted direct invite password = %q, %v", password, err)
+	}
+}
+
 func TestCreateMUCVerifiesConfiguration(t *testing.T) {
 	conn := newFakeConn()
 	dialer := &fakeDialer{conns: []Connection{conn}}

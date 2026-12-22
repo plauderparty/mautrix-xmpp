@@ -160,19 +160,16 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 	if target == "" {
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixTargetUnknown, nil)))
 	}
+	emoji, emojiID := matrixReactionIdentity(msg)
+	if emoji == "" {
+		return nil, bridgev2.RespError(mautrix.MBadJSON.WithMessage("%s", c.text(ctx, i18n.KeyMatrixReactionNoEmoji, nil)))
+	}
 	existing, err := c.Main.br.DB.Reaction.GetAllToMessageBySender(ctx, c.UserLogin.ID, msg.TargetMessage.ID, c.GetUserID())
 	if err != nil {
 		return nil, err
 	}
-	set := make(map[string]string, len(existing)+1)
-	for _, reaction := range existing {
-		set[string(reaction.EmojiID)] = reaction.Emoji
-	}
-	emoji := msg.PreHandleResp.Emoji
-	if emoji == "" {
-		emoji = msg.Content.RelatesTo.Key
-	}
-	set[string(msg.PreHandleResp.EmojiID)] = emoji
+	set := reactionValueSet(existing, "")
+	set[reactionKey(emojiID, emoji)] = emoji
 	eventID := ""
 	if msg.Event != nil {
 		eventID = string(msg.Event.ID)
@@ -185,7 +182,7 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 		return nil, err
 	}
 	queued = true
-	return &database.Reaction{}, nil
+	return &database.Reaction{EmojiID: emojiID, Emoji: emoji}, nil
 }
 
 func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
@@ -222,12 +219,7 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 	if err != nil {
 		return err
 	}
-	set := make(map[string]string, len(existing))
-	for _, r := range existing {
-		if r.EmojiID != reaction.EmojiID {
-			set[string(r.EmojiID)] = r.Emoji
-		}
-	}
+	set := reactionValueSet(existing, reactionKey(reaction.EmojiID, reaction.Emoji))
 	eventID := ""
 	if msg.Event != nil {
 		eventID = string(msg.Event.ID)
@@ -238,6 +230,56 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 		ReactionRemove: true,
 	}
 	return c.enqueueControl(ctx, chat, ev)
+}
+
+// matrixReactionIdentity returns the display emoji and network-specific emoji
+// ID for a Matrix reaction, falling back to the Matrix content key when a
+// pre-handler response is unavailable.
+func matrixReactionIdentity(msg *bridgev2.MatrixReaction) (string, networkid.EmojiID) {
+	emoji := ""
+	emojiID := networkid.EmojiID("")
+	if msg.PreHandleResp != nil {
+		emoji = msg.PreHandleResp.Emoji
+		emojiID = msg.PreHandleResp.EmojiID
+	}
+	if emoji == "" && msg.Content != nil {
+		emoji = msg.Content.RelatesTo.Key
+	}
+	if emojiID == "" {
+		emojiID = networkid.EmojiID(emoji)
+	}
+	if emoji == "" {
+		emoji = string(emojiID)
+	}
+	return emoji, emojiID
+}
+
+func reactionKey(emojiID networkid.EmojiID, emoji string) string {
+	if emojiID != "" {
+		return string(emojiID)
+	}
+	return emoji
+}
+
+// reactionValueSet normalizes stored reaction rows. Older rows may have an
+// EmojiID without an Emoji value; using the key as a fallback keeps them
+// representable until those rows are rewritten.
+func reactionValueSet(reactions []*database.Reaction, excludeKey string) map[string]string {
+	set := make(map[string]string, len(reactions)+1)
+	for _, reaction := range reactions {
+		if reaction == nil {
+			continue
+		}
+		key, emoji := reactionKey(reaction.EmojiID, reaction.Emoji), reaction.Emoji
+		if emoji == "" {
+			emoji = key
+		}
+		if key == "" || key == excludeKey {
+			continue
+		}
+		set[key] = emoji
+	}
+	return set
 }
 
 func sortedReactionValues(set map[string]string) []string {

@@ -3,42 +3,22 @@ package connector
 import (
 	"context"
 	"time"
-)
 
-// waitRetryContext waits for a retry delay while remaining responsive to
-// cancellation. A zero or negative delay only checks cancellation.
-func waitRetryContext(ctx context.Context, delay time.Duration) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
+)
 
 func (c *Connector) waitRetry(ctx context.Context, delay time.Duration) error {
 	if c != nil && c.retryWait != nil {
 		return c.retryWait(ctx, delay)
 	}
-	return waitRetryContext(ctx, delay)
+	return reliability.WaitRetry(ctx, delay)
 }
 
 func (c *XMPPClient) waitRetry(ctx context.Context, delay time.Duration) error {
 	if c != nil && c.Main != nil {
 		return c.Main.waitRetry(ctx, delay)
 	}
-	return waitRetryContext(ctx, delay)
+	return reliability.WaitRetry(ctx, delay)
 }
 
 // cleanupRetryDelay computes the capped retry delay for a failed logout

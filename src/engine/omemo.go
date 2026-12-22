@@ -16,6 +16,7 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
@@ -913,20 +914,7 @@ func (e *Engine) waitRetry(ctx context.Context, delay time.Duration) error {
 	if e.retryWait != nil {
 		return e.retryWait(ctx, delay)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return reliability.WaitRetry(ctx, delay)
 }
 
 // retryOMEMOSetup retries setup after a transient failure on the same live

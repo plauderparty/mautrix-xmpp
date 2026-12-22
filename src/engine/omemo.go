@@ -909,6 +909,26 @@ func (e *Engine) resetOMEMOAutoRecovery() {
 	e.omemoAutoMu.Unlock()
 }
 
+func (e *Engine) waitRetry(ctx context.Context, delay time.Duration) error {
+	if e.retryWait != nil {
+		return e.retryWait(ctx, delay)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // retryOMEMOSetup retries setup after a transient failure on the same live
 // connection. It stops when that connection closes, the context is cancelled,
 // OMEMO becomes active or is disabled, or a definitive failure has already
@@ -920,12 +940,8 @@ func (e *Engine) retryOMEMOSetup(ctx context.Context, conn Connection) {
 	}
 	delay := 5 * time.Second
 	for attempt := 1; attempt <= 3; attempt++ {
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if err := e.waitRetry(ctx, delay); err != nil {
 			return
-		case <-timer.C:
 		}
 		if e.connection() != conn {
 			return

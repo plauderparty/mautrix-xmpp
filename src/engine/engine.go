@@ -34,6 +34,10 @@ type Engine struct {
 	sink   Sink
 	log    zerolog.Logger
 
+	// retryWait is an internal test seam for time-based retries. Nil uses the
+	// production timer and cancellation-aware wait.
+	retryWait func(context.Context, time.Duration) error
+
 	wake         chan struct{}
 	inboxWake    chan struct{}
 	deferredWake chan struct{}

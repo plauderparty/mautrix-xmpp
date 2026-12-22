@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,21 +257,23 @@ type omemoTestServer struct {
 	omitFrom map[string]bool
 	// uploadPutURL and uploadGetURL, when set, let tests exercise XEP-0363
 	// uploads through the same fake connection.
-	uploadPutURL string
-	uploadGetURL string
-	messages     []*xmppwire.Element
-	closed       map[string]bool
-	listFetches  map[string]int
+	uploadPutURL  string
+	uploadGetURL  string
+	messages      []*xmppwire.Element
+	closed        map[string]bool
+	listFetches   map[string]int
+	discoFailures map[string]int
 }
 
 func newOMEMOTestServer() *omemoTestServer {
 	s := &omemoTestServer{
-		conns:       make(map[string]*omemoTestConn),
-		nodes:       make(map[string]map[string]map[string]*xmppwire.Element),
-		features:    make(map[string]map[string]bool),
-		omitFrom:    make(map[string]bool),
-		closed:      make(map[string]bool),
-		listFetches: make(map[string]int),
+		conns:         make(map[string]*omemoTestConn),
+		nodes:         make(map[string]map[string]map[string]*xmppwire.Element),
+		features:      make(map[string]map[string]bool),
+		omitFrom:      make(map[string]bool),
+		closed:        make(map[string]bool),
+		listFetches:   make(map[string]int),
+		discoFailures: make(map[string]int),
 	}
 	return s
 }
@@ -285,6 +288,12 @@ func (s *omemoTestServer) setOmitFrom(account string, omit bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.omitFrom[account] = omit
+}
+
+func (s *omemoTestServer) setDiscoFailures(account string, failures int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.discoFailures[account] = failures
 }
 
 func (s *omemoTestServer) setSupported(account string, supported bool) {
@@ -347,14 +356,19 @@ func (s *omemoTestServer) handleIQ(conn *omemoTestConn, iq *xmppwire.Element) {
 	s.mu.Lock()
 	account := requestAccount
 	if query := iq.Child(xmppwire.NSDiscoInfo, "query"); query != nil {
-		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
-		q := xmppwire.New(xmppwire.NSDiscoInfo, "query")
-		for feat, enabled := range s.features[account] {
-			if enabled {
-				q.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", feat))
+		if s.discoFailures[account] > 0 {
+			s.discoFailures[account]--
+			response = iqErrorResponse(id, "timeout")
+		} else {
+			response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
+			q := xmppwire.New(xmppwire.NSDiscoInfo, "query")
+			for feat, enabled := range s.features[account] {
+				if enabled {
+					q.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", feat))
+				}
 			}
+			response.Add(q)
 		}
-		response.Add(q)
 	} else if iq.Child(xmppwire.NSHTTPUpload, "request") != nil && s.uploadPutURL != "" {
 		response = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", id)
 		slot := xmppwire.New(xmppwire.NSHTTPUpload, "slot")
@@ -872,6 +886,123 @@ func TestOMEMOAutoRecoveryRunsOncePerFailureGeneration(t *testing.T) {
 	})
 	if sink.noticeCount() != 1 {
 		t.Fatalf("recovery after explicit attempt sent a notice: %d", sink.noticeCount())
+	}
+}
+
+func TestOMEMOTransientSetupRetriesOnSameConnection(t *testing.T) {
+	parallelTest(t)
+	server := newOMEMOTestServer()
+	server.setDiscoFailures(account.String(), 1)
+	conn := newOMEMOTestConn(server, account.String())
+	eng, _, sink, _ := newOMEMOTestEngine(t, account, conn)
+	var waits atomic.Int64
+	eng.retryWait = func(ctx context.Context, _ time.Duration) error {
+		waits.Add(1)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	startEngine(t, eng)
+	waitFor(t, 3*time.Second, "OMEMO active after transient failure", func() bool {
+		st, _ := eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive && st.DeviceID != 0
+	})
+	if waits.Load() == 0 {
+		t.Fatal("transient setup failure did not schedule a retry")
+	}
+	if sink.noticeCount() != 0 {
+		t.Fatalf("transient setup failure emitted a disable notice: %d", sink.noticeCount())
+	}
+}
+
+func TestOMEMOTransientRetryStopsOnCancellation(t *testing.T) {
+	parallelTest(t)
+	server := newOMEMOTestServer()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, _, _, _ := newOMEMOTestEngine(t, account, conn)
+	eng.mu.Lock()
+	eng.conn = conn
+	eng.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	eng.retryWait = func(ctx context.Context, _ time.Duration) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	done := make(chan struct{})
+	go func() {
+		eng.retryOMEMOSetup(ctx, conn)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("retry wait did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("retry loop did not stop after cancellation")
+	}
+}
+
+func TestOMEMOTransientRetryStopsWhenConnectionChanges(t *testing.T) {
+	parallelTest(t)
+	server := newOMEMOTestServer()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, _, _, _ := newOMEMOTestEngine(t, account, conn)
+	eng.mu.Lock()
+	eng.conn = conn
+	eng.mu.Unlock()
+	var waits atomic.Int64
+	eng.retryWait = func(context.Context, time.Duration) error {
+		waits.Add(1)
+		eng.mu.Lock()
+		eng.conn = nil
+		eng.mu.Unlock()
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		eng.retryOMEMOSetup(context.Background(), conn)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("retry loop did not stop after connection changed")
+	}
+	if waits.Load() != 1 {
+		t.Fatalf("retry waits = %d, want 1 after connection changed", waits.Load())
+	}
+}
+
+func TestUnpublishOMEMORemovesOwnDeviceAndBundle(t *testing.T) {
+	parallelTest(t)
+	server := newOMEMOTestServer()
+	conn := newOMEMOTestConn(server, account.String())
+	eng, _, _, _ := newOMEMOTestEngine(t, account, conn)
+	startEngine(t, eng)
+	var st OMEMOStatus
+	waitFor(t, 3*time.Second, "OMEMO active", func() bool {
+		st, _ = eng.OMEMOStatus(context.Background())
+		return st.Status == omemo.StatusActive && st.DeviceID != 0
+	})
+	eng.UnpublishOMEMO(context.Background())
+	server.mu.Lock()
+	devices := server.nodes[account.String()][xmppwire.OMEMONodeDevices]["current"]
+	bundle := server.nodes[account.String()][xmppwire.OMEMONodeBundles][xmppwire.DeviceIDString(st.DeviceID)]
+	server.mu.Unlock()
+	if devices != nil && len(devices.Children) != 0 {
+		t.Fatalf("OMEMO device list still contains devices after unpublish: %+v", devices)
+	}
+	if bundle != nil {
+		t.Fatal("OMEMO bundle remained after unpublish")
 	}
 }
 

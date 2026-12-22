@@ -1573,3 +1573,65 @@ func TestInfoLogsAreQuietAndExcludeMessageContent(t *testing.T) {
 		}
 	}
 }
+
+type subjectRecordingSink struct {
+	*collectingSink
+	mu       sync.Mutex
+	subjects []string
+}
+
+func (s *subjectRecordingSink) HandleMUCSubject(_ context.Context, _ identity.JID, subject string) error {
+	s.mu.Lock()
+	s.subjects = append(s.subjects, subject)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *subjectRecordingSink) snapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.subjects...)
+}
+
+func TestInboundMUCSubjectOnlyForwardsJoinedRoomTransitions(t *testing.T) {
+	parallelTest(t)
+	conn := newFakeConn()
+	e, _, baseSink, _ := newTestEngine(conn)
+	sink := &subjectRecordingSink{collectingSink: baseSink}
+	e.sink = sink
+	room := identity.MustParseJID("room@conference.example.org")
+	ctx := context.Background()
+	subjectMessage := func(from, subject, origin string) *xmppwire.Element {
+		msg := xmppwire.New(xmppwire.NSClient, "message").
+			SetAttr("from", from).SetAttr("type", "groupchat").SetAttr("id", origin)
+		msg.Add(xmppwire.WithText("", "subject", subject))
+		return msg
+	}
+	if err := e.handleMessage(ctx, conn, subjectMessage(room.String()+"/bob", "before join", "subject-0")); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.snapshot(); len(got) != 0 {
+		t.Fatalf("unjoined room subject forwarded: %v", got)
+	}
+	e.mu.Lock()
+	e.rooms[room.String()] = &mucRoom{
+		room: room, nick: "me", joined: true, occupants: map[string]groups.Occupant{},
+	}
+	e.mu.Unlock()
+	for _, stanza := range []*xmppwire.Element{
+		subjectMessage(room.String()+"/bob", "First topic", "subject-1"),
+		subjectMessage(room.String()+"/bob", "First topic", "subject-2"),
+		subjectMessage(room.String()+"/bob", "", "subject-3"),
+	} {
+		if err := e.handleMessage(ctx, conn, stanza); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sink.snapshot()
+	if len(got) != 2 || got[0] != "First topic" || got[1] != "" {
+		t.Fatalf("forwarded subjects = %q, want first topic then cleared", got)
+	}
+	if e.Subject(room) != "" {
+		t.Fatalf("cleared subject = %q", e.Subject(room))
+	}
+}

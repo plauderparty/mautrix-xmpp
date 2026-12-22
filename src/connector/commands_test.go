@@ -96,7 +96,6 @@ func TestOMEMOChatAndDeviceCommands(t *testing.T) {
 	}
 
 	seedUntrustedOMEMODevice(t, tb, client, peer, 77, "Phone")
-	privateRoom = setupPrivateCommandRoom(t, tb, client)
 	tb.connector.commandOMEMO(commandEventFor(t, tb, client, privateRoom,
 		"devices", client.Account.String()))
 	if body := lastMatrixBody(t, tb, privateRoom); !strings.Contains(body, peer.String()) || !strings.Contains(body, "77") {

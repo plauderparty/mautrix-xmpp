@@ -24,8 +24,7 @@ func TestManagementRoomBotForwardsRoomListingOnlyWhenSupported(t *testing.T) {
 	parallelTest(t)
 	// An underlying MatrixAPI without room listing must report no rooms rather
 	// than prevent bridgev2 cleanup from proceeding.
-	var noLister bridgev2.MatrixAPI = &nonListingMatrixAPI{}
-	bot := &managementRoomBot{MatrixAPI: noLister}
+	bot := &managementRoomBot{}
 	if rooms, err := bot.GetJoinedRooms(context.Background()); err != nil || len(rooms) != 0 {
 		t.Fatalf("unsupported listing = %v, %v", rooms, err)
 	}
@@ -42,8 +41,6 @@ func TestManagementRoomBotForwardsRoomListingOnlyWhenSupported(t *testing.T) {
 		t.Fatalf("listing error = %v", err)
 	}
 }
-
-type nonListingMatrixAPI struct{ bridgev2.MatrixAPI }
 
 func TestSetPowerLevelCommandValidatesInputBeforeMatrixCall(t *testing.T) {
 	parallelTest(t)

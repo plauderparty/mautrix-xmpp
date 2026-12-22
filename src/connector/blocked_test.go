@@ -7,9 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
-	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -461,13 +459,6 @@ func TestBlockedSendSharedRoomPointerAndBotApproval(t *testing.T) {
 
 func TestOMEMOTrustCommandRequeuesAndRejectDiscardsBlockedSends(t *testing.T) {
 	parallelTest(t)
-	commandEvent := func(tb *testBridge, client *XMPPClient) *commands.Event {
-		log := zerolog.Nop()
-		return &commands.Event{
-			Bot: tb.bridge.Bot, Bridge: tb.bridge, User: client.UserLogin.User,
-			RoomID: "!commands:test", OrigRoomID: "!commands:test", Ctx: tb.ctx, Log: &log,
-		}
-	}
 	t.Run("trust requeues", func(t *testing.T) {
 		tb := newTestBridge(t, nil)
 		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -480,7 +471,7 @@ func TestOMEMOTrustCommandRequeuesAndRejectDiscardsBlockedSends(t *testing.T) {
 		}}}
 		failBlockedJob(t, tb, client, jobID, &queued, cause)
 		waitBlockedSendRedacted(t, tb, queued.OriginID)
-		tb.connector.commandOMEMOTrust(commandEvent(tb, client), "trust", []string{peer.String(), "151", "omemo2", client.Account.Bare().String()})
+		tb.connector.commandOMEMOTrust(commandEventFor(t, tb, client, "!commands:test"), "trust", []string{peer.String(), "151", "omemo2", client.Account.Bare().String()})
 		job, err := tb.connector.Store.Get(tb.ctx, jobID)
 		if err != nil || job.State != reliability.JobQueued || len(job.Payload) == 0 {
 			t.Fatalf("job after manual trust = %#v, err=%v", job, err)
@@ -501,7 +492,7 @@ func TestOMEMOTrustCommandRequeuesAndRejectDiscardsBlockedSends(t *testing.T) {
 		}}}
 		failBlockedJob(t, tb, client, jobID, &queued, cause)
 		waitBlockedSendRedacted(t, tb, queued.OriginID)
-		tb.connector.commandOMEMOTrust(commandEvent(tb, client), "reject", []string{peer.String(), "152", "omemo2", client.Account.Bare().String()})
+		tb.connector.commandOMEMOTrust(commandEventFor(t, tb, client, "!commands:test"), "reject", []string{peer.String(), "152", "omemo2", client.Account.Bare().String()})
 		job, err := tb.connector.Store.Get(tb.ctx, jobID)
 		if err != nil || job.State != reliability.JobDead || len(job.Payload) != 0 {
 			t.Fatalf("job after manual reject = %#v, err=%v", job, err)

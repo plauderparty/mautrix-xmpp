@@ -26,7 +26,7 @@ func applyStoreSchema(t *testing.T, s *SQLStore, files ...string) {
 
 func TestSchemaUpgradesPreserveDataFromEveryReleasedVersion(t *testing.T) {
 	ctx := context.Background()
-	now := time.Unix(1700000000, 0).UTC()
+	now := time.Now().UTC()
 	for version := 1; version <= 4; version++ {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			db := openTestDB(t)
@@ -49,7 +49,7 @@ func TestSchemaUpgradesPreserveDataFromEveryReleasedVersion(t *testing.T) {
 			if err := s.Enqueue(ctx, job); err != nil {
 				t.Fatalf("seed outbox: %v", err)
 			}
-			created := time.Now().UTC()
+			created := now
 			if _, err := s.Database.Exec(ctx, `INSERT INTO mautrix_xmpp_invites
 				(login, room, inviter, password, remote_id, created_at, updated_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)`,

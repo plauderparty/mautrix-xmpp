@@ -12,16 +12,15 @@ A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): con
 
 | Feature | Description |
 | --- | --- |
-| Multiple XMPP accounts | Connect several accounts per Matrix user; portals, archives and blocks stay per account. |
-| Direct chats | One-to-one messaging with message-request handling until accepted or answered. |
-| Group chats (MUC) | Join/create rooms, membership/roles, topics, names, manual invitations, room avatars and occupant-scoped private messages. |
-| Rich messaging | Replies, edits, retractions, reactions, read receipts, typing indicators and contact display names. |
+| Multiple XMPP accounts | Connect several XMPP accounts per Matrix user |
+| Direct chats | One-to-one messaging |
+| Group chats (MUC) | Join/create rooms, membership/roles, topics, names, manual invitations and room avatars. |
+| Rich messaging | Replies, edits, retractions, reactions, read receipts and typing indicators. |
 | Media | XEP-0363 upload/download previews, OOB attachments and XEP-0454 encrypted direct-chat media. |
-| Presence | Own-presence sync with configurable modes, entity capabilities and aggregated roster presence for accepted contacts. |
-| User avatars | Matrix profile avatars sync to all linked XMPP accounts; XMPP contact avatars sync to Matrix ghosts via vCard/XEP-0153 and PEP/XEP-0084; double puppeting propagates live owner XMPP changes back to the Matrix profile. |
-| OMEMO encryption | OMEMO 2 and legacy 0.3 direct chats with trust decisions, fingerprints, fail-closed policy and encrypted history/media. |
+| Presence | Presence sync with configurable modes. |
+| User avatars | Matrix profile avatar syncs to all linked XMPP accounts; XMPP contact avatars sync to Matrix via vCard/XEP-0153 and PEP/XEP-0084 |
+| OMEMO encryption | OMEMO 2 and legacy 0.3 direct chats with trust decisions, fingerprints and encrypted history/media. |
 | Reliable delivery | Durable outbox, deduplication, retry, XEP-0198 acknowledgements and bounded MAM history catch-up. |
-| Blocking | Local per-account blocking, optional XEP-0191 server sync and management-room notices. |
 | Localization | English and German bot copy; per-user language override with commands unchanged. |
 
 ### Protocol support

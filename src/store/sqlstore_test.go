@@ -967,3 +967,37 @@ func TestSQLBlockStatesPersistAndCleanup(t *testing.T) {
 		t.Fatalf("account cleanup removed another account's block: %#v, %v", entries, err)
 	}
 }
+
+func TestSQLMarkUncertainIsAttemptScopedAndIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Unix(2000, 0).UTC()
+	job := testJob("uncertain-job", acct, now)
+	if err := s.Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimDue(ctx, acct, now, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %#v, %v", claimed, err)
+	}
+	attempt := claimed[0].Attempts
+	if err := s.MarkUncertain(ctx, job.ID, attempt+1, "wrong attempt"); !errors.Is(err, reliability.ErrJobFinished) {
+		t.Fatalf("wrong-attempt uncertain error = %v", err)
+	}
+	if err := s.MarkUncertain(ctx, job.ID, attempt, "acknowledgement failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkUncertain(ctx, job.ID, attempt, "acknowledgement failed"); err != nil {
+		t.Fatalf("idempotent uncertain update: %v", err)
+	}
+	got, err := s.Get(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != reliability.JobUncertain || got.LastError != "acknowledgement failed" || len(got.Payload) != 0 {
+		t.Fatalf("uncertain job = %#v", got)
+	}
+	if err := s.Complete(ctx, job.ID, attempt, "late receipt"); !errors.Is(err, reliability.ErrJobFinished) {
+		t.Fatalf("completed uncertain job: %v", err)
+	}
+}

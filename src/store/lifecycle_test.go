@@ -117,3 +117,53 @@ func TestContactDisplayNamesPersistAndChange(t *testing.T) {
 		t.Fatalf("changed names = %q / %q", rec.RosterName, rec.AdvertisedNick)
 	}
 }
+
+func TestSpaceDeletionAndChannelListingAreScoped(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	for _, login := range []string{"login-a", "login-b"} {
+		if err := s.EnsureSpace(ctx, login, "!space-"+login+":test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ch := range []Channel{
+		{LoginID: "login-a", PortalID: "portal-b"},
+		{LoginID: "login-a", PortalID: "portal-a"},
+		{LoginID: "login-b", PortalID: "portal-x"},
+	} {
+		if err := s.SaveChannel(ctx, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Saving an existing channel must not reset its membership.
+	if err := s.SetChannelInSpace(ctx, "login-a", "portal-a", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveChannel(ctx, Channel{LoginID: "login-a", PortalID: "portal-a"}); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := s.ListChannels(ctx, "login-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 2 || channels[0] != (Channel{LoginID: "login-a", PortalID: "portal-a", InSpace: true}) ||
+		channels[1] != (Channel{LoginID: "login-a", PortalID: "portal-b"}) {
+		t.Fatalf("login-a channels = %#v", channels)
+	}
+	if channels, err := s.ListChannels(ctx, "unknown"); err != nil || len(channels) != 0 {
+		t.Fatalf("unknown login channels = %#v, %v", channels, err)
+	}
+	if err := s.DeleteSpace(ctx, "login-a"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.GetSpace(ctx, "login-a"); err != nil || st != nil {
+		t.Fatalf("deleted space = %#v, %v", st, err)
+	}
+	if st, err := s.GetSpace(ctx, "login-b"); err != nil || st == nil {
+		t.Fatalf("other login's space = %#v, %v", st, err)
+	}
+	// Deleting an absent space is idempotent.
+	if err := s.DeleteSpace(ctx, "login-a"); err != nil {
+		t.Fatal(err)
+	}
+}

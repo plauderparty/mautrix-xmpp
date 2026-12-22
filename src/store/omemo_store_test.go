@@ -29,6 +29,15 @@ func TestSQLOMEMOAccountLifecycleAndNoticeState(t *testing.T) {
 	if err != nil || loaded == nil || loaded.Revision != 1 || loaded.Desired != omemo.DesiredEnabled {
 		t.Fatalf("load = %+v err=%v", loaded, err)
 	}
+	otherRec := rec
+	otherRec.Account = other.String()
+	if _, err := s.CreateOMEMOAccount(ctx, otherRec); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := s.ListOMEMOAccounts(ctx)
+	if err != nil || len(listed) != 2 || listed[0].Account != acct.String() || listed[1].Account != other.String() {
+		t.Fatalf("listed OMEMO accounts = %+v err=%v", listed, err)
+	}
 	loaded.Status = omemo.StatusDisabled
 	loaded.Reason = omemo.ReasonUnsupported
 	loaded.Generation = 1
@@ -300,5 +309,18 @@ func TestSQLDeferredInboundLifecycleAndCleanup(t *testing.T) {
 	}
 	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 1 || items[0].ID != "old" {
 		t.Fatalf("active deferred item was removed by age cleanup: %+v", items)
+	}
+	if err := s.DeleteDeferredInbound(ctx, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := s.ListDeferredInbound(ctx, acct, 10); len(items) != 0 {
+		t.Fatalf("direct deferred delete left items: %+v", items)
+	}
+	// Deleting an empty or missing ID is a no-op.
+	if err := s.DeleteDeferredInbound(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDeferredInbound(ctx, "missing"); err != nil {
+		t.Fatal(err)
 	}
 }

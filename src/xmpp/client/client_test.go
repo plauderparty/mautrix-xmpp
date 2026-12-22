@@ -182,3 +182,41 @@ func TestInboundQueueAppliesBackpressure(t *testing.T) {
 		t.Fatalf("second event = %p, %v", got, err)
 	}
 }
+
+type failingResumeStore struct{ err error }
+
+func (f failingResumeStore) LoadResumableSession(context.Context, identity.JID) (*xmppconn.ResumableSession, error) {
+	return nil, nil
+}
+
+func (f failingResumeStore) SaveResumableSession(context.Context, identity.JID, xmppconn.ResumableSession) error {
+	return f.err
+}
+
+func (f failingResumeStore) DeleteResumableSession(context.Context, identity.JID) error {
+	return nil
+}
+
+func TestOutboundRegistrationRollsBackWhenPersistenceFails(t *testing.T) {
+	account := identity.MustParseJID("me@example.com")
+	saveErr := errors.New("disk full")
+	c := &connection{
+		account:     account,
+		resumeStore: failingResumeStore{err: saveErr},
+		resume:      &xmppconn.ResumableSession{StreamID: "stream"},
+		smEnabled:   true, smUnacked: make(map[uint64]*xmppwire.Element),
+		smWaiters: make(map[uint64]chan struct{}),
+	}
+	stanza := xmppwire.New(xmppwire.NSClient, "message")
+	seq, wait, enabled, err := c.prepareOutboundLocked(stanza, true)
+	if !errors.Is(err, saveErr) || !strings.Contains(err.Error(), "persist outbound XMPP stanza") {
+		t.Fatalf("prepare error = %v", err)
+	}
+	if seq != 0 || wait != nil || enabled {
+		t.Fatalf("failed preparation = seq %d wait %v enabled %v", seq, wait, enabled)
+	}
+	if c.smSent != 0 || len(c.smUnacked) != 0 || len(c.smWaiters) != 0 {
+		t.Fatalf("registration was not rolled back: sent=%d unacked=%d waiters=%d",
+			c.smSent, len(c.smUnacked), len(c.smWaiters))
+	}
+}

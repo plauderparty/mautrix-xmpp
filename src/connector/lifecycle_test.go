@@ -364,3 +364,34 @@ func TestLogoutCleanupRetryDelayBacksOffAndCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleCleanupDoesNotDeleteSpaceReusedByNewLogin(t *testing.T) {
+	parallelTest(t)
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "alice@example.org", "secret", "Alice")
+	login := client.UserLogin
+	const currentSpace = id.RoomID("!current-space:test")
+	meta, ok := login.Metadata.(*UserLoginMetadata)
+	if !ok {
+		t.Fatalf("login metadata = %T", login.Metadata)
+	}
+	meta.LifecycleID = "new-login"
+	login.SpaceRoom = currentSpace
+	if err := login.Save(tb.ctx); err != nil {
+		t.Fatal(err)
+	}
+	payload := cleanupPayload{LifecycleID: "old-login", SpaceRoom: string(currentSpace)}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb.connector.processCleanupJob(tb.ctx, store.CleanupJob{ID: "stale-space-job", LoginID: string(login.ID), Payload: raw})
+	tb.matrix.mu.Lock()
+	deleted := append([]id.RoomID(nil), tb.matrix.deletedRooms...)
+	tb.matrix.mu.Unlock()
+	for _, room := range deleted {
+		if room == currentSpace {
+			t.Fatal("stale logout cleanup deleted a personal space reused by a newer login")
+		}
+	}
+}

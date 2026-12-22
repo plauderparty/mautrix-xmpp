@@ -328,7 +328,7 @@ func newEngineForTest(tb *testBridge, client *XMPPClient, conn *testEngineConnec
 	return engine.New(engine.Config{
 		Account: client.Account, AllowRealJID: tb.connector.Config.AllowRealJID,
 		AutoReceipts: true, OutboundTimeout: time.Second,
-		MAMPageSize: 10, AllowPrivateHTTP: true,
+		MAMPageSize: 10, AllowPrivateHTTP: true, OMEMOBox: tb.connector.omemoBox,
 	}, &testEngineDialer{conn: conn}, tb.connector.Store, client, zerolog.Nop())
 }
 

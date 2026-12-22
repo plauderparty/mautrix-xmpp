@@ -1,4 +1,5 @@
-> [!WARNING] Made with AI! This is currently in ALPHA-state and being developed. It is working reliable but not checked independently.
+> [!WARNING]
+> Made with AI! This is currently in ALPHA-state and being developed. It is working reliable but not checked independently.
 
 # mautrix-xmpp
 

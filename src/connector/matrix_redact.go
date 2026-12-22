@@ -58,10 +58,8 @@ func (c *XMPPClient) sendMatrixRedaction(ctx context.Context, roomID id.RoomID, 
 			if attempt == matrixRedactionAttempts || ctx.Err() != nil {
 				break
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(matrixRedactionRetryDelay * time.Duration(attempt)):
+			if err := c.waitRetry(ctx, matrixRedactionRetryDelay*time.Duration(attempt)); err != nil {
+				return err
 			}
 		}
 		if ctx.Err() != nil {

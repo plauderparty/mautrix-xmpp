@@ -74,6 +74,12 @@ type Connector struct {
 	connectLogin  func(*XMPPClient)
 	// commandNow is overridden by tests to exercise command rate limiting.
 	commandNow func() time.Time
+
+	// Retry timers are injectable so tests can exercise retry behavior without
+	// waiting on production backoff durations. Nil defaults to the real timer.
+	retryWait           func(context.Context, time.Duration) error
+	cleanupDelay        func(int) time.Duration
+	rosterPresenceDelay func(int) time.Duration
 }
 
 var (

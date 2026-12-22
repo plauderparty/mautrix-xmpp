@@ -44,7 +44,7 @@ func TestOutboxClaimCompleteIsIdempotent(t *testing.T) {
 		t.Fatalf("idempotent complete failed: %v", err)
 	}
 	job, _ := s.Get(ctx, "a")
-	if job.State != JobSent || job.Receipt != "archive-1" {
+	if job.State != JobSent || job.Receipt != "archive-1" || len(job.Payload) != 0 {
 		t.Fatalf("unexpected final job: %#v", job)
 	}
 }
@@ -83,11 +83,44 @@ func TestTerminalJobsCannotBeReopened(t *testing.T) {
 	if err := s.DeadLetter(ctx, "a", attempt, "forbidden"); err != nil {
 		t.Fatal(err)
 	}
+	if job, _ := s.Get(ctx, "a"); len(job.Payload) != 0 {
+		t.Fatalf("dead job retained payload: %#v", job)
+	}
 	if err := s.Retry(ctx, "a", attempt, now, "later"); !errors.Is(err, ErrJobFinished) {
 		t.Fatalf("retry of dead job = %v, want ErrJobFinished", err)
 	}
 	if err := s.DeadLetter(ctx, "missing", 1, "x"); !errors.Is(err, ErrJobNotFound) {
 		t.Fatalf("missing job = %v", err)
+	}
+}
+
+func TestMarkUncertainIsAttemptScopedAndClearsPayload(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	now := time.Unix(1000, 0)
+	if err := s.Enqueue(ctx, newJob("a", now)); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimDue(ctx, testAccount, now, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %#v, %v", claimed, err)
+	}
+	attempt := claimed[0].Attempts
+	if err := s.MarkUncertain(ctx, "a", attempt+1, "wrong attempt"); !errors.Is(err, ErrJobFinished) {
+		t.Fatalf("wrong-attempt uncertain error = %v", err)
+	}
+	if err := s.MarkUncertain(ctx, "a", attempt, "unknown outcome"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkUncertain(ctx, "a", attempt, "unknown outcome"); err != nil {
+		t.Fatalf("idempotent uncertain update: %v", err)
+	}
+	job, _ := s.Get(ctx, "a")
+	if job.State != JobUncertain || job.LastError != "unknown outcome" || len(job.Payload) != 0 || !job.LeaseUntil.IsZero() {
+		t.Fatalf("uncertain job = %#v", job)
+	}
+	if err := s.Complete(ctx, "a", attempt, "late"); !errors.Is(err, ErrJobFinished) {
+		t.Fatalf("completed uncertain job: %v", err)
 	}
 }
 

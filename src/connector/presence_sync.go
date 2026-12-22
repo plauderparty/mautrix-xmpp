@@ -595,7 +595,11 @@ func (c *Connector) retryRosterPresenceUpdate(uid string, err error) {
 	c.rosterDirty[uid] = struct{}{}
 	retry := c.rosterRetry[uid]
 	retry.Failures++
-	retry.Next = time.Now().Add(rosterPresenceRetryDelay(retry.Failures))
+	delay := rosterPresenceRetryDelay
+	if c.rosterPresenceDelay != nil {
+		delay = c.rosterPresenceDelay
+	}
+	retry.Next = time.Now().Add(delay(retry.Failures))
 	c.rosterRetry[uid] = retry
 	c.rosterPresenceMu.Unlock()
 }

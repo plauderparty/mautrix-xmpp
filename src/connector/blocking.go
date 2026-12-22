@@ -358,7 +358,7 @@ func (c *XMPPClient) deliverBlocklistNotice(body string) {
 		lastErr = err
 		if attempt < blocklistNoticeRetries {
 			c.UserLogin.Log.Debug().Err(err).Int("attempt", attempt).Dur("retry_in", time.Duration(attempt)*500*time.Millisecond).Msg("XMPP block-list notice delivery failed; retrying with the same transaction ID")
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			_ = c.waitRetry(context.Background(), time.Duration(attempt)*500*time.Millisecond)
 		}
 	}
 	c.UserLogin.Log.Warn().Err(lastErr).Int("attempts", blocklistNoticeRetries).Msg("Failed to deliver XMPP block-list notice")

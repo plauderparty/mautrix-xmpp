@@ -110,10 +110,8 @@ func (c *XMPPClient) sendPortalNotice(ctx context.Context, chat messaging.Chat, 
 		}
 		lastErr = sendErr
 		if attempt < sendFailureNoticeRetries {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			if err := c.waitRetry(ctx, time.Duration(attempt)*500*time.Millisecond); err != nil {
+				return err
 			}
 		}
 	}

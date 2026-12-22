@@ -276,13 +276,11 @@ func (c *XMPPClient) persistSuppressedEchoMetadata(ev *messaging.Event) {
 			}
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if err := c.waitRetry(ctx, delay); err != nil {
 			return
-		case <-time.After(delay):
-			if delay < 400*time.Millisecond {
-				delay *= 2
-			}
+		}
+		if delay < 400*time.Millisecond {
+			delay *= 2
 		}
 	}
 }

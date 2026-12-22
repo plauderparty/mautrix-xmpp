@@ -210,11 +210,7 @@ func (c *Connector) processCleanupJob(ctx context.Context, job store.CleanupJob)
 
 	if retryErr != nil {
 		job.Attempts++
-		delay := time.Second << min(job.Attempts-1, 8)
-		if delay > 5*time.Minute {
-			delay = 5 * time.Minute
-		}
-		job.NextAttempt = time.Now().UTC().Add(delay)
+		job.NextAttempt = time.Now().UTC().Add(c.cleanupRetryDelay(job.Attempts))
 		job.LeaseUntil = time.Time{}
 		job.LastError = retryErr.Error()
 		if raw, err := json.Marshal(payload); err == nil {

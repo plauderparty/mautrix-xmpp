@@ -100,10 +100,8 @@ func (c *XMPPClient) sendOMEMOChatEnabledNotice(ctx context.Context, chat messag
 			portalMXID = portal.MXID
 			break
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		if err := c.waitRetry(ctx, 100*time.Millisecond); err != nil {
+			return err
 		}
 	}
 	if portalMXID == "" {
@@ -118,10 +116,8 @@ func (c *XMPPClient) sendOMEMOChatEnabledNotice(ctx context.Context, chat messag
 		} else {
 			lastErr = err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		if err := c.waitRetry(ctx, 500*time.Millisecond); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("send OMEMO chat-enabled notice: %w", lastErr)

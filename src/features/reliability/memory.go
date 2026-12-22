@@ -402,7 +402,7 @@ func (m *MemoryStore) Complete(_ context.Context, id string, attempt int, receip
 	if job.State != JobSending {
 		return ErrJobFinished
 	}
-	job.State, job.Receipt, job.LastError = JobSent, receipt, ""
+	job.State, job.Receipt, job.LastError, job.Payload = JobSent, receipt, "", nil
 	job.UpdatedAt = time.Now().UTC()
 	m.jobs[id] = job
 	return nil
@@ -447,7 +447,7 @@ func (m *MemoryStore) DeadLetter(_ context.Context, id string, attempt int, caus
 	if job.State != JobSending && job.State != JobQueued {
 		return ErrJobFinished
 	}
-	job.State, job.LastError = JobDead, cause
+	job.State, job.LastError, job.Payload = JobDead, cause, nil
 	job.LeaseUntil = time.Time{}
 	job.UpdatedAt = time.Now().UTC()
 	m.jobs[id] = job
@@ -554,7 +554,7 @@ func (m *MemoryStore) MarkUncertain(_ context.Context, id string, attempt int, c
 	if job.State != JobSending {
 		return ErrJobFinished
 	}
-	job.State, job.LastError = JobUncertain, cause
+	job.State, job.LastError, job.Payload = JobUncertain, cause, nil
 	job.LeaseUntil = time.Time{}
 	job.UpdatedAt = time.Now().UTC()
 	m.jobs[id] = job

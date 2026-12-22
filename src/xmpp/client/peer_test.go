@@ -377,7 +377,7 @@ func (s *scriptedXMPPServer) handleResume(pc *peerConnection, node peerNode) {
 	_ = pc.writeString(fmt.Sprintf(`<resumed xmlns='%s' h='%d' previd='%s'/>`,
 		testNamespaceStreamManagement, h, xmlEscape(node.attr("previd"))))
 	if s.cfg.resumeRaw != "" {
-		s.sendStanza(s.cfg.resumeRaw)
+		_ = pc.writeString(s.cfg.resumeRaw)
 	}
 }
 
@@ -447,10 +447,10 @@ func (s *scriptedXMPPServer) receiveLoop(pc *peerConnection, dec *xml.Decoder) {
 		s.mu.Unlock()
 
 		if autoAck && s.smEnabled {
-			s.sendNonStanza(fmt.Sprintf(`<a xmlns='%s' h='%d'/>`, testNamespaceStreamManagement, stanzaNumber))
+			_ = pc.writeString(fmt.Sprintf(`<a xmlns='%s' h='%d'/>`, testNamespaceStreamManagement, stanzaNumber))
 		}
 		if node.XMLName.Local == "iq" {
-			s.answerIQ(node, answerPings)
+			s.answerIQ(pc, node, answerPings)
 		}
 	}
 }
@@ -481,7 +481,7 @@ func (s *scriptedXMPPServer) handleStreamElement(pc *peerConnection, node peerNo
 		h := s.clientStanzas
 		s.mu.Unlock()
 		if answer {
-			s.sendNonStanza(fmt.Sprintf(`<a xmlns='%s' h='%d'/>`, testNamespaceStreamManagement, h))
+			_ = pc.writeString(fmt.Sprintf(`<a xmlns='%s' h='%d'/>`, testNamespaceStreamManagement, h))
 		}
 	case "a":
 		var h uint64
@@ -494,7 +494,7 @@ func (s *scriptedXMPPServer) handleStreamElement(pc *peerConnection, node peerNo
 	}
 }
 
-func (s *scriptedXMPPServer) answerIQ(node peerNode, answerPings bool) {
+func (s *scriptedXMPPServer) answerIQ(pc *peerConnection, node peerNode, answerPings bool) {
 	id := node.attr("id")
 	typ := node.attr("type")
 	if typ != "get" && typ != "set" {
@@ -504,16 +504,16 @@ func (s *scriptedXMPPServer) answerIQ(node peerNode, answerPings bool) {
 		if !answerPings {
 			return
 		}
-		s.sendStanza(fmt.Sprintf(`<iq xmlns='jabber:client' type='result' id='%s'/>`, xmlEscape(id)))
+		_ = pc.writeString(fmt.Sprintf(`<iq xmlns='jabber:client' type='result' id='%s'/>`, xmlEscape(id)))
 		return
 	}
 	if node.child("urn:xmpp:carbons:2", "enable") != nil {
 		if s.cfg.carbonsError {
-			s.sendStanza(fmt.Sprintf(`<iq xmlns='jabber:client' type='error' id='%s'><error type='cancel'><service-unavailable xmlns='%s'/></error></iq>`, xmlEscape(id), testNamespaceStanzas))
+			_ = pc.writeString(fmt.Sprintf(`<iq xmlns='jabber:client' type='error' id='%s'><error type='cancel'><service-unavailable xmlns='%s'/></error></iq>`, xmlEscape(id), testNamespaceStanzas))
 			return
 		}
 	}
-	s.sendStanza(fmt.Sprintf(`<iq xmlns='jabber:client' type='result' id='%s'/>`, xmlEscape(id)))
+	_ = pc.writeString(fmt.Sprintf(`<iq xmlns='jabber:client' type='result' id='%s'/>`, xmlEscape(id)))
 }
 
 func (s *scriptedXMPPServer) sendNonStanza(raw string) {

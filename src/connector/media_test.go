@@ -20,6 +20,7 @@ import (
 )
 
 func TestBridgeOutboundMatrixGIFUsesURLBodyAndOOB(t *testing.T) {
+	parallelTest(t)
 	uploads := make(chan []byte, 4)
 	getURL := ""
 	uploadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

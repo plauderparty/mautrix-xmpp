@@ -34,6 +34,7 @@ func uploadTestServer(t *testing.T) (*httptest.Server, <-chan []byte) {
 }
 
 func TestPrepareOutboundMediaPlaintextUploadsOriginalBytes(t *testing.T) {
+	parallelTest(t)
 	server, uploaded := uploadTestServer(t)
 	conn := newFakeConn()
 	conn.onSend = func(stanza *xmppwire.Element) {
@@ -86,6 +87,7 @@ func waitOMEMOActive(t *testing.T, eng *Engine, jid identity.JID) OMEMOStatus {
 }
 
 func TestPrepareOutboundMediaOMEMOEncryptsBeforeUploadAndRoundTrips(t *testing.T) {
+	parallelTest(t)
 	uploadServer, uploaded := uploadTestServer(t)
 	server := newOMEMOTestServer()
 	server.uploadPutURL = uploadServer.URL + "/upload"
@@ -207,6 +209,7 @@ func TestPrepareOutboundMediaOMEMOEncryptsBeforeUploadAndRoundTrips(t *testing.T
 }
 
 func TestPrepareOutboundMediaLegacyOMEMORoundTrips(t *testing.T) {
+	parallelTest(t)
 	uploadServer, uploaded := uploadTestServer(t)
 	server := newOMEMOTestServer()
 	server.uploadPutURL = uploadServer.URL + "/upload"

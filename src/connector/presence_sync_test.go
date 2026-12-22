@@ -17,6 +17,7 @@ import (
 )
 
 func TestRosterPresenceUpdatesGhostPresence(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -57,6 +58,7 @@ func TestRosterPresenceUpdatesGhostPresence(t *testing.T) {
 }
 
 func TestRosterPresenceAggregatesMultipleLogins(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	first := tb.createLogin("@alice:test", "one@example.com", "secret", "one")
 	second := tb.createLogin("@alice:test", "two@example.com", "secret", "two")
@@ -97,6 +99,7 @@ func TestRosterPresenceAggregatesMultipleLogins(t *testing.T) {
 }
 
 func TestRosterPresenceUsesNewestStatusAcrossLogins(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	first := tb.createLogin("@alice:test", "one@example.com", "secret", "one")
 	second := tb.createLogin("@alice:test", "two@example.com", "secret", "two")
@@ -136,6 +139,7 @@ func TestRosterPresenceUsesNewestStatusAcrossLogins(t *testing.T) {
 }
 
 func TestRosterPresenceUpdatesForEveryXMPPShowTransition(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -186,6 +190,7 @@ func TestRosterPresenceUpdatesForEveryXMPPShowTransition(t *testing.T) {
 }
 
 func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	first := identity.MustParseJID("aaa@example.org")
@@ -205,7 +210,7 @@ func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCondition(t, 2*time.Second, func() bool {
-		return tb.matrix.ghostPresenceAttemptCount(firstMXID) == 1
+		return tb.matrix.ghostPresenceAttemptCount(firstMXID) >= 1
 	}, "first ghost failed once")
 
 	if err := client.HandleRosterPresence(tb.ctx, second, presence.Summary{Known: true, Online: true, Status: "second"}); err != nil {
@@ -224,6 +229,7 @@ func TestRosterPresenceRetryDoesNotBlockOtherGhosts(t *testing.T) {
 }
 
 func TestRosterPresenceRetryDelayBacksOffAndCaps(t *testing.T) {
+	parallelTest(t)
 	cases := map[int]time.Duration{
 		0:   rosterPresenceRetryBase,
 		1:   rosterPresenceRetryBase,
@@ -241,6 +247,7 @@ func TestRosterPresenceRetryDelayBacksOffAndCaps(t *testing.T) {
 }
 
 func TestMatrixUserPresenceDrivesOwnXMPPPresenceAway(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -283,6 +290,7 @@ func TestMatrixUserPresenceDrivesOwnXMPPPresenceAway(t *testing.T) {
 }
 
 func TestPresenceCommandSwitchesMode(t *testing.T) {
+	parallelTest(t)
 	tb, user, now := setupHelpTestBridge(t, false)
 	send := func(index int, message string) string {
 		t.Helper()
@@ -309,6 +317,7 @@ func TestPresenceCommandSwitchesMode(t *testing.T) {
 }
 
 func TestMatrixPresenceAutomaticallyAppliesOnConnect(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {

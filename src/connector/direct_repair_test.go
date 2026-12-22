@@ -111,6 +111,7 @@ func hasUserID(ids []id.UserID, want id.UserID) bool {
 }
 
 func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -189,6 +190,7 @@ func TestDirectPortalRepairRemovesOnlySelfGhostAndPreservesMetadata(t *testing.T
 }
 
 func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -254,6 +256,7 @@ func TestDirectPortalRepairReconcilesActualRoomAvatarState(t *testing.T) {
 }
 
 func TestDirectPortalRepairDoesNotOverwriteMalformedFunctionalMembers(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	roomID := id.RoomID("!existing_malformed:test")
@@ -279,6 +282,7 @@ func TestDirectPortalRepairDoesNotOverwriteMalformedFunctionalMembers(t *testing
 }
 
 func TestDirectPortalRepairLeavesGroupRoomsAlone(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	roomJID := identity.MustParseJID("room@conference.example.org")
@@ -314,6 +318,7 @@ func TestDirectPortalRepairLeavesGroupRoomsAlone(t *testing.T) {
 }
 
 func TestDirectPortalRepairSelfChatRemovesExtraGhostOnly(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	roomID := id.RoomID("!existing_self_chat:test")
@@ -337,6 +342,7 @@ func TestDirectPortalRepairSelfChatRemovesExtraGhostOnly(t *testing.T) {
 }
 
 func TestDirectPortalRepairInvitesMissingOwnerWithoutSelfGhost(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -371,6 +377,7 @@ func TestDirectPortalRepairInvitesMissingOwnerWithoutSelfGhost(t *testing.T) {
 }
 
 func TestDirectChatCreationWithDoublePuppetOmitsSelfGhost(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	tb.matrix.setDoublePuppet(true)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -399,6 +406,7 @@ func TestDirectChatCreationWithDoublePuppetOmitsSelfGhost(t *testing.T) {
 }
 
 func TestConnectRepairsLegacyDirectRoomAndFetchesUnknownAvatar(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")

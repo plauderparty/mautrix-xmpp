@@ -10,6 +10,7 @@ import (
 )
 
 func TestRequestIQFromAcceptsMissingSenderOnlyForOwnAccount(t *testing.T) {
+	parallelTest(t)
 	tests := []struct {
 		name     string
 		expected string

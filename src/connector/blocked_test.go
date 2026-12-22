@@ -98,6 +98,7 @@ func snapshotMessageBodies(tb *testBridge, roomID id.RoomID, sender id.UserID) [
 }
 
 func TestBlockedOMEMOSendRedactsAndReplaysAsNewestMessage(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -215,6 +216,7 @@ func TestBlockedOMEMOSendRedactsAndReplaysAsNewestMessage(t *testing.T) {
 }
 
 func TestBlockedOMEMOSendRejectionDiscardsPayload(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -251,6 +253,7 @@ func TestBlockedOMEMOSendRejectionDiscardsPayload(t *testing.T) {
 }
 
 func TestBlockedControlEventFallsBackToFailureNotice(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -286,6 +289,7 @@ func TestBlockedControlEventFallsBackToFailureNotice(t *testing.T) {
 }
 
 func TestReconcileBlockedSendsRetriesRedactionReplaysAndRestoresPrompt(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -366,6 +370,7 @@ func TestReconcileBlockedSendsRetriesRedactionReplaysAndRestoresPrompt(t *testin
 }
 
 func TestBlockedSendRedactionRetriesAndFallsBackToBot(t *testing.T) {
+	parallelTest(t)
 	t.Run("transient retry", func(t *testing.T) {
 		tb := newTestBridge(t, nil)
 		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -409,6 +414,7 @@ func TestBlockedSendRedactionRetriesAndFallsBackToBot(t *testing.T) {
 }
 
 func TestBlockedSendSharedRoomPointerAndBotApproval(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -454,6 +460,7 @@ func TestBlockedSendSharedRoomPointerAndBotApproval(t *testing.T) {
 }
 
 func TestOMEMOTrustCommandRequeuesAndRejectDiscardsBlockedSends(t *testing.T) {
+	parallelTest(t)
 	commandEvent := func(tb *testBridge, client *XMPPClient) *commands.Event {
 		log := zerolog.Nop()
 		return &commands.Event{
@@ -520,6 +527,7 @@ func backdateBlockedSend(t *testing.T, tb *testBridge, jobID, originID string, a
 }
 
 func TestExpiredBlockedMessageIsDiscardedNotifiedAndPromptRetired(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -568,6 +576,7 @@ func TestExpiredBlockedMessageIsDiscardedNotifiedAndPromptRetired(t *testing.T) 
 }
 
 func TestLateApprovalAfterExpiryDoesNotSendHeldMessage(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -607,6 +616,7 @@ func TestLateApprovalAfterExpiryDoesNotSendHeldMessage(t *testing.T) {
 }
 
 func TestDeleteChatAndLogoutRemoveBlockedMessageCaches(t *testing.T) {
+	parallelTest(t)
 	t.Run("delete chat", func(t *testing.T) {
 		tb := newTestBridge(t, nil)
 		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")

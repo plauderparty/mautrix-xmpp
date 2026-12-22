@@ -209,6 +209,7 @@ func queuedOutboundCount(t *testing.T, tb *testBridge, client *XMPPClient) int {
 }
 
 func TestDecisionPromptInPrivateContactChatAndAll(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -279,6 +280,7 @@ func TestDecisionPromptInPrivateContactChatAndAll(t *testing.T) {
 }
 
 func TestDecisionRejectIsPersistentAndShowsRecoveryCommand(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -315,6 +317,7 @@ func TestDecisionRejectIsPersistentAndShowsRecoveryCommand(t *testing.T) {
 }
 
 func TestDecisionMultipleDevicesAreApprovedTogether(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -362,6 +365,7 @@ func TestDecisionMultipleDevicesAreApprovedTogether(t *testing.T) {
 }
 
 func TestDecisionSelectionParsing(t *testing.T) {
+	parallelTest(t)
 	cases := []struct {
 		lang  string
 		body  string
@@ -407,6 +411,7 @@ func TestDecisionSelectionParsing(t *testing.T) {
 }
 
 func TestDecisionSelectsNumberedDevicesAndLeavesOthers(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -477,6 +482,7 @@ func TestDecisionSelectsNumberedDevicesAndLeavesOthers(t *testing.T) {
 }
 
 func TestDecisionInSharedRoomUsesPrivateBotChatAndOneDecision(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -561,6 +567,7 @@ func TestDecisionInSharedRoomUsesPrivateBotChatAndOneDecision(t *testing.T) {
 }
 
 func TestDecisionDoesNotAutoPresentAnotherContactsDecision(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peerA := identity.MustParseJID("first@example.org")
@@ -625,6 +632,7 @@ func TestDecisionDoesNotAutoPresentAnotherContactsDecision(t *testing.T) {
 }
 
 func TestDecisionDeviceAddedWhilePendingReplacesPrompt(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -658,6 +666,7 @@ func TestDecisionDeviceAddedWhilePendingReplacesPrompt(t *testing.T) {
 }
 
 func TestDecisionRejectsAnswerAfterKeyChange(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -732,6 +741,7 @@ func TestDecisionRejectsAnswerAfterKeyChange(t *testing.T) {
 }
 
 func TestDecisionMovesWhenContactRoomBecomesShared(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -772,6 +782,7 @@ func TestDecisionMovesWhenContactRoomBecomesShared(t *testing.T) {
 }
 
 func TestDecisionMessagesUseSafeRichFormatting(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -801,6 +812,7 @@ func TestDecisionMessagesUseSafeRichFormatting(t *testing.T) {
 }
 
 func TestSendFailureCreatesDecisionAndSharedPointer(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")

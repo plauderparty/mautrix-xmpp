@@ -19,6 +19,7 @@ import (
 )
 
 func TestHelpCatalogCoversEveryCommandInEveryLanguage(t *testing.T) {
+	parallelTest(t)
 	l := i18n.Default()
 	for _, command := range helpCommands {
 		for _, key := range []i18n.Key{i18n.HelpSummaryKey(command.Name), i18n.HelpDetailsKey(command.Name)} {
@@ -41,6 +42,7 @@ func TestHelpCatalogCoversEveryCommandInEveryLanguage(t *testing.T) {
 }
 
 func TestConfigLanguageValidationAndFallbacks(t *testing.T) {
+	parallelTest(t)
 	for _, language := range []string{"", "en", "EN-us", "de", "de_DE", "de-AT"} {
 		cfg := Config{EncryptionKeyFile: "key", Language: language}
 		if err := cfg.Validate(); err != nil {
@@ -75,6 +77,7 @@ func TestConfigLanguageValidationAndFallbacks(t *testing.T) {
 }
 
 func TestLanguageCommandPersistsUpdatesAndResets(t *testing.T) {
+	parallelTest(t)
 	tb, user, now := setupHelpTestBridge(t, false)
 	eventCounter := 0
 	send := func(message string) string {
@@ -142,6 +145,7 @@ func TestLanguageCommandPersistsUpdatesAndResets(t *testing.T) {
 }
 
 func TestUnsupportedStoredLanguageFallsBackToEnglish(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, func(cfg *Config) { cfg.Language = "de" })
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	user := client.UserLogin.User
@@ -163,6 +167,7 @@ func TestUnsupportedStoredLanguageFallsBackToEnglish(t *testing.T) {
 }
 
 func TestManagementRoomWelcomeUsesOwnerLanguage(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -194,6 +199,7 @@ func TestManagementRoomWelcomeUsesOwnerLanguage(t *testing.T) {
 }
 
 func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	user := client.UserLogin.User
@@ -267,6 +273,7 @@ func TestLocalizedDecisionPromptAndAnswers(t *testing.T) {
 }
 
 func TestLocalizedLoginFlowAndErrors(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -311,6 +318,7 @@ func TestLocalizedLoginFlowAndErrors(t *testing.T) {
 }
 
 func TestLocalizedCommandsNoticesAndFormatting(t *testing.T) {
+	parallelTest(t)
 	reason := localizedOMEMOReason("de", omemo.ReasonSetupFailed)
 	if !strings.Contains(reason, "fehlgeschlagen") {
 		t.Fatalf("German OMEMO reason = %q", reason)
@@ -363,6 +371,7 @@ func TestLocalizedCommandsNoticesAndFormatting(t *testing.T) {
 }
 
 func TestLanguageCommandUsageAndInputLimit(t *testing.T) {
+	parallelTest(t)
 	tb, user, now := setupHelpTestBridge(t, false)
 	send := func(index int, message string) string {
 		t.Helper()
@@ -385,6 +394,7 @@ func TestLanguageCommandUsageAndInputLimit(t *testing.T) {
 }
 
 func TestLocalizedHelpDoesNotBreakCommandRecognition(t *testing.T) {
+	parallelTest(t)
 	for _, command := range []string{"omemo", "presence", "language", "help"} {
 		if !decisionIsBridgeCommand(command + " arg") {
 			t.Errorf("command %q is no longer recognized by the decision interceptor", command)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestRequeuedBlockedJobGetsFreshOutboundTimeout(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	now := time.Unix(1000, 0).UTC()
 	conn := newFakeConn()
@@ -58,6 +59,7 @@ func TestRequeuedBlockedJobGetsFreshOutboundTimeout(t *testing.T) {
 }
 
 func TestRequeueBlockedExpiredJobIsDiscarded(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	now := time.Unix(1000, 0).UTC()
 	store := reliability.NewMemoryStore()

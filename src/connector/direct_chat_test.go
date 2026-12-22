@@ -15,6 +15,7 @@ import (
 )
 
 func TestDirectChatNamePrecedenceAndTopic(t *testing.T) {
+	parallelTest(t)
 	account := identity.MustParseJID("me@example.com")
 	sameServer := identity.MustParseJID("bob@example.com")
 	otherServer := identity.MustParseJID("bob@other.example")
@@ -43,6 +44,7 @@ func TestDirectChatNamePrecedenceAndTopic(t *testing.T) {
 }
 
 func TestBridgeDirectChatUsesDisplayNameAndFullAddressTopic(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.com")
@@ -69,6 +71,7 @@ func TestBridgeDirectChatUsesDisplayNameAndFullAddressTopic(t *testing.T) {
 }
 
 func TestBridgeDirectChatRenamesWhenNicknameChanges(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.com")
@@ -130,6 +133,7 @@ func directChatRoomMeta(tb *testBridge, roomID id.RoomID) (name, topic string) {
 }
 
 func TestDirectChatCustomNameSurvivesContactUpdates(t *testing.T) {
+	parallelTest(t)
 	client := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
 	update := contactNameUpdate{jid: identity.MustParseJID("peer@example.com"), rosterName: "Peer Roster"}
 	info := contactNameChatInfo(client, true, update)
@@ -146,6 +150,7 @@ func TestDirectChatCustomNameSurvivesContactUpdates(t *testing.T) {
 }
 
 func TestBridgeDirectChatCustomNameCanBeSetAndCleared(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.com")

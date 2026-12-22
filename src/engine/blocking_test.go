@@ -139,6 +139,7 @@ func hasSent(stanzas []*xmppwire.Element, id, typ string) bool {
 }
 
 func TestSetBlockedSynchronizesWithXEP0191(t *testing.T) {
+	parallelTest(t)
 	conn, server := newBlockingTestConn(true)
 	e, _, _, store := newTestEngine(conn)
 	startEngine(t, e)
@@ -177,6 +178,7 @@ func TestSetBlockedSynchronizesWithXEP0191(t *testing.T) {
 }
 
 func TestBlockMatchingIncludesDomainAndFullJID(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	e, _, _, store := newTestEngine()
 	domain := identity.MustParseJID("blocked.example")
@@ -202,6 +204,7 @@ func TestBlockMatchingIncludesDomainAndFullJID(t *testing.T) {
 }
 
 func TestBlockedInboundDroppedAndOutboundDeadLettered(t *testing.T) {
+	parallelTest(t)
 	conn, server := newBlockingTestConn(true)
 	e, _, sink, store := newTestEngine(conn)
 	ctx := context.Background()
@@ -259,6 +262,7 @@ func TestBlockedInboundDroppedAndOutboundDeadLettered(t *testing.T) {
 }
 
 func TestSyncBlocksReplaysDirtyStateAndExternalChanges(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	e, _, sink, store := newTestEngine(conn)
@@ -289,6 +293,7 @@ func TestSyncBlocksReplaysDirtyStateAndExternalChanges(t *testing.T) {
 }
 
 func TestSyncBlocksImportsServerBlockWithoutLocalState(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	e, _, sink, _ := newTestEngine(conn)
@@ -306,6 +311,7 @@ func TestSyncBlocksImportsServerBlockWithoutLocalState(t *testing.T) {
 }
 
 func TestSetBlockedIsLocalFirstWhileSyncUsesNetwork(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	gate := make(chan struct{})
@@ -345,6 +351,7 @@ func TestSetBlockedIsLocalFirstWhileSyncUsesNetwork(t *testing.T) {
 }
 
 func TestDeferredMUCPrivateMessageUsesRecordedRealJID(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	e, _, _, _ := newTestEngine()
 	if err := e.SetBlocked(ctx, peer, true); err != nil {
@@ -362,6 +369,7 @@ func TestDeferredMUCPrivateMessageUsesRecordedRealJID(t *testing.T) {
 }
 
 func TestMUCPrivateMessageToBlockedOccupantIsDeadLettered(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	e, _, _, store := newTestEngine(conn)
@@ -415,6 +423,7 @@ func TestMUCPrivateMessageToBlockedOccupantIsDeadLettered(t *testing.T) {
 }
 
 func TestPushConflictWithPendingUnblockReconcilesAgain(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	e, _, _, store := newTestEngine(conn)
@@ -449,6 +458,7 @@ func TestPushConflictWithPendingUnblockReconcilesAgain(t *testing.T) {
 }
 
 func TestSyncBlocksSendsPendingUnblock(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn, server := newBlockingTestConn(true)
 	e, _, _, store := newTestEngine(conn)
@@ -466,6 +476,7 @@ func TestSyncBlocksSendsPendingUnblock(t *testing.T) {
 }
 
 func TestUnsupportedServerKeepsLocalBlockDirty(t *testing.T) {
+	parallelTest(t)
 	conn, server := newBlockingTestConn(false)
 	e, _, _, store := newTestEngine(conn)
 	startEngine(t, e)
@@ -489,6 +500,7 @@ func TestUnsupportedServerKeepsLocalBlockDirty(t *testing.T) {
 }
 
 func TestXEP0191ServerPushUpdatesBlockState(t *testing.T) {
+	parallelTest(t)
 	conn, _ := newBlockingTestConn(true)
 	e, _, sink, store := newTestEngine(conn)
 	startEngine(t, e)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestForgedEnvelopesAreNotDelivered(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -45,6 +46,7 @@ func TestForgedEnvelopesAreNotDelivered(t *testing.T) {
 }
 
 func TestMAMRejectsResultFromWrongArchiveDuringActiveQuery(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	conn.onSend = func(stanza *xmppwire.Element) {
 		query := stanza.Child(xmppwire.NSMAM, "query")
@@ -95,6 +97,7 @@ func TestMAMRejectsResultFromWrongArchiveDuringActiveQuery(t *testing.T) {
 }
 
 func TestUnsupportedIQSetGetsProperErrorResponse(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	startEngine(t, e)

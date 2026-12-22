@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/media"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/presence"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/reliability"
@@ -29,6 +31,17 @@ var (
 	account = identity.MustParseJID("me@example.com")
 	peer    = identity.MustParseJID("peer@example.org")
 )
+
+// parallelTest limits CPU-heavy crypto and reconnect tests while still
+// allowing independent tests to use multiple cores.
+func parallelTest(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	testSlots <- struct{}{}
+	t.Cleanup(func() { <-testSlots })
+}
+
+var testSlots = make(chan struct{}, max(1, min(runtime.GOMAXPROCS(0), 8)))
 
 type fakeConn struct {
 	in       chan *xmppwire.Element
@@ -135,6 +148,7 @@ func (s *countingStore) ClaimDue(ctx context.Context, account identity.JID, now 
 }
 
 func TestIdleOutboxPollingBacksOffAndWakesOnEnqueue(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := &countingStore{MemoryStore: reliability.NewMemoryStore()}
 	e := New(Config{
@@ -163,6 +177,7 @@ func TestIdleOutboxPollingBacksOffAndWakesOnEnqueue(t *testing.T) {
 }
 
 func TestOutboundConcurrencyIsBounded(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, store := newTestEngine(conn)
 	e.cfg.MaxConcurrentSends = 2
@@ -232,6 +247,7 @@ func TestOutboundConcurrencyIsBounded(t *testing.T) {
 }
 
 func TestNextIdlePollInterval(t *testing.T) {
+	parallelTest(t)
 	base := 500 * time.Millisecond
 	if got := nextIdlePollInterval(base, 0); got != base {
 		t.Fatalf("initial interval = %v, want %v", got, base)
@@ -401,14 +417,25 @@ func startEngine(t *testing.T, e *Engine) (cancel func(), done <-chan struct{}) 
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 5*time.Second, what, cond)
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	delay := time.Millisecond
+	for {
 		if cond() {
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(delay)
+		if delay < 10*time.Millisecond {
+			delay *= 2
+		}
 	}
-	t.Fatalf("timed out waiting for %s", what)
 }
 
 func directMessage(origin string) *xmppwire.Element {
@@ -420,6 +447,7 @@ func directMessage(origin string) *xmppwire.Element {
 }
 
 func TestInboundDirectAndCarbonAreDeliveredOnce(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -449,6 +477,7 @@ func TestInboundDirectAndCarbonAreDeliveredOnce(t *testing.T) {
 }
 
 func TestFailedMatrixHandoffCanBeRetried(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	sink.fail = 1
@@ -466,6 +495,7 @@ func TestFailedMatrixHandoffCanBeRetried(t *testing.T) {
 }
 
 func TestOutboxDrainsWhenStartedAfterEnqueue(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	conn := newFakeConn()
 	e, _, _, store := newTestEngine(conn)
@@ -500,6 +530,7 @@ func TestOutboxDrainsWhenStartedAfterEnqueue(t *testing.T) {
 }
 
 func TestOutboxRetriesTransientSendFailure(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	conn.sendErrs = 1
 	e, _, _, _ := newTestEngine(conn)
@@ -524,6 +555,7 @@ func TestOutboxRetriesTransientSendFailure(t *testing.T) {
 }
 
 func TestBridgeOwnEchoIsSuppressed(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
@@ -572,6 +604,7 @@ func TestBridgeOwnEchoIsSuppressed(t *testing.T) {
 }
 
 func TestAutomaticReceiptOnlyForInboundRequest(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -628,6 +661,7 @@ func mamFinResult(from, queryID string, complete bool, first, last, count string
 }
 
 func TestMAMPageDeliveredBeforeCompletionAndCursorStored(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, store := newTestEngine(conn)
 	conn.onSend = func(stanza *xmppwire.Element) {
@@ -668,6 +702,7 @@ func TestMAMPageDeliveredBeforeCompletionAndCursorStored(t *testing.T) {
 }
 
 func TestFetchMAMWithoutConnectionFails(t *testing.T) {
+	parallelTest(t)
 	e, _, _, _ := newTestEngine()
 	if _, err := e.FetchMAM(context.Background(), messaging.DirectChat(peer), ""); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("error = %v", err)
@@ -675,6 +710,7 @@ func TestFetchMAMWithoutConnectionFails(t *testing.T) {
 }
 
 func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
+	parallelTest(t)
 	var uploaded []byte
 	var gotAuth, gotType string
 	sawSlotOnly := false
@@ -741,16 +777,60 @@ func TestUploadDiscoversServiceAndPutsFile(t *testing.T) {
 	}
 }
 
-func TestUploadRejectsOversizeBeforeRequestingSlot(t *testing.T) {
+func TestUploadRejectsEmptyFile(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	e.cfg.UploadService = "upload.example.com"
-	// File exceeding the default discovery fallback cannot be tested without
-	// a slot; use an empty file to verify local validation instead.
 	startEngine(t, e)
 	eventually(t, "connection", func() bool { return e.connection() != nil })
 	if _, err := e.UploadFile(context.Background(), "empty", "text/plain", nil); err == nil {
 		t.Fatal("empty upload accepted")
+	}
+}
+
+func TestUploadRejectsOversizeBeforeRequestingSlot(t *testing.T) {
+	parallelTest(t)
+	conn := newFakeConn()
+	var slotRequests atomic.Int64
+	conn.onSend = func(stanza *xmppwire.Element) {
+		if stanza.Name.Local != "iq" || stanza.Attr("type") != "get" {
+			return
+		}
+		var reply *xmppwire.Element
+		switch {
+		case stanza.Child(xmppwire.NSDiscoItems, "query") != nil:
+			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", stanza.Attr("id")).SetAttr("from", account.Domain)
+			reply.Add(xmppwire.New(xmppwire.NSDiscoItems, "query").
+				Add(xmppwire.New(xmppwire.NSDiscoItems, "item").SetAttr("jid", "upload.example.com")))
+		case stanza.Child(xmppwire.NSDiscoInfo, "query") != nil:
+			reply = xmppwire.New(xmppwire.NSClient, "iq").SetAttr("type", "result").SetAttr("id", stanza.Attr("id")).SetAttr("from", "upload.example.com")
+			query := xmppwire.New(xmppwire.NSDiscoInfo, "query")
+			query.Add(xmppwire.New(xmppwire.NSDiscoInfo, "feature").SetAttr("var", xmppwire.NSHTTPUpload))
+			x := xmppwire.New(xmppwire.NSDataForm, "x").SetAttr("type", "result")
+			x.Add(xmppwire.New(xmppwire.NSDataForm, "field").SetAttr("var", "FORM_TYPE").
+				Add(xmppwire.WithText(xmppwire.NSDataForm, "value", xmppwire.NSHTTPUpload)))
+			x.Add(xmppwire.New(xmppwire.NSDataForm, "field").SetAttr("var", "max-file-size").
+				Add(xmppwire.WithText(xmppwire.NSDataForm, "value", "4")))
+			query.Add(x)
+			reply.Add(query)
+		case stanza.Child(xmppwire.NSHTTPUpload, "request") != nil:
+			slotRequests.Add(1)
+			return
+		default:
+			return
+		}
+		conn.in <- reply
+	}
+	e, _, _, _ := newTestEngine(conn)
+	startEngine(t, e)
+	eventually(t, "connection", func() bool { return e.connection() != nil })
+	_, err := e.UploadFile(context.Background(), "large.bin", "application/octet-stream", []byte("12345"))
+	if !errors.Is(err, media.ErrFetchTooLarge) {
+		t.Fatalf("oversize upload error = %v", err)
+	}
+	if slotRequests.Load() != 0 {
+		t.Fatalf("oversize upload requested %d slot(s)", slotRequests.Load())
 	}
 }
 
@@ -773,6 +853,7 @@ func mucPresence(room, nick, typ, aff, role, jid string, codes ...string) *xmppw
 }
 
 func TestJoinMUCWaitsForSelfPresenceThenBridgesGroup(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -826,7 +907,55 @@ func TestJoinMUCWaitsForSelfPresenceThenBridgesGroup(t *testing.T) {
 	}
 }
 
+func TestLeaveMUCUnblocksPendingJoinAndRemovesSubscription(t *testing.T) {
+	parallelTest(t)
+	conn := newFakeConn()
+	e, _, _, store := newTestEngine(conn)
+	startEngine(t, e)
+	eventually(t, "connection", func() bool { return e.connection() != nil })
+	room := identity.MustParseJID("room@conference.example.org")
+
+	joinDone := make(chan error, 1)
+	go func() { joinDone <- e.JoinMUC(context.Background(), room, "me") }()
+	eventually(t, "MUC join presence", func() bool {
+		select {
+		case stanza := <-conn.sent:
+			return stanza.Name.Local == "presence" && stanza.Attr("to") == room.String()+"/me"
+		default:
+			return false
+		}
+	})
+	if err := e.LeaveMUC(context.Background(), room); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-joinDone:
+		if err == nil || !strings.Contains(err.Error(), "room left before join completed") {
+			t.Fatalf("pending join result after leave = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending join was not released by leave")
+	}
+	eventually(t, "MUC leave presence", func() bool {
+		select {
+		case stanza := <-conn.sent:
+			return stanza.Name.Local == "presence" && stanza.Attr("to") == room.String()+"/me" &&
+				stanza.Attr("type") == "unavailable"
+		default:
+			return false
+		}
+	})
+	eventually(t, "desired MUC removal", func() bool {
+		subs, err := store.ListMUCs(context.Background(), account)
+		return err == nil && len(subs) == 0
+	})
+	if e.Joined(room) {
+		t.Fatal("left room remains joined")
+	}
+}
+
 func TestJoinMUCErrorRemovesDesiredRoom(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -857,6 +986,7 @@ func TestJoinMUCErrorRemovesDesiredRoom(t *testing.T) {
 }
 
 func TestMUCClearLeavesOldOccupantsOnRejoin(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
@@ -876,6 +1006,7 @@ func TestMUCClearLeavesOldOccupantsOnRejoin(t *testing.T) {
 }
 
 func TestMUCSubscriptionIsRejoinedAfterRestart(t *testing.T) {
+	parallelTest(t)
 	store := reliability.NewMemoryStore()
 	room := identity.MustParseJID("room@conference.example.org")
 	if err := store.PutMUC(context.Background(), account, reliability.MUCSubscription{Room: room, Nick: "me"}); err != nil {
@@ -904,6 +1035,7 @@ func TestMUCSubscriptionIsRejoinedAfterRestart(t *testing.T) {
 }
 
 func TestFetchMAMPageCapturesWithoutDelivering(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	conn.onSend = func(stanza *xmppwire.Element) {
 		query := stanza.Child(xmppwire.NSMAM, "query")
@@ -945,6 +1077,7 @@ func TestFetchMAMPageCapturesWithoutDelivering(t *testing.T) {
 }
 
 func TestArchiveCatchUpRunsOnConnectFromStoredCursor(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	conn.onSend = func(stanza *xmppwire.Element) {
 		query := stanza.Child(xmppwire.NSMAM, "query")
@@ -987,6 +1120,7 @@ func TestArchiveCatchUpRunsOnConnectFromStoredCursor(t *testing.T) {
 }
 
 func TestGroupMessageUsesDisclosedOccupantIdentity(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	e.cfg.AllowRealJID = true
@@ -1024,6 +1158,7 @@ func TestGroupMessageUsesDisclosedOccupantIdentity(t *testing.T) {
 }
 
 func TestOwnGroupMessageFromAnotherClientIsMarkedFromSelf(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
@@ -1050,6 +1185,7 @@ func TestOwnGroupMessageFromAnotherClientIsMarkedFromSelf(t *testing.T) {
 }
 
 func TestSelfUnavailableForgetsSubscription(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, store := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
@@ -1074,6 +1210,7 @@ func TestSelfUnavailableForgetsSubscription(t *testing.T) {
 }
 
 func TestExpiredInboxEventIsDropped(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, store := newTestEngine(conn)
 	sink.fail = 10
@@ -1092,6 +1229,7 @@ func TestExpiredInboxEventIsDropped(t *testing.T) {
 }
 
 func TestSelfNickChangeKeepsOtherOccupants(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	room := identity.MustParseJID("room@conference.example.org")
@@ -1140,6 +1278,7 @@ func (a *ackingConn) ackCount() int {
 }
 
 func TestInboundIsAcknowledgedOnlyAfterDurableSpool(t *testing.T) {
+	parallelTest(t)
 	base := newFakeConn()
 	conn := &ackingConn{fakeConn: base}
 	e, _, sink, _ := newTestEngine(conn)
@@ -1169,6 +1308,7 @@ func (a *ambiguousConn) Send(ctx context.Context, stanza *xmppwire.Element) erro
 }
 
 func TestAmbiguousSendIsNotRetried(t *testing.T) {
+	parallelTest(t)
 	conn := &ambiguousConn{fakeConn: newFakeConn()}
 	dialer := &fakeDialer{conns: []Connection{conn}}
 	store := reliability.NewMemoryStore()
@@ -1218,6 +1358,7 @@ func (b *blockingConn) Send(ctx context.Context, stanza *xmppwire.Element) error
 }
 
 func TestOneBlockedPortalDoesNotBlockAnother(t *testing.T) {
+	parallelTest(t)
 	conn := &blockingConn{fakeConn: newFakeConn(), blockBody: "slow", started: make(chan struct{}), release: make(chan struct{})}
 	otherPeer := identity.MustParseJID("other@example.org")
 	dialer := &fakeDialer{conns: []Connection{conn}}
@@ -1262,6 +1403,7 @@ func (d *permanentDialer) Dial(context.Context, identity.JID) (Connection, error
 }
 
 func TestPermanentDialFailureStopsReconnect(t *testing.T) {
+	parallelTest(t)
 	dialer := &permanentDialer{done: make(chan struct{})}
 	store := reliability.NewMemoryStore()
 	e := New(Config{Account: account}, dialer, store, newSink(), zerolog.Nop())
@@ -1285,6 +1427,7 @@ func (timeoutDialer) Dial(ctx context.Context, _ identity.JID) (Connection, erro
 }
 
 func TestDialAttemptHasBoundedTimeout(t *testing.T) {
+	parallelTest(t)
 	store := reliability.NewMemoryStore()
 	e := New(Config{Account: account, ConnectTimeout: 20 * time.Millisecond, Reconnect: reliability.BackoffConfig{
 		Base: time.Millisecond, Max: time.Millisecond,
@@ -1299,6 +1442,7 @@ func TestDialAttemptHasBoundedTimeout(t *testing.T) {
 }
 
 func TestGroupSendWaitsForConfirmedJoin(t *testing.T) {
+	parallelTest(t)
 	room := identity.MustParseJID("room@conference.example.org")
 	conn := newFakeConn()
 	dialer := &fakeDialer{conns: []Connection{conn}}
@@ -1373,6 +1517,7 @@ func (b *lockedBuffer) String() string {
 }
 
 func TestInboundLogsDoNotContainMessageBodies(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	var logs lockedBuffer
 	log := zerolog.New(&logs).Level(zerolog.DebugLevel)
@@ -1395,6 +1540,7 @@ func TestInboundLogsDoNotContainMessageBodies(t *testing.T) {
 }
 
 func TestInfoLogsAreQuietAndExcludeMessageContent(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	var logs lockedBuffer
 	log := zerolog.New(&logs).Level(zerolog.InfoLevel)

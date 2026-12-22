@@ -37,6 +37,7 @@ import (
 )
 
 func TestBridgeInboundDirectMessageCreatesPortalAndDeliversOnce(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -73,6 +74,7 @@ func TestBridgeInboundDirectMessageCreatesPortalAndDeliversOnce(t *testing.T) {
 }
 
 func TestBridgeOutboundMessageIsPersistedBeforePendingCompletion(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -138,6 +140,7 @@ func TestBridgeOutboundMessageIsPersistedBeforePendingCompletion(t *testing.T) {
 }
 
 func TestBridgePendingSendSuccessDoesNotDuplicateMatrixEvent(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -198,6 +201,7 @@ func TestBridgePendingSendSuccessDoesNotDuplicateMatrixEvent(t *testing.T) {
 }
 
 func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
 	})
@@ -326,6 +330,7 @@ func TestBridgeDomainAndFullJIDBlocksUseEffectivePortalState(t *testing.T) {
 }
 
 func TestBridgeInboundRichEventsResolveTargetsAndReachMatrix(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -395,6 +400,7 @@ func TestBridgeInboundRichEventsResolveTargetsAndReachMatrix(t *testing.T) {
 }
 
 func TestBridgeRejectsEditAndRetractionFromDifferentSender(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -431,6 +437,7 @@ func TestBridgeRejectsEditAndRetractionFromDifferentSender(t *testing.T) {
 }
 
 func TestBridgeUnsolicitedDMCreatesMessageRequestPortal(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -467,6 +474,7 @@ func TestBridgeUnsolicitedDMCreatesMessageRequestPortal(t *testing.T) {
 }
 
 func TestBridgeAcceptMessageRequestAndMessageAutoAccepts(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
 	})
@@ -536,6 +544,7 @@ func TestBridgeAcceptMessageRequestAndMessageAutoAccepts(t *testing.T) {
 }
 
 func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.Permissions = bridgeconfig.PermissionConfig{"*": &bridgeconfig.PermissionLevelAdmin}
 	})
@@ -738,6 +747,7 @@ func TestBridgeBlockUserFiltersInboundOutboundAndUpdatesPortal(t *testing.T) {
 }
 
 func TestBridgeMatrixControlsQueueTypedOutboundEvents(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -873,6 +883,7 @@ func TestBridgeMatrixControlsQueueTypedOutboundEvents(t *testing.T) {
 }
 
 func TestEncryptedSessionStoreRoundTripTamperAndDelete(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	store := &encryptedSessionStore{main: tb.connector}
 	account := identity.MustParseJID("me@example.com")
@@ -958,6 +969,7 @@ func TestEncryptedSessionStoreRoundTripTamperAndDelete(t *testing.T) {
 }
 
 func TestLoadUserLoginHandlesCredentialsAndNeverNeedsNetwork(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -1035,6 +1047,7 @@ func TestLoadUserLoginHandlesCredentialsAndNeverNeedsNetwork(t *testing.T) {
 }
 
 func TestLogoutRemotePurgesOnlyTheAccountAndEndsSessionState(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	other := identity.MustParseJID("other@example.com")
@@ -1071,6 +1084,7 @@ func TestLogoutRemotePurgesOnlyTheAccountAndEndsSessionState(t *testing.T) {
 }
 
 func TestPasswordLoginPersistsEncryptedLoginAndStartsConnection(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -1181,6 +1195,7 @@ func passwordLoginForTest(tb *testBridge, mxid id.UserID, account, password, nic
 }
 
 func TestPasswordLoginCreatesPersonalSpaceWhenEnabled(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -1258,6 +1273,7 @@ func TestPasswordLoginCreatesPersonalSpaceWhenEnabled(t *testing.T) {
 }
 
 func TestPersonalSpaceCreationFailureDoesNotFailLogin(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -1278,6 +1294,7 @@ func TestPersonalSpaceCreationFailureDoesNotFailLogin(t *testing.T) {
 }
 
 func TestLoginCommandNicknameSentinelFlow(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	tb.bridge.Commands = commands.NewProcessor(tb.bridge)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
@@ -1383,6 +1400,7 @@ func TestLoginCommandNicknameSentinelFlow(t *testing.T) {
 }
 
 func TestPasswordLoginProbeFailureIsSanitizedAndDoesNotSaveLogin(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -1418,6 +1436,7 @@ func TestPasswordLoginProbeFailureIsSanitizedAndDoesNotSaveLogin(t *testing.T) {
 }
 
 func TestPasswordLoginRejectsInvalidInputBeforeProbe(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	user, err := tb.bridge.GetUserByMXID(tb.ctx, "@alice:test")
 	if err != nil {
@@ -1516,6 +1535,7 @@ func requireDirectOwnerMember(t *testing.T, info *bridgev2.ChatInfo, wantLogin n
 }
 
 func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -1607,6 +1627,7 @@ func TestBridgeIdentityChatAndCapabilityViews(t *testing.T) {
 }
 
 func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	resp, err := client.ResolveIdentifier(tb.ctx, "Bob@Example.org", false)
@@ -1650,6 +1671,7 @@ func TestBridgeResolveIdentifierCreatesAccountScopedPortal(t *testing.T) {
 }
 
 func TestBridgeStartChatCommandInvitesOwnerToCreatedRoom(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	tb.bridge.Commands = commands.NewProcessor(tb.bridge)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -1698,6 +1720,7 @@ func TestBridgeStartChatCommandInvitesOwnerToCreatedRoom(t *testing.T) {
 }
 
 func TestBridgeStartChatRepairsMissingOwnerInvite(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("bob@example.org")
@@ -1737,6 +1760,7 @@ func TestBridgeStartChatRepairsMissingOwnerInvite(t *testing.T) {
 }
 
 func TestBridgeEnsurePortalOwnerInviteIsIdempotent(t *testing.T) {
+	parallelTest(t)
 	for _, membership := range []event.Membership{event.MembershipInvite, event.MembershipJoin} {
 		t.Run(string(membership), func(t *testing.T) {
 			tb := newTestBridge(t, nil)
@@ -1767,6 +1791,7 @@ func TestBridgeEnsurePortalOwnerInviteIsIdempotent(t *testing.T) {
 }
 
 func TestBridgeDeleteChatCleansOnlyThatPortal(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
@@ -1805,6 +1830,7 @@ func TestBridgeDeleteChatCleansOnlyThatPortal(t *testing.T) {
 }
 
 func TestBridgeInboundAttachmentDownloadsAndUploadsToMatrix(t *testing.T) {
+	parallelTest(t)
 	content := networkIconPNG
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
@@ -1854,6 +1880,7 @@ func TestBridgeInboundAttachmentDownloadsAndUploadsToMatrix(t *testing.T) {
 }
 
 func TestBridgeGroupPresenceCreatesPortalAndAppliesIdentityPolicy(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -1916,6 +1943,7 @@ func TestBridgeGroupPresenceCreatesPortalAndAppliesIdentityPolicy(t *testing.T) 
 }
 
 func TestBridgeMUCSubjectAndAvatarReachMatrix(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -1969,6 +1997,7 @@ func TestBridgeMUCSubjectAndAvatarReachMatrix(t *testing.T) {
 }
 
 func TestBridgeMatrixInviteHandlingPersistsAndRejects(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -2021,6 +2050,7 @@ func TestBridgeMatrixInviteHandlingPersistsAndRejects(t *testing.T) {
 }
 
 func TestBridgeOutboundMessageCompletesThroughEngineWithoutDuplicate(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2107,6 +2137,7 @@ func TestBridgeOutboundMessageCompletesThroughEngineWithoutDuplicate(t *testing.
 }
 
 func TestBridgeSmallLifecycleAndMetadataHelpers(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 
@@ -2160,6 +2191,7 @@ func TestBridgeSmallLifecycleAndMetadataHelpers(t *testing.T) {
 }
 
 func TestBridgeMatrixMediaAndAvatarErrorPaths(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2257,6 +2289,7 @@ func TestBridgeMatrixMediaAndAvatarErrorPaths(t *testing.T) {
 }
 
 func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2324,6 +2357,7 @@ func TestBridgeAutomaticHistorySyncCreatesRecentConversation(t *testing.T) {
 }
 
 func TestBridgeFetchMessagesEarlyReturnsAndCursorlessForward(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -2349,6 +2383,7 @@ func TestBridgeFetchMessagesEarlyReturnsAndCursorlessForward(t *testing.T) {
 }
 
 func TestBridgeBackfillFetchesMAMPageAndStoresCursor(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2441,17 +2476,28 @@ func mustJSON(t *testing.T, value any) []byte {
 
 func waitForCondition(t *testing.T, timeout time.Duration, check func() bool, what string) {
 	t.Helper()
+	// Leave generous headroom for the race detector and loaded CI runners.
+	if timeout < 10*time.Second {
+		timeout = 10 * time.Second
+	}
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	delay := time.Millisecond
+	for {
 		if check() {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(delay)
+		if delay < 10*time.Millisecond {
+			delay *= 2
+		}
 	}
-	t.Fatalf("timed out waiting for %s", what)
 }
 
 func TestBridgeInboundGroupMessageNeverLeaksHiddenRealJID(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -2492,6 +2538,7 @@ func TestBridgeInboundGroupMessageNeverLeaksHiddenRealJID(t *testing.T) {
 }
 
 func TestBridgeMatrixReactionRemoveQueuesRemainingSet(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2563,6 +2610,7 @@ func TestBridgeMatrixReactionRemoveQueuesRemainingSet(t *testing.T) {
 }
 
 func TestBridgeSendFailureNoticePostedInChat(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2658,6 +2706,7 @@ func TestBridgeSendFailureNoticePostedInChat(t *testing.T) {
 }
 
 func TestBridgeIgnoresUnsupportedRetractionOutcome(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2692,6 +2741,7 @@ func TestBridgeIgnoresUnsupportedRetractionOutcome(t *testing.T) {
 }
 
 func TestBridgeStillShowsUnsupportedEditFailure(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2734,6 +2784,7 @@ func TestBridgeStillShowsUnsupportedEditFailure(t *testing.T) {
 }
 
 func TestSendFailureNoticeWording(t *testing.T) {
+	parallelTest(t)
 	uncertain := sendFailureNoticeBodyForLanguage("en", reliability.JobUncertain, errors.New("ambiguous"))
 	if !strings.Contains(uncertain, "Could not confirm whether the message was sent") {
 		t.Fatalf("uncertain notice = %q", uncertain)
@@ -2749,6 +2800,7 @@ func TestSendFailureNoticeWording(t *testing.T) {
 }
 
 func TestResolveReceiptTargetScopedToTargetSender(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -2792,5 +2844,26 @@ func TestResolveReceiptTargetScopedToTargetSender(t *testing.T) {
 	target, err = client.resolveReceiptTarget(tb.ctx, &missing)
 	if err != nil || target != "" {
 		t.Fatalf("unknown receipt target = %q, %v", target, err)
+	}
+}
+
+func TestInboundTypingForUnknownContactDoesNotCreatePortal(t *testing.T) {
+	parallelTest(t)
+	tb := newTestBridge(t, nil)
+	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
+	client.loggedIn.Store(true)
+	peer := identity.MustParseJID("stranger@example.org")
+	if err := client.HandleTyping(tb.ctx, &messaging.Event{
+		Kind: messaging.EventTyping, Account: client.Account, Chat: messaging.DirectChat(peer),
+		Sender: peer, Typing: true, Timestamp: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	portal, err := tb.bridge.GetExistingPortalByKey(tb.ctx, portalKey(client.UserLogin.ID, messaging.DirectChat(peer)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if portal != nil {
+		t.Fatalf("typing created portal %#v", portal)
 	}
 }

@@ -62,6 +62,7 @@ func waitReactionRedactions(t *testing.T, tb *testBridge, count int) []recordedM
 }
 
 func TestFailedMatrixReactionDeadIsRedactedAndRowRemoved(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -123,6 +124,7 @@ func TestFailedMatrixReactionDeadIsRedactedAndRowRemoved(t *testing.T) {
 }
 
 func TestFailedMatrixReactionBlockedIsRedacted(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -143,6 +145,7 @@ func TestFailedMatrixReactionBlockedIsRedacted(t *testing.T) {
 }
 
 func TestFailedMatrixReactionKeepsNewerRowForSameEmoji(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -172,6 +175,7 @@ func TestFailedMatrixReactionKeepsNewerRowForSameEmoji(t *testing.T) {
 }
 
 func TestFailedMatrixReactionUncertainIsNotRedacted(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -196,6 +200,7 @@ func TestFailedMatrixReactionUncertainIsNotRedacted(t *testing.T) {
 }
 
 func TestFailedMatrixReactionRemoveIsNotRedacted(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -221,6 +226,7 @@ func TestFailedMatrixReactionRemoveIsNotRedacted(t *testing.T) {
 }
 
 func TestFailedReactionRedactionRetriesAndFallsBackToBot(t *testing.T) {
+	parallelTest(t)
 	t.Run("retries user intent", func(t *testing.T) {
 		tb := newTestBridge(t, nil)
 		client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
@@ -256,6 +262,7 @@ func TestFailedReactionRedactionRetriesAndFallsBackToBot(t *testing.T) {
 }
 
 func TestHandleMatrixReactionEnqueueFailureRedactsReaction(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")

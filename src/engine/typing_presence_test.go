@@ -18,6 +18,7 @@ func waitConnected(t *testing.T, e *Engine) {
 }
 
 func TestOutboundTypingIsEphemeralAndUsesChatState(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, store := newTestEngine(conn)
 	chat := messaging.DirectChat(peer)
@@ -68,6 +69,7 @@ func TestOutboundTypingIsEphemeralAndUsesChatState(t *testing.T) {
 }
 
 func TestInboundTypingDoesNotCreateMessageEvent(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -90,6 +92,7 @@ func TestInboundTypingDoesNotCreateMessageEvent(t *testing.T) {
 }
 
 func TestInboundBodyWithChatStateDeliversBoth(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -109,6 +112,7 @@ func TestInboundBodyWithChatStateDeliversBoth(t *testing.T) {
 }
 
 func TestRosterPresenceTracksAvailability(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -130,6 +134,7 @@ func TestRosterPresenceTracksAvailability(t *testing.T) {
 }
 
 func TestDiscoInfoAdvertisesChatStates(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -184,6 +189,7 @@ func parseWire(t *testing.T, raw string) *xmppwire.Element {
 }
 
 func TestTypingCoalescesLatestStateAndClearsOnDisconnect(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	chat := messaging.DirectChat(peer)
@@ -210,6 +216,7 @@ func TestTypingCoalescesLatestStateAndClearsOnDisconnect(t *testing.T) {
 }
 
 func TestRosterPresenceForwardsTransitionsAndForget(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, sink, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -260,6 +267,7 @@ func TestRosterPresenceForwardsTransitionsAndForget(t *testing.T) {
 }
 
 func TestOwnPresenceUpdatesUseAvailableAwayStanza(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	cancel, _ := startEngine(t, e)
@@ -290,6 +298,7 @@ func TestOwnPresenceUpdatesUseAvailableAwayStanza(t *testing.T) {
 }
 
 func TestOwnPresenceDesiredStateSurvivesOfflineUntilConnect(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	e.SetOwnPresence(presence.Options{Show: "away", Priority: 3})

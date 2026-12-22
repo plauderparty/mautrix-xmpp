@@ -99,6 +99,7 @@ func decodeNetworkIconRecord(t *testing.T, store *fakeNetworkIconStore) networkI
 }
 
 func TestNetworkIconEmbeddedAssetIsPNG(t *testing.T) {
+	parallelTest(t)
 	if len(networkIconPNG) == 0 {
 		t.Fatal("embedded network icon is empty")
 	}
@@ -116,6 +117,7 @@ func TestNetworkIconEmbeddedAssetIsPNG(t *testing.T) {
 }
 
 func TestNetworkIconUploadsOnceAndReconcilesOnEveryStartup(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon1"}
 	var setCalls int
@@ -181,6 +183,7 @@ func TestNetworkIconUploadsOnceAndReconcilesOnEveryStartup(t *testing.T) {
 }
 
 func TestNetworkIconReconcilesManagedBotAvatarOnEveryStartup(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon1"}
 	var setCalls int
@@ -213,6 +216,7 @@ func TestNetworkIconReconcilesManagedBotAvatarOnEveryStartup(t *testing.T) {
 }
 
 func TestNetworkIconRepairsOldSyncedMarkers(t *testing.T) {
+	parallelTest(t)
 	data := []byte("unchanged icon")
 	store := &fakeNetworkIconStore{}
 	raw, err := json.Marshal(map[string]any{
@@ -264,6 +268,7 @@ func TestNetworkIconRepairsOldSyncedMarkers(t *testing.T) {
 }
 
 func TestNetworkIconUpdatesManagedBotAvatarWhenContentChanges(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon1"}
 	var setURIs []id.ContentURIString
@@ -284,6 +289,7 @@ func TestNetworkIconUpdatesManagedBotAvatarWhenContentChanges(t *testing.T) {
 }
 
 func TestNetworkIconBotAvatarFailureRetriesWithoutReuploading(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon"}
 	setErr := errors.New("profile service unavailable")
@@ -316,6 +322,7 @@ func TestNetworkIconBotAvatarFailureRetriesWithoutReuploading(t *testing.T) {
 }
 
 func TestNetworkIconDoesNotOverwriteExplicitBotAvatar(t *testing.T) {
+	parallelTest(t)
 	data := []byte("unchanged icon")
 	store := &fakeNetworkIconStore{}
 	store.putRecord(t, networkIconRecord{
@@ -342,6 +349,7 @@ func TestNetworkIconDoesNotOverwriteExplicitBotAvatar(t *testing.T) {
 }
 
 func TestNetworkIconReusesPrepopulatedCache(t *testing.T) {
+	parallelTest(t)
 	data := []byte("unchanged icon")
 	store := &fakeNetworkIconStore{}
 	store.putRecord(t, networkIconRecord{
@@ -370,6 +378,7 @@ func TestNetworkIconReusesPrepopulatedCache(t *testing.T) {
 }
 
 func TestNetworkIconReuploadsWhenContentChanges(t *testing.T) {
+	parallelTest(t)
 	data1 := []byte("icon version 1")
 	data2 := []byte("icon version 2")
 	store := &fakeNetworkIconStore{}
@@ -425,6 +434,7 @@ func TestNetworkIconReuploadsWhenContentChanges(t *testing.T) {
 }
 
 func TestNetworkIconUploadFailureIsNonFatal(t *testing.T) {
+	parallelTest(t)
 	t.Run("no cached icon", func(t *testing.T) {
 		store := &fakeNetworkIconStore{}
 		uploader := &fakeNetworkIconUploader{err: errors.New("homeserver unavailable")}
@@ -478,6 +488,7 @@ func TestNetworkIconUploadFailureIsNonFatal(t *testing.T) {
 }
 
 func TestNetworkIconRejectsInvalidUploadURI(t *testing.T) {
+	parallelTest(t)
 	for _, result := range []id.ContentURIString{"", "https://example.org/icon.png", "mxc://example.org"} {
 		t.Run(string(result), func(t *testing.T) {
 			store := &fakeNetworkIconStore{}
@@ -503,6 +514,7 @@ func TestNetworkIconRejectsInvalidUploadURI(t *testing.T) {
 }
 
 func TestNetworkIconReplacesCorruptCache(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{value: "not-json", present: true}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/recovered"}
 	syncer := newTestNetworkIconSyncer(store, uploader, nil, nil)
@@ -519,6 +531,7 @@ func TestNetworkIconReplacesCorruptCache(t *testing.T) {
 }
 
 func TestNetworkIconSpaceSyncRetriesPartialFailure(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon"}
 	rooms := []id.RoomID{"!a:example.org", "!b:example.org"}
@@ -557,6 +570,7 @@ func TestNetworkIconSpaceSyncRetriesPartialFailure(t *testing.T) {
 }
 
 func TestNetworkIconSpaceListFailureRetries(t *testing.T) {
+	parallelTest(t)
 	store := &fakeNetworkIconStore{}
 	uploader := &fakeNetworkIconUploader{result: "mxc://example.org/icon"}
 	failList := true
@@ -603,6 +617,7 @@ func (m *fakeAvatarStateMatrix) GetStateEvent(context.Context, id.RoomID, event.
 }
 
 func TestNetworkIconChecksCurrentSpaceAvatarBeforeUpdating(t *testing.T) {
+	parallelTest(t)
 	icon := id.ContentURIString("mxc://example.org/icon")
 	raw, err := json.Marshal(event.RoomAvatarEventContent{URL: icon})
 	if err != nil {
@@ -641,6 +656,7 @@ func TestNetworkIconChecksCurrentSpaceAvatarBeforeUpdating(t *testing.T) {
 }
 
 func TestNetworkIconCacheConcurrentAccess(t *testing.T) {
+	parallelTest(t)
 	var connector Connector
 	var wg sync.WaitGroup
 	for range 4 {

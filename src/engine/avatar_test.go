@@ -239,6 +239,7 @@ func pngBytes() []byte {
 }
 
 func TestOwnAvatarPublishesVCardPEPAndPresenceAndClears(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := newTestContactStore()
 	srv := &fakeAvatarServer{}
@@ -319,6 +320,7 @@ func newTestEngineWithStore(conn Connection, store Store) (*Engine, *fakeDialer,
 }
 
 func TestContactAvatarFromPresenceVCardAndRemoval(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := newTestContactStore()
 	store.addAccepted(peer)
@@ -368,6 +370,7 @@ func TestContactAvatarFromPresenceVCardAndRemoval(t *testing.T) {
 }
 
 func TestContactAvatarPEPInitialAndEvent(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := newTestContactStore()
 	store.addAccepted(peer)
@@ -412,6 +415,7 @@ func TestContactAvatarPEPInitialAndEvent(t *testing.T) {
 }
 
 func TestOwnAvatarExternalChangeNotifiesWithoutOverwritingDesired(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := newTestContactStore()
 	srv := &fakeAvatarServer{}
@@ -457,6 +461,7 @@ func TestOwnAvatarExternalChangeNotifiesWithoutOverwritingDesired(t *testing.T) 
 }
 
 func TestFetchAvatarDoesNotClearOnSourceError(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	store := newTestContactStore()
 	store.addAccepted(peer)
@@ -480,6 +485,7 @@ func TestFetchAvatarDoesNotClearOnSourceError(t *testing.T) {
 }
 
 func TestDiscoInfoAnswersCapsNodeAndUnknownNode(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	e, _, _, _ := newTestEngine(conn)
 	startEngine(t, e)
@@ -528,6 +534,7 @@ func TestDiscoInfoAnswersCapsNodeAndUnknownNode(t *testing.T) {
 }
 
 func TestContactAvatarPEPURLFallback(t *testing.T) {
+	parallelTest(t)
 	data := pngBytes()
 	httpAvatar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/avatar.png" {

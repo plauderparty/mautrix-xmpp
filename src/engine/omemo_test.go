@@ -583,14 +583,11 @@ func newOMEMOTestEngine(t *testing.T, account identity.JID, conns ...Connection)
 
 func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	// Leave generous headroom for the race detector and loaded CI runners.
+	if timeout < 15*time.Second {
+		timeout = 15 * time.Second
 	}
-	t.Fatalf("timed out waiting for %s", what)
+	waitUntil(t, timeout, what, cond)
 }
 
 func clearOMEMO2DeviceLists(server *omemoTestServer, jids ...identity.JID) {
@@ -617,6 +614,7 @@ func publishedLegacyBundleXML(t *testing.T, server *omemoTestServer, jid identit
 }
 
 func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
 	server.setSupported(peer.String(), false)
@@ -687,6 +685,7 @@ func TestOMEMODefaultEnablePublishesAndUnsupportedDisablesOnce(t *testing.T) {
 }
 
 func TestOMEMOSetupAllowsServerWithoutAccessOpenAdvertisement(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
 	server.mu.Lock()
@@ -713,6 +712,7 @@ func TestOMEMOSetupAllowsServerWithoutAccessOpenAdvertisement(t *testing.T) {
 }
 
 func TestOMEMOSetupRejectsMissingRequiredPEPFeature(t *testing.T) {
+	parallelTest(t)
 	for _, required := range omemoRequiredPEPFeatures {
 		name := strings.TrimPrefix(required, "http://jabber.org/protocol/pubsub#")
 		t.Run(name, func(t *testing.T) {
@@ -740,6 +740,7 @@ func TestOMEMOSetupRejectsMissingRequiredPEPFeature(t *testing.T) {
 }
 
 func TestOMEMOSetupAcceptsMissingIQSenderFromOwnServer(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
 	server.setOmitFrom(account.String(), true)
@@ -781,6 +782,7 @@ func encryptedTriggerStanza(namespace, id string) *xmppwire.Element {
 }
 
 func TestOMEMOAutoRecoveryOnInboundOMEMO(t *testing.T) {
+	parallelTest(t)
 	for _, tc := range []struct {
 		name      string
 		namespace string
@@ -830,6 +832,7 @@ func TestOMEMOAutoRecoveryOnInboundOMEMO(t *testing.T) {
 }
 
 func TestOMEMOAutoRecoveryRunsOncePerFailureGeneration(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), false)
 	conn := newOMEMOTestConn(server, account.String())
@@ -873,6 +876,7 @@ func TestOMEMOAutoRecoveryRunsOncePerFailureGeneration(t *testing.T) {
 }
 
 func TestOMEMOAutoRecoverySkipsUserDisabledAndIntegrityFailures(t *testing.T) {
+	parallelTest(t)
 	tests := []struct {
 		name       string
 		desired    string
@@ -914,6 +918,7 @@ func TestOMEMOAutoRecoverySkipsUserDisabledAndIntegrityFailures(t *testing.T) {
 }
 
 func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1079,6 +1084,7 @@ func TestOMEMODirectMessageRoundTripAndTrust(t *testing.T) {
 }
 
 func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1213,6 +1219,7 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 }
 
 func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1266,6 +1273,7 @@ func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {
 }
 
 func TestOMEMOModernRetractionIsEncryptedAndDelivered(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1348,6 +1356,7 @@ func TestOMEMOModernRetractionIsEncryptedAndDelivered(t *testing.T) {
 }
 
 func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1464,6 +1473,7 @@ func TestOMEMOLegacyDuplicateDoesNotBecomePlaceholder(t *testing.T) {
 }
 
 func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -1546,6 +1556,7 @@ func TestOMEMOLegacyReplacementSessionRepublishesPreKeys(t *testing.T) {
 }
 
 func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
+	parallelTest(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	conn := newFakeConn()
 	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
@@ -1649,6 +1660,7 @@ func TestOMEMOCopiesNotForUsSkippedButLiveShowsPlaceholder(t *testing.T) {
 }
 
 func TestOMEMODisabledStateSurvivesReconnectWithoutSecondNotice(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(peer.String(), false)
 	conn1 := newOMEMOTestConn(server, peer.String())
@@ -1686,6 +1698,7 @@ func TestOMEMODisabledStateSurvivesReconnectWithoutSecondNotice(t *testing.T) {
 }
 
 func TestOMEMOIntegrityFailureDisablesWithoutRegenerating(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	conn := newOMEMOTestConn(server, account.String())
 	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
@@ -1730,6 +1743,7 @@ func TestOMEMOIntegrityFailureDisablesWithoutRegenerating(t *testing.T) {
 }
 
 func TestOMEMOPendingSetupNeverFallsBackToPlaintext(t *testing.T) {
+	parallelTest(t)
 	eng, store, _, _ := newOMEMOTestEngine(t, account)
 	if _, err := store.CreateOMEMOAccount(context.Background(), omemo.StoredAccount{
 		Account: account.String(), Desired: omemo.DesiredEnabled, Status: omemo.StatusPending, UpdatedAt: time.Now().UTC(),
@@ -1747,6 +1761,7 @@ func TestOMEMOPendingSetupNeverFallsBackToPlaintext(t *testing.T) {
 }
 
 func TestOMEMODisableAndReenableKeepsIdentity(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	conn := newOMEMOTestConn(server, account.String())
 	eng, store, sink, _ := newOMEMOTestEngine(t, account, conn)
@@ -1818,6 +1833,7 @@ func wrapTestPubSub(node string, payload *xmppwire.Element) *xmppwire.Element {
 }
 
 func TestOMEMONoticeRetriesAfterDeliveryFailure(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), false)
 	conn := newOMEMOTestConn(server, account.String())
@@ -1852,6 +1868,7 @@ func TestOMEMONoticeRetriesAfterDeliveryFailure(t *testing.T) {
 }
 
 func TestPreparedStanzaJSONPreservesWireXML(t *testing.T) {
+	parallelTest(t)
 	ev := &messaging.Event{
 		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
 		OriginID: "prepared-1", Kind: messaging.EventMessage, Body: "x", Timestamp: time.Now().UTC(),
@@ -1885,6 +1902,7 @@ func TestPreparedStanzaJSONPreservesWireXML(t *testing.T) {
 }
 
 func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	store := newTestOMEMOStore()
 	eng := New(Config{Account: account, OMEMOBox: testOMEMOBox(t)}, &fakeDialer{}, store, newSink(), zerolog.Nop())
@@ -1914,6 +1932,7 @@ func TestExplicitPlaintextChatOverridesAutomaticOMEMO(t *testing.T) {
 }
 
 func TestOMEMOOwnOtherDevicesAreAutoTrusted(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
@@ -2014,6 +2033,7 @@ func TestOMEMOOwnOtherDevicesAreAutoTrusted(t *testing.T) {
 }
 
 func TestOMEMOLegacyOwnOtherDeviceIsAutoTrusted(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
@@ -2113,6 +2133,7 @@ func TestOMEMOLegacyOwnOtherDeviceIsAutoTrusted(t *testing.T) {
 }
 
 func TestApplyOMEMOTrustDecisionsIsAtomic(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
@@ -2204,6 +2225,7 @@ func TestApplyOMEMOTrustDecisionsIsAtomic(t *testing.T) {
 }
 
 func TestOMEMODeviceListCacheAvoidsRepeatedPEPFetches(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	server.setSupported(account.String(), true)
@@ -2292,6 +2314,7 @@ func addPeerSecondLegacyOMEMODevice(t *testing.T, server *omemoTestServer, peerJ
 }
 
 func TestOMEMOPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
@@ -2365,6 +2388,7 @@ func TestOMEMOPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
 }
 
 func TestOMEMOLegacyPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
@@ -2431,6 +2455,7 @@ func TestOMEMOLegacyPartialTrustSendsOnlyToTrustedPeerDevices(t *testing.T) {
 }
 
 func TestOMEMOLegacyReplyMetadataOutsideEncryption(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -2538,6 +2563,7 @@ func TestOMEMOLegacyReplyMetadataOutsideEncryption(t *testing.T) {
 }
 
 func TestApplyOuterReplyMetadataPrefersAuthenticatedReply(t *testing.T) {
+	parallelTest(t)
 	inner, err := xmppwire.ParseXML([]byte(`<message xmlns="jabber:client" from="peer@example.org" to="me@example.com"><encrypted xmlns="eu.siacs.conversations.axolotl"/><reply xmlns="urn:xmpp:reply:0" to="me@example.com" id="outer-target"/><fallback xmlns="urn:xmpp:fallback:0" for="urn:xmpp:reply:0"><body start="0" end="2"/></fallback></message>`))
 	if err != nil {
 		t.Fatal(err)

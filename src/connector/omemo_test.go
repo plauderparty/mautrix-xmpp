@@ -18,6 +18,7 @@ import (
 )
 
 func TestOMEMOStatusFormatting(t *testing.T) {
+	parallelTest(t)
 	now := time.Unix(1_700_000_000, 0).UTC()
 	active := formatOMEMOStatusLineForLanguage("en", engine.OMEMOStatus{
 		Account: "alice@example.org", Status: omemo.StatusActive, DeviceID: 42,
@@ -48,6 +49,7 @@ func TestOMEMOStatusFormatting(t *testing.T) {
 }
 
 func TestOMEMONoticeContentAndIdempotencyKey(t *testing.T) {
+	parallelTest(t)
 	rec := &omemo.StoredAccount{Reason: omemo.ReasonSetupFailed, Generation: 3}
 	body := omemoNoticeBodyForLanguage("en", "alice@example.org", rec, "!bridge")
 	for _, want := range []string{"alice@example.org", "!bridge omemo status", "!bridge omemo enable alice@example.org", "will not be decrypted", "plaintext"} {
@@ -74,6 +76,7 @@ func TestOMEMONoticeContentAndIdempotencyKey(t *testing.T) {
 }
 
 func TestOMEMOChatEnabledNoticeDeliveredLocallyInDM(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -157,6 +160,7 @@ func TestOMEMOChatEnabledNoticeDeliveredLocallyInDM(t *testing.T) {
 }
 
 func TestOMEMODeviceArgsValidation(t *testing.T) {
+	parallelTest(t)
 	jid, id, ok := omemoDeviceArgs([]string{"peer@example.org", "123"})
 	if !ok || jid != "peer@example.org" || id != 123 {
 		t.Fatalf("valid args = %q %d %v", jid, id, ok)
@@ -175,6 +179,7 @@ func TestOMEMODeviceArgsValidation(t *testing.T) {
 }
 
 func TestOMEMOChatModeParsing(t *testing.T) {
+	parallelTest(t)
 	for _, raw := range []string{"plaintext", "plain", "cleartext", "off"} {
 		if got, ok := parseOMEMOChatMode(raw); !ok || got != omemo.ChatPlaintext {
 			t.Fatalf("mode %q = %q, %v", raw, got, ok)
@@ -192,6 +197,7 @@ func TestOMEMOChatModeParsing(t *testing.T) {
 }
 
 func TestCleartextDowngradeMarkerIsVisibleWithoutFormatting(t *testing.T) {
+	parallelTest(t)
 	content := messageContentForLanguage("en", &messaging.Event{
 		Body: "hello", CleartextInEncrypted: true,
 	})

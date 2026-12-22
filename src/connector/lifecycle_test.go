@@ -37,6 +37,7 @@ func memberEvent(room id.RoomID, user, sender id.UserID, membership event.Member
 }
 
 func TestPersonalSpaceReinvitesOwnerAfterSelfLeave(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -67,6 +68,7 @@ func TestPersonalSpaceReinvitesOwnerAfterSelfLeave(t *testing.T) {
 }
 
 func TestRejectedPersonalSpaceInviteDoesNotLoop(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -100,6 +102,7 @@ func TestRejectedPersonalSpaceInviteDoesNotLoop(t *testing.T) {
 }
 
 func TestRemovingDirectChannelRevokesContactAndReopensRequest(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -145,6 +148,7 @@ func TestRemovingDirectChannelRevokesContactAndReopensRequest(t *testing.T) {
 }
 
 func TestLogoutCleanupDeletesChannelsThenSpace(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -189,6 +193,7 @@ func TestLogoutCleanupDeletesChannelsThenSpace(t *testing.T) {
 }
 
 func TestLogoutCleanupRetriesFailedMatrixDeletion(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -210,17 +215,18 @@ func TestLogoutCleanupRetriesFailedMatrixDeletion(t *testing.T) {
 	if err := client.enqueueLogoutCleanup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	waitForCondition(t, 3*time.Second, func() bool {
+		tb.matrix.mu.Lock()
+		defer tb.matrix.mu.Unlock()
+		return tb.matrix.deleteAttempts >= 1
+	}, "first failed logout cleanup attempt")
+	// The queued retry is due immediately in tests; wake the lifecycle worker
+	// explicitly instead of waiting for its periodic cleanup ticker.
+	tb.connector.wakeLifecycle()
+	waitForCondition(t, 3*time.Second, func() bool {
 		done, _ := tb.connector.Store.HasCleanupJob(context.Background(), string(login.ID))
-		if !done {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for retried logout cleanup")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return !done
+	}, "retried logout cleanup")
 	tb.matrix.mu.Lock()
 	deleted := append([]id.RoomID(nil), tb.matrix.deletedRooms...)
 	tb.matrix.mu.Unlock()
@@ -239,6 +245,7 @@ func TestLogoutCleanupRetriesFailedMatrixDeletion(t *testing.T) {
 }
 
 func TestAcceptingMessageRequestAlsoAcceptsXMPPContact(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "alice@example.org", "secret", "Alice")
 	login := client.UserLogin
@@ -262,6 +269,7 @@ func TestAcceptingMessageRequestAlsoAcceptsXMPPContact(t *testing.T) {
 }
 
 func TestStaleCleanupDoesNotDeleteRoomReusedByNewLogin(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "alice@example.org", "secret", "Alice")
 	login := client.UserLogin
@@ -304,6 +312,7 @@ func TestStaleCleanupDoesNotDeleteRoomReusedByNewLogin(t *testing.T) {
 }
 
 func TestReconciliationWaitsForQueuedMembershipEvents(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridgeWithOptions(t, nil, func(cfg *bridgeconfig.BridgeConfig) {
 		cfg.PersonalFilteringSpaces = true
 	})
@@ -334,5 +343,24 @@ func TestReconciliationWaitsForQueuedMembershipEvents(t *testing.T) {
 	st, _ = tb.connector.Store.GetSpace(tb.ctx, string(login.ID))
 	if st == nil || !st.Rejoin || st.InviteSent {
 		t.Fatalf("state after join then leave = %#v, want rejoin", st)
+	}
+}
+
+func TestLogoutCleanupRetryDelayBacksOffAndCaps(t *testing.T) {
+	parallelTest(t)
+	cases := map[int]time.Duration{
+		-1:  time.Second,
+		0:   time.Second,
+		1:   time.Second,
+		2:   2 * time.Second,
+		3:   4 * time.Second,
+		9:   256 * time.Second,
+		10:  5 * time.Minute,
+		100: 5 * time.Minute,
+	}
+	for attempt, want := range cases {
+		if got := cleanupRetryDelay(attempt); got != want {
+			t.Errorf("cleanupRetryDelay(%d) = %s, want %s", attempt, got, want)
+		}
 	}
 }

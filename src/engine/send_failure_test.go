@@ -9,6 +9,7 @@ import (
 )
 
 func TestClassifySendFailure(t *testing.T) {
+	parallelTest(t)
 	tests := []struct {
 		name string
 		err  error

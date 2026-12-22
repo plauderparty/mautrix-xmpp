@@ -91,6 +91,7 @@ func lastMatrixBody(t *testing.T, tb *testBridge, roomID id.RoomID) string {
 }
 
 func TestHelpNormalAndDevMenus(t *testing.T) {
+	parallelTest(t)
 	tb, user, now := setupHelpTestBridge(t, false)
 	eventCounter := 0
 	send := func(roomID id.RoomID, message string) {
@@ -147,6 +148,7 @@ func TestHelpNormalAndDevMenus(t *testing.T) {
 }
 
 func TestHelpCommandDetailsAndPrefixContexts(t *testing.T) {
+	parallelTest(t)
 	tb, user, now := setupHelpTestBridge(t, false)
 	eventCounter := 0
 	send := func(roomID id.RoomID, message string) {
@@ -206,6 +208,7 @@ func TestHelpCommandDetailsAndPrefixContexts(t *testing.T) {
 }
 
 func TestWelcomeMessageReplacedWithHelp(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	const upstreamWelcome = "Hello, I'm a XMPP bridge bot.\n\nUse `help` for help or `login` to log in.\n\nThis room has been marked as your management room."
 	_, err := tb.bridge.Bot.SendMessage(tb.ctx, "!management:test", event.EventMessage, &event.Content{
@@ -274,6 +277,7 @@ func (p *countingCommandProcessor) Count() int {
 }
 
 func TestCommandRateLimit(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	now := time.Unix(1700000000, 0)
 	tb.connector.commandNow = func() time.Time { return now }
@@ -324,6 +328,7 @@ func TestCommandRateLimit(t *testing.T) {
 }
 
 func TestDecisionCommandCatalogCoverage(t *testing.T) {
+	parallelTest(t)
 	seen := make(map[string]string)
 	for i := range helpCommands {
 		command := &helpCommands[i]

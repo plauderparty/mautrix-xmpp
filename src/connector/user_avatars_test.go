@@ -197,6 +197,7 @@ func (s *connectorAvatarServer) presenceHasHash(hash string) bool {
 }
 
 func TestMatrixProfileAvatarSyncsAllLoginsAndMatrixWins(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	matrixAvatar := connectorPNG(t)
 	secondMatrixAvatar, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
@@ -332,6 +333,7 @@ func newEngineForTest(tb *testBridge, client *XMPPClient, conn *testEngineConnec
 }
 
 func TestContactAvatarPresenceUpdatesGhostAndGetUserInfo(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	conn := newTestEngineConnection()
@@ -415,6 +417,7 @@ func roomAvatarEvents(tb *testBridge, roomID id.RoomID) []id.ContentURIString {
 }
 
 func TestDirectPortalRoomAvatarTracksPeerAvatar(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -462,6 +465,7 @@ func TestDirectPortalRoomAvatarTracksPeerAvatar(t *testing.T) {
 }
 
 func TestDirectChatCreationUsesPeerRoomAvatar(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -499,6 +503,7 @@ func TestDirectChatCreationUsesPeerRoomAvatar(t *testing.T) {
 }
 
 func TestDirectChatAvatarUnknownDoesNotClearExisting(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := &XMPPClient{
 		Account: identity.MustParseJID("me@example.com"),
@@ -521,6 +526,7 @@ func TestDirectChatAvatarUnknownDoesNotClearExisting(t *testing.T) {
 }
 
 func TestPeerAvatarUpdatesAllDirectPortalLogins(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	first := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	second := tb.createLogin("@alice:test", "other@example.com", "secret", "other")

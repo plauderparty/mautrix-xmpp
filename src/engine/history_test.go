@@ -177,6 +177,7 @@ func newHistoryEngine(conn *fakeConn, store *reliability.MemoryStore, sink *coll
 }
 
 func TestHistoryInitialSeedDiscoversRecentUsersAndCapsMessages(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	alice := "alice@example.org"
 	bob := "bob@example.org"
@@ -226,6 +227,7 @@ func TestHistoryInitialSeedDiscoversRecentUsersAndCapsMessages(t *testing.T) {
 }
 
 func TestHistoryReconnectImportsAllMessagesForKnownChats(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	alice := "alice@example.org"
 	records := []historyRecord{
@@ -266,6 +268,7 @@ func TestHistoryReconnectImportsAllMessagesForKnownChats(t *testing.T) {
 }
 
 func TestHistoryReconnectCapsNewConversationAtInitialLimit(t *testing.T) {
+	parallelTest(t)
 	ctx := context.Background()
 	alice := "alice@example.org"
 	bob := "bob@example.org"
@@ -330,6 +333,7 @@ func (s *presenceSink) HasDirectChat(_ context.Context, chat messaging.Chat) (bo
 }
 
 func TestHistoryRecentUsersAreOrderedByMostRecentContact(t *testing.T) {
+	parallelTest(t)
 	alice := "alice@example.org"
 	bob := "bob@example.org"
 	records := []historyRecord{
@@ -355,6 +359,7 @@ func TestHistoryRecentUsersAreOrderedByMostRecentContact(t *testing.T) {
 }
 
 func TestHistorySyncDisabledPerformsNoArchiveQueries(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	server := newArchiveServer(conn, []historyRecord{selfRecord("r1", "alice@example.org", "hello")})
 	sink := newSink()

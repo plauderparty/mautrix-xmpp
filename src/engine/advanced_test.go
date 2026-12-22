@@ -19,6 +19,7 @@ import (
 )
 
 func TestPrivateMessageResolutionFollowsOccupantNotNick(t *testing.T) {
+	parallelTest(t)
 	account := identity.MustParseJID("me@example.com")
 	room := identity.MustParseJID("room@conference.example.org")
 	e := New(Config{Account: account}, nil, nil, nil, testLogger())
@@ -44,6 +45,7 @@ func TestPrivateMessageResolutionFollowsOccupantNotNick(t *testing.T) {
 }
 
 func TestRoomConfigSubmissionAndPrivacyVerification(t *testing.T) {
+	parallelTest(t)
 	form := &xmppwire.DataForm{Type: "form", Fields: []xmppwire.DataField{
 		{Var: "FORM_TYPE", Type: "hidden", Values: []string{formRoomConfig}},
 		{Var: fieldPublic, Type: "boolean", Values: []string{"1"}},
@@ -74,6 +76,7 @@ func TestRoomConfigSubmissionAndPrivacyVerification(t *testing.T) {
 }
 
 func TestCapabilitiesAreScopedAndExpire(t *testing.T) {
+	parallelTest(t)
 	now := time.Unix(100, 0).UTC()
 	table := capabilities.NewTable(func() time.Time { return now })
 	room := identity.MustParseJID("room@conference.example.org")
@@ -97,6 +100,7 @@ func TestCapabilitiesAreScopedAndExpire(t *testing.T) {
 }
 
 func TestInvitationPasswordIsEncryptedBeforeSpool(t *testing.T) {
+	parallelTest(t)
 	box, err := testBox()
 	if err != nil {
 		t.Fatal(err)
@@ -131,6 +135,7 @@ func testBox() (*security.Box, error) {
 }
 
 func TestIncomingInviteIsSpooledWithSealedPassword(t *testing.T) {
+	parallelTest(t)
 	box, err := testBox()
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +168,7 @@ func TestIncomingInviteIsSpooledWithSealedPassword(t *testing.T) {
 }
 
 func TestIncomingDirectInviteIsSpooled(t *testing.T) {
+	parallelTest(t)
 	box, err := testBox()
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +200,7 @@ func TestIncomingDirectInviteIsSpooled(t *testing.T) {
 }
 
 func TestCreateMUCVerifiesConfiguration(t *testing.T) {
+	parallelTest(t)
 	conn := newFakeConn()
 	dialer := &fakeDialer{conns: []Connection{conn}}
 	e := New(Config{

@@ -12,6 +12,7 @@ import (
 )
 
 func TestOMEMOAutoRecoveryDecryptsDeferredFirstMessage(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())
@@ -100,6 +101,7 @@ func TestOMEMOAutoRecoveryDecryptsDeferredFirstMessage(t *testing.T) {
 }
 
 func TestOMEMOPendingSetupDecryptsDeferredMessage(t *testing.T) {
+	parallelTest(t)
 	server := newOMEMOTestServer()
 	connA := newOMEMOTestConn(server, account.String())
 	connB := newOMEMOTestConn(server, peer.String())

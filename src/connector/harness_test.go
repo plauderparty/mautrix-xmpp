@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,18 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
 )
+
+// parallelTest bounds the number of bridge test harnesses running at once.
+// Each harness owns a SQLite database and background workers, so unlimited
+// parallelism can exhaust file descriptors even when CPU is available.
+func parallelTest(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	testSlots <- struct{}{}
+	t.Cleanup(func() { <-testSlots })
+}
+
+var testSlots = make(chan struct{}, max(1, min(runtime.GOMAXPROCS(0), 8)))
 
 type recordedMatrixEvent struct {
 	RoomID   id.RoomID
@@ -644,6 +657,17 @@ func newTestBridgeWithOptions(t *testing.T, modify func(*Config), modifyBridge f
 		cancel()
 		t.Fatalf("framework schema upgrade failed: %v", err)
 	}
+	// Retry behavior is exercised by the tests, but production backoff delays
+	// are not part of what they verify. The delay calculations have dedicated
+	// unit tests below. Install the seams before starting workers.
+	conn.retryWait = func(ctx context.Context, _ time.Duration) error {
+		if ctx != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	conn.cleanupDelay = func(int) time.Duration { return 0 }
+	conn.rosterPresenceDelay = func(int) time.Duration { return time.Millisecond }
 	if err := conn.Start(ctx); err != nil {
 		cancel()
 		t.Fatalf("connector Start failed: %v", err)

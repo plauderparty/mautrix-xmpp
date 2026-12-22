@@ -19,6 +19,7 @@ import (
 )
 
 func TestBridgeInboundReplyResolvesTargetAndStripsFallback(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -84,6 +85,7 @@ func TestBridgeInboundReplyResolvesTargetAndStripsFallback(t *testing.T) {
 }
 
 func TestBridgeInboundReplyWithoutTargetKeepsFallbackQuote(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -124,6 +126,7 @@ func TestBridgeInboundReplyWithoutTargetKeepsFallbackQuote(t *testing.T) {
 }
 
 func TestBridgeMatrixReplyUsesOriginIDAuthorAndTrimsMatrixFallback(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	peer := identity.MustParseJID("peer@example.org")
@@ -183,6 +186,7 @@ func TestBridgeMatrixReplyUsesOriginIDAuthorAndTrimsMatrixFallback(t *testing.T)
 }
 
 func TestBridgeMatrixReplyToGroupUsesRoomStanzaID(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -246,6 +250,7 @@ func TestBridgeMatrixReplyToGroupUsesRoomStanzaID(t *testing.T) {
 }
 
 func TestBridgeSuppressedEchoStoresGroupStanzaIDForMatrixReplies(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")
@@ -339,6 +344,7 @@ func TestBridgeSuppressedEchoStoresGroupStanzaIDForMatrixReplies(t *testing.T) {
 }
 
 func TestBridgeMetadataCopyAndReplyTargetFallbacks(t *testing.T) {
+	parallelTest(t)
 	meta := &MessageMetadata{RemoteID: "raw", OriginID: "origin", StanzaIDs: []messaging.StanzaID{{By: "room@conference.example.org", ID: "s1"}}, AuthorJID: "peer@example.org"}
 	copied := &MessageMetadata{}
 	copied.CopyFrom(meta)
@@ -365,6 +371,7 @@ func TestBridgeMetadataCopyAndReplyTargetFallbacks(t *testing.T) {
 }
 
 func TestBridgeInboundGroupReplyUsesAuthorOccupantOverCollidingRawID(t *testing.T) {
+	parallelTest(t)
 	tb := newTestBridge(t, nil)
 	client := tb.createLogin("@alice:test", "me@example.com", "secret", "me")
 	room := identity.MustParseJID("room@conference.example.org")

@@ -88,6 +88,7 @@ func sentTypes(conn *fakeConn) []string {
 }
 
 func TestSubscriptionFromBlockedContactIsDiscarded(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -104,6 +105,7 @@ func TestSubscriptionFromBlockedContactIsDiscarded(t *testing.T) {
 }
 
 func TestSubscriptionFromUnknownContactIsNotAutoAccepted(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -126,6 +128,7 @@ func TestSubscriptionFromUnknownContactIsNotAutoAccepted(t *testing.T) {
 }
 
 func TestContactRemovalRevokesRosterAndRequiresFreshSubscription(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -159,6 +162,7 @@ func TestContactRemovalRevokesRosterAndRequiresFreshSubscription(t *testing.T) {
 }
 
 func TestAcceptedContactApprovesSubscriptionWithoutRosterAdd(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -185,6 +189,7 @@ func (s *contactRemovalSink) HandleContactRemoved(_ context.Context, jid identit
 }
 
 func TestExternalRosterRemovalResetsAcceptedContactAndNotifiesSink(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -210,6 +215,7 @@ func TestExternalRosterRemovalResetsAcceptedContactAndNotifiesSink(t *testing.T)
 }
 
 func TestRosterPushSenderMustBeAbsentOrExactBareAccount(t *testing.T) {
+	parallelTest(t)
 	eng := newContactTestEngine(t, newContactMemoryStore(), newFakeConn())
 	if !eng.validRosterSender("") {
 		t.Fatal("missing roster-push sender was rejected")
@@ -231,6 +237,7 @@ func TestRosterPushSenderMustBeAbsentOrExactBareAccount(t *testing.T) {
 }
 
 func TestUnauthorizedRosterPushIsNotAppliedAndUsesServiceUnavailable(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -269,6 +276,7 @@ func (s *contactRequestSink) HandleContactSubscriptionRequest(_ context.Context,
 }
 
 func TestIncomingSubscriptionRequestIsSurfacedOnce(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -302,6 +310,7 @@ func (s *contactNameSink) HandleContactName(_ context.Context, jid identity.JID,
 }
 
 func TestRosterPushStoresNameAndNotifiesOnlyOnChange(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)
@@ -355,6 +364,7 @@ func presenceWithNick(from, nickName string) *xmppwire.Element {
 }
 
 func TestPresenceAdvertisedNickUpdatesContactWithoutChangingOnOffline(t *testing.T) {
+	parallelTest(t)
 	store := newContactMemoryStore()
 	conn := newFakeConn()
 	eng := newContactTestEngine(t, store, conn)

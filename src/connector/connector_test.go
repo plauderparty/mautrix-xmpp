@@ -19,6 +19,7 @@ import (
 )
 
 func TestParsePortalID(t *testing.T) {
+	parallelTest(t)
 	dm, err := parsePortalID("dm:peer@example.org")
 	if err != nil || dm.Kind != messaging.ChatDirect || dm.Peer.String() != "peer@example.org" {
 		t.Fatalf("dm = %#v, %v", dm, err)
@@ -35,6 +36,7 @@ func TestParsePortalID(t *testing.T) {
 }
 
 func TestValidateLoginInput(t *testing.T) {
+	parallelTest(t)
 	jid, password, err := validateLoginInput(map[string]string{"jid": " Alice@Example.org ", "password": "secret"})
 	if err != nil || jid.String() != "alice@example.org" || password != "secret" {
 		t.Fatalf("valid input = %q, %q, %v", jid, password, err)
@@ -53,6 +55,7 @@ func TestValidateLoginInput(t *testing.T) {
 }
 
 func TestResolveLoginMUCNick(t *testing.T) {
+	parallelTest(t)
 	account := identity.MustParseJID("alice@example.org")
 	for input, want := range map[string]string{
 		"-":       "alice",
@@ -78,6 +81,7 @@ func TestResolveLoginMUCNick(t *testing.T) {
 }
 
 func TestConfigDurationAndValidation(t *testing.T) {
+	parallelTest(t)
 	var cfg Config
 	if err := yaml.Unmarshal([]byte("pending_timeout: 3s\nbackfill_count: 20\n"), &cfg); err != nil {
 		t.Fatal(err)
@@ -95,6 +99,7 @@ func TestConfigDurationAndValidation(t *testing.T) {
 }
 
 func TestHistorySyncConfigDefaultsAndOverrides(t *testing.T) {
+	parallelTest(t)
 	var cfg Config
 	if err := yaml.Unmarshal([]byte("backfill_count: 50\n"), &cfg); err != nil {
 		t.Fatal(err)
@@ -122,6 +127,7 @@ func TestHistorySyncConfigDefaultsAndOverrides(t *testing.T) {
 }
 
 func TestOriginIDIsIdempotentAndScoped(t *testing.T) {
+	parallelTest(t)
 	a := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
 	b := &XMPPClient{Account: identity.MustParseJID("other@example.com")}
 	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
@@ -135,6 +141,7 @@ func TestOriginIDIsIdempotentAndScoped(t *testing.T) {
 }
 
 func TestDirectChatMembersIncludeOwnerExactlyOnce(t *testing.T) {
+	parallelTest(t)
 	account := identity.MustParseJID("me@example.com")
 	client := &XMPPClient{
 		Account:   account,
@@ -179,6 +186,7 @@ func TestDirectChatMembersIncludeOwnerExactlyOnce(t *testing.T) {
 }
 
 func TestSenderIdentity(t *testing.T) {
+	parallelTest(t)
 	account := identity.MustParseJID("me@example.com")
 	client := &XMPPClient{
 		Account:   account,
@@ -217,6 +225,7 @@ func TestSenderIdentity(t *testing.T) {
 }
 
 func TestReactionSetOrderingIsDeterministic(t *testing.T) {
+	parallelTest(t)
 	set := map[string]string{"b": "🎉", "a": "👍", "c": "❤"}
 	got := sortedReactionValues(set)
 	want := []string{"👍", "🎉", "❤"}
@@ -234,6 +243,7 @@ func TestReactionSetOrderingIsDeterministic(t *testing.T) {
 }
 
 func TestMediaTypeMapping(t *testing.T) {
+	parallelTest(t)
 	for mime, want := range map[string]event.MessageType{
 		"image/png": event.MsgImage, "video/mp4": event.MsgVideo,
 		"audio/ogg": event.MsgAudio, "application/pdf": event.MsgFile,
@@ -245,6 +255,7 @@ func TestMediaTypeMapping(t *testing.T) {
 }
 
 func TestControlOriginIDDependsOnKindAndTargetEvent(t *testing.T) {
+	parallelTest(t)
 	client := &XMPPClient{Account: identity.MustParseJID("me@example.com")}
 	chat := messaging.DirectChat(identity.MustParseJID("peer@example.org"))
 	a := client.controlOriginID(chat, "edit", "$e1")
@@ -257,6 +268,7 @@ func TestControlOriginIDDependsOnKindAndTargetEvent(t *testing.T) {
 }
 
 func TestMessageContentFallback(t *testing.T) {
+	parallelTest(t)
 	ev := &messaging.Event{Unsupported: []string{"encrypted:urn:xmpp:omemo:2"}}
 	content := messageContentForLanguage("en", ev)
 	if content.Body == "" || content.MsgType != event.MsgText {
@@ -265,6 +277,7 @@ func TestMessageContentFallback(t *testing.T) {
 }
 
 func TestPrivateMessagePortalAndGhostStayRoomScoped(t *testing.T) {
+	parallelTest(t)
 	chat, err := parsePortalID("pm:room@conference.example.org/occupant%2Fone")
 	if err != nil {
 		t.Fatal(err)
@@ -292,6 +305,7 @@ func TestPrivateMessagePortalAndGhostStayRoomScoped(t *testing.T) {
 }
 
 func TestXMPPClientEngineAccessSynchronized(t *testing.T) {
+	parallelTest(t)
 	client := &XMPPClient{}
 	eng := engine.New(engine.Config{}, nil, nil, nil, zerolog.Nop())
 	var wg sync.WaitGroup
@@ -319,6 +333,7 @@ func TestXMPPClientEngineAccessSynchronized(t *testing.T) {
 }
 
 func TestFormattingSurvivesConnectorContentConversion(t *testing.T) {
+	parallelTest(t)
 	doc, err := formatting.Parse(`<strong>hi</strong> <a href="https://example.org">link</a>`)
 	if err != nil {
 		t.Fatal(err)

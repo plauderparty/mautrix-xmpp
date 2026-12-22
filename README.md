@@ -6,7 +6,7 @@
 
 # mautrix-xmpp
 
-A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): connect one or more XMPP accounts to Matrix.
+A Matrix–XMPP bridge built on [mautrix-go](https://github.com/mautrix/go): connect one or more XMPP accounts to Matrix.
 
 ## Features
 

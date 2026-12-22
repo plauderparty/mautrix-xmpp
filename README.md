@@ -1,7 +1,7 @@
 > [!WARNING]
 > This is currently in BETA-state and being tested. It seems to work reliable on our PlauderParty servers but is not being tested elsewhere.
 
-> [!INFO]
+> [IMPORTANT]
 > Made with AI - there will be bugs and things that may not be ideal. Help me improve it :)
 
 # mautrix-xmpp

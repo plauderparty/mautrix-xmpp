@@ -397,14 +397,18 @@ func TestPresenceAdvertisedNickUpdatesContactWithoutChangingOnOffline(t *testing
 	if rec.AdvertisedNick != "Advertised Alice" {
 		t.Fatalf("session reset cleared nickname: %#v", rec)
 	}
-	// An online presence that explicitly replaces the nickname clears it.
-	eng.handleRosterPresence(context.Background(), presenceWithNick(phone, ""))
+	// A status-only presence update does not repeat XEP-0172. It must keep the
+	// profile nickname instead of falling back to the bare JID.
+	withStatus := presenceWithNick(phone, "")
+	withStatus.Add(xmppwire.WithText(xmppwire.NSClient, "status", "Busy"))
+	eng.handleRosterPresence(context.Background(), withStatus)
 	rec, _ = store.GetContact(context.Background(), account, peer)
-	if rec.AdvertisedNick != "" {
-		t.Fatalf("online presence without nickname kept it: %#v", rec)
+	if rec.AdvertisedNick != "Advertised Alice" || rec.AdvertisedStatus != "Busy" {
+		t.Fatalf("status-only presence reset nickname: %#v", rec)
 	}
-	if len(sink.updates) != 2 || sink.updates[1].advertised != "" {
-		t.Fatalf("clearing updates = %#v", sink.updates)
+	if len(sink.updates) != 2 || sink.updates[1].advertised != "Advertised Alice" ||
+		sink.updates[1].status != "Busy" {
+		t.Fatalf("status updates = %#v", sink.updates)
 	}
 }
 
@@ -451,5 +455,13 @@ func TestPresenceStatusAndPEPNickUpdateContactProfile(t *testing.T) {
 	rec, _ = store.GetContact(context.Background(), account, peer)
 	if rec.AdvertisedStatus != "" {
 		t.Fatalf("cleared status = %#v", rec)
+	}
+	// A status update without an inline nickname keeps the last profile name.
+	statusOnly := presenceWithNick(phone, "")
+	statusOnly.Add(xmppwire.WithText(xmppwire.NSClient, "status", "In a meeting"))
+	eng.handleRosterPresence(context.Background(), statusOnly)
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedNick != "PEP Nick" || rec.AdvertisedStatus != "In a meeting" {
+		t.Fatalf("status-only update reset nickname: %#v", rec)
 	}
 }

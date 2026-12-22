@@ -239,9 +239,15 @@ func (e *Engine) handleUserNickPEPEvent(ctx context.Context, evt *xmppwire.UserN
 }
 
 func (e *Engine) observePresenceProfile(ctx context.Context, jid identity.JID, nickname, status string) {
-	nick := normalizeProfileText(nickname)
+	var nick *string
+	if value := normalizeProfileText(nickname); value != "" {
+		nick = &value
+	}
 	stat := normalizeProfileText(status)
-	e.updateAdvertisedProfile(ctx, jid.Bare(), &nick, &stat)
+	// Presence often omits XEP-0172 on status-only updates even though the
+	// account still has a nickname in its profile. Absence is not removal;
+	// explicit nick retractions or vCard/profile changes clear the hint.
+	e.updateAdvertisedProfile(ctx, jid.Bare(), nick, &stat)
 }
 
 func (e *Engine) ownProfileLoop(ctx context.Context, conn Connection) {

@@ -20,16 +20,44 @@ A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): con
 | Blocking | Local per-account blocking, optional XEP-0191 server sync and management-room notices. |
 | Localization | English and German bot copy; per-user language override with commands unchanged. |
 
-### Not supported
+### Protocol support
 
-- OMEMO in group chats.
-- Voice/video calls, polls and disappearing messages.
-- MIX.
-- XEP-0447/0448 stateless file sharing.
-- Direct XEP-0249 room invitations.
-- Complete MUC configuration sync beyond creation settings, name and topic.
-- Full XEP-0384 PEP subscriptions, heartbeats, opt-out and group encryption.
-- XEP-0198 resumption currently uses a non-compliant pre-auth flow and lacks counter wrap handling.
+The bridge implements the standards needed for a Matrix↔XMPP messaging bridge and refuses to claim features it cannot preserve faithfully. “Not feasible” means there is no interoperable standard or the bridge model cannot uphold the required guarantee. Standards not listed are not implemented. Detailed mappings and test references are in [docs/protocols.md](docs/protocols.md).
+
+| Standard | Status | Notes |
+| --- | --- | --- |
+| RFC 6120 (core, TLS, SASL, streams, IQ) | Supported | Bounded XML, verified TLS, SCRAM/PLAIN after TLS, stream errors; comments, PIs and directives rejected. |
+| RFC 6121 (stanzas, roster, presence) | Supported | Direct and group chat, subscriptions, roster and presence. |
+| RFC 7622 (JIDs) | Supported | Parsing, normalization and IDNA; DNS is handled by transport discovery. |
+| XEP-0030 (service discovery) | Supported | Server, room and component discovery with expiring cache entries. |
+| XEP-0115 (entity capabilities) | Partial | Own node and querying; no persistent global caps cache. |
+| XEP-0198 (stream management) | Supported | Acknowledgements, post-SASL resumption, bounded replay, expiry and 32-bit counter wrap. |
+| XEP-0199 (ping) | Supported | Server and client liveness checks. |
+| XEP-0280 / XEP-0297 (carbons / forwarding) | Supported | Live copies are deduplicated across carbon, MAM and direct delivery. |
+| XEP-0313 / XEP-0059 (MAM / RSM) | Partial | Bounded catch-up and pagination; missing RSM fields use conservative fallbacks. |
+| XEP-0359 (stanza IDs) | Supported | Archive, origin and stanza IDs are scoped and deduplicated. |
+| XEP-0184 / XEP-0333 (receipts / markers) | Supported | Best-effort delivery and read markers. |
+| XEP-0085 (chat states) | Supported | Typing indicators; ephemeral and never create portals. |
+| XEP-0308 (message correction) | Partial | Edits work in plaintext and OMEMO 2; legacy OMEMO cannot carry them and fails visibly. |
+| XEP-0424 / XEP-0444 / XEP-0461 (retraction / reaction / reply) | Partial | Full in plaintext and OMEMO 2; legacy OMEMO carries reactions/replies outside encryption and cannot retract. |
+| XEP-0426 / XEP-0428 / XEP-0334 (fallback / hints) | Partial | Bounded fallback and hint handling; unsupported markup retains text. |
+| XEP-0071 / XEP-0004 / XEP-0066 (XHTML / data forms / OOB) | Partial | Safe formatting subset and OOB media; unknown markup falls back to text. |
+| XEP-0045 (multi-user chat) | Partial | Join/leave, occupants, roles, name, topic and mediated invitations; full room configuration is not mapped. |
+| XEP-0249 (direct invitations) | Supported | Incoming invitations can be accepted or rejected in Matrix; XMPP defines no standard decline stanza for this format. |
+| XEP-0363 (HTTP upload) | Supported | Discovery, size limits, PUT headers from the slot and SSRF-safe validation. |
+| XEP-0191 (blocking) | Supported | Local enforcement, optional server list sync and reconnect reconciliation. |
+| XEP-0054 / XEP-0153 (vCard / vCard avatar) | Supported | Bounded passive images and hash-preserving presence updates. |
+| XEP-0084 / XEP-0163 (PEP user avatar) | Partial | Avatar data and metadata; pointer/third-party avatar extensions are not implemented. |
+| XEP-0486 (room avatars) | Partial | Experimental room avatar sync where the room exposes compatible metadata. |
+| XEP-0384 (OMEMO 2) | Partial | Direct chats, trust decisions and encrypted media; PEP subscriptions, heartbeats, opt-out and group encryption are planned. |
+| Legacy OMEMO 0.3 | Partial | Direct chats with transactional ratchet state; metadata restrictions listed above. |
+| XEP-0369 and related MIX standards | Planned | In scope when the room model can be represented without semantic loss. |
+| XEP-0447 / XEP-0448 (stateless file sharing) | Planned | In scope for interoperable media exchange. |
+| Voice/video calls (Jingle/XEP-0166 etc.) | Not feasible | Requires a media and signaling gateway, not messaging translation. |
+| Polls | Not feasible | No sufficiently interoperable XMPP standard maps polls faithfully to Matrix. |
+| Disappearing messages | Not feasible | Durable bridge queues and Matrix homeserver retention cannot uphold sender-controlled expiry end to end. |
+
+Multi-account isolation is per login/bare JID. One bridge process may own many users, accounts and chats, but each account must have only one active writer process.
 
 Protocol details and code/test references are in [docs/protocols.md](docs/protocols.md).
 

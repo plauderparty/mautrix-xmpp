@@ -2,7 +2,7 @@
 
 An XMPP MUC maps to one account-scoped Matrix room. Join with `!xmpp start-chat muc:<room>@<service>`, or create a room with `muc-new:<room>@<service>` (persistent, members-only, moderator-only JIDs and invitations allowed by default; `?public=true`, `?nick=<nick>`). Creation verifies status 201, submits/readbacks room config and refuses to adopt an existing room. Reconnects rejoin desired rooms; self-presence status 110 confirms joins and occupant presence received before it is buffered.
 
-**Invitations:** mediated XEP-0045 invitations create a Matrix invite from the inviter ghost; passwords stay encrypted while pending. Joining occurs only after Matrix acceptance; declining sends an XMPP decline. Incoming invitations are never auto-accepted. Direct (XEP-0249) invitations are not implemented.
+**Invitations:** mediated XEP-0045 invitations and direct XEP-0249 invitations create a Matrix invite from the inviter ghost; passwords stay encrypted while pending. Joining occurs only after Matrix acceptance; declining mediated invitations sends an XMPP decline, while XEP-0249 has no standard decline stanza. Incoming invitations are never auto-accepted.
 
 **Occupants and membership:** owner/admin/moderator/participant/visitor/outcast map to Matrix power levels; outcasts become bans. Self is the Matrix owner, not a ghost. Real JIDs identify ghosts only when disclosed and `allow_real_jid` is enabled; otherwise ghosts are room-scoped `muc:<room>/<occupant>`. Nick changes preserve other occupants (and produce a new anonymous identity where needed).
 
@@ -12,4 +12,4 @@ An XMPP MUC maps to one account-scoped Matrix room. Join with `!xmpp start-chat 
 
 ## Limits
 
-MUC history is fetched via MAM, not join history. Configuration sync is limited to creation settings and later name/topic; MIX and calls are unsupported. Two accounts joining one room create two Matrix rooms.
+MUC history is fetched via MAM, not join history. Configuration sync is limited to creation settings and later name/topic; MIX support is planned, calls are not feasible. Two accounts joining one room create two Matrix rooms.

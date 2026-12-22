@@ -4,4 +4,4 @@
 
 `src/xmpp/client` adapts Mellium: TLS before SASL, SCRAM/PLAIN, resource binding, stream I/O, XEP-0198 acknowledgements/resumption and liveness. Transport write failures after a write was attempted are ambiguous and never blindly retried; every written stanza uses unified sequence/persistence/serialization accounting. Resumable state is encrypted by the connector store.
 
-Archived/carbon wrappers are unwrapped and authenticated before identity/decryption decisions. Blocked traffic is filtered before decryption; MUC roster presence is buffered until self-presence 110. Current transport limits: pre-auth XEP-0198 resumption is not RFC-compliant (see [protocols](../../protocols.md)).
+Archived/carbon wrappers are unwrapped and authenticated before identity/decryption decisions. Blocked traffic is filtered before decryption; MUC roster presence is buffered until self-presence 110. Stream management is negotiated after SASL, and resumption occurs before resource binding as required by XEP-0198 (see [protocols](../../protocols.md)).

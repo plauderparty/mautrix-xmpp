@@ -6,10 +6,8 @@ Statuses:
 
 - **Supported** — implemented in both required directions where applicable and covered by tests.
 - **Partial** — useful interoperable subset; the limitation is explicit and the missing capability is not advertised.
-- **Planned** — in scope and feasible, but not implemented yet.
-- **Not feasible** — no interoperable standard or no way to preserve the required guarantee through a bridge.
 
-Standards not listed are not implemented. “Supported” does not imply support for every optional feature in the standard.
+Only standards implemented by the bridge appear in the tables below; transitive supporting protocols are listed explicitly rather than implied. “Supported” does not imply support for every optional feature in the standard.
 
 ## Core XMPP
 
@@ -22,6 +20,7 @@ Standards not listed are not implemented. “Supported” does not imply support
 | XEP-0115 (entity capabilities) | Partial | `wire/caps.go`, `engine/disco.go` | caps/disco tests | SHA-1 verification string and own node; no persistent global caps cache. |
 | XEP-0198 (stream management) | Supported | `src/xmpp/client` | resumption/SM tests | Acknowledgements, post-SASL resume before binding, bounded replay, expiry and 32-bit counter wrap. |
 | XEP-0199 (ping) | Supported | `src/xmpp/client`, `wire` | client liveness tests | — |
+| XEP-0203 (delayed delivery) | Supported | `src/xmpp/wire/parse.go` | message/MAM timestamp tests | Applies archive timestamps to normalized events without trusting arbitrary sender timestamps outside forwarded delays. |
 | XEP-0280 / XEP-0297 (carbons/forwarding) | Supported | `src/xmpp/wire/parse.go`, `src/engine` | conformance/carbon tests | Enable failure is non-fatal. |
 | XEP-0313 / XEP-0059 (MAM/RSM) | Partial | `src/xmpp/wire`, `src/engine/mam.go`, `history.go` | history/MAM tests | Bounded catch-up; missing RSM fields use conservative fallbacks. |
 
@@ -34,25 +33,18 @@ Standards not listed are not implemented. “Supported” does not imply support
 | XEP-0085 (chat states) | Supported | `wire/presence.go`, `engine/typing.go` | typing tests | Ephemeral. |
 | XEP-0308 (message correction) | Partial | `wire`, `engine`, `connector` | conformance/connector tests | Works in plaintext and OMEMO 2; legacy OMEMO cannot carry edits and fails visibly. |
 | XEP-0424 / XEP-0444 / XEP-0461 (retraction/reaction/reply) | Partial | `wire`, `engine`, `connector` | conformance/connector tests | Full in plaintext and OMEMO 2. Legacy OMEMO carries reply/reaction metadata outside encryption (authenticated OMEMO 2 inner reply wins) and cannot retract; unsupported outbound retractions end without wire output. Group replies need a room stanza-id and fall back best effort. |
-| XEP-0426 / XEP-0428 / XEP-0334 (fallback/hints) | Partial | `wire`, `features/formatting`, `engine`, `connector` | conformance tests | Bounded fallback and hint handling; unsupported markup retains text. |
+| XEP-0428 / XEP-0334 (fallback/hints) | Partial | `wire`, `features/formatting`, `engine`, `connector` | conformance tests | Bounded fallback and hint handling; unsupported markup retains text. |
+| XEP-0393 (message styling) | Supported | `features/formatting`, `wire/parse.go`, `wire/build.go` | formatting/wire tests | Strict non-Markdown block/span parser; outbound styling is emitted only when a round-trip verifies exact text and styles, otherwise XHTML-IM plus plain `<unstyled/>` text is preserved. |
 | XEP-0071 / XEP-0004 / XEP-0066 (XHTML/data forms/OOB) | Partial | `features/formatting`, `wire` | formatting/wire tests | Safe bounded subset; unknown markup keeps text; OOB media is supported. |
 | XEP-0045 (multi-user chat) | Partial | `features/groups`, `wire/muc.go`, `engine/muc.go`, `connector` | MUC conformance/connector tests | Join/leave, occupants, roles, name, topic and mediated invitations; complete room configuration is not mapped. |
+| XEP-0421 (MUC occupant identifiers) | Supported | `features/groups`, `wire/muc.go`, `wire/parse.go`, `engine/muc.go` | wire/engine MUC tests | Stable pseudonymous occupant IDs are used only after room disco confirms support, survive nick changes and reconnects, and migrate a late-discovered roster from fallback identities. |
 | XEP-0249 (direct invitations) | Supported | `wire/muc.go`, `engine/invites.go`, `connector/invites.go` | wire invite tests | Incoming invitations can be accepted or rejected locally. XEP-0249 has no standard decline stanza. |
 | XEP-0363 (HTTP upload) | Supported | `src/xmpp/wire/build.go`, `src/engine/upload.go` | upload tests | Header syntax, size and request-framing protections; FORM_TYPE required; discovery and SSRF-safe URL validation. |
 | XEP-0191 (blocking) | Supported | `features/blocking/xep0191`, `engine/blocking.go` | blocking tests | Local enforcement when unsupported; reconnect reconciliation. |
+| XEP-0172 (user nickname) | Supported | `features/presence/nick`, `engine/contacts.go` | nickname tests | Display hint only; roster names and Matrix profiles remain authoritative. |
+| XEP-0060 / XEP-0163 (PubSub / PEP) | Partial | `wire`, `engine/avatar.go`, `engine/omemo*.go` | PEP event tests | Private-node publish, item retrieval and event delivery used by avatars, OMEMO and room metadata; not a general-purpose PubSub client. |
 | XEP-0054 / XEP-0153 (vCard/vCard avatars) | Supported | `wire/avatar.go`, `engine/avatar.go`, `connector/user_avatars.go` | wire/engine/connector avatar tests | Passive PNG/JPEG/GIF/WebP ≤ 1 MiB; removal uses empty PHOTO/photo hash. |
-| XEP-0084 / XEP-0163 (user avatar/PEP) | Partial | `wire/avatar.go`, `engine/avatar.go`, `connector/user_avatars.go` | PEP metadata/data/event tests | Avatar data and metadata up to 1 MiB; data node or SSRF-safe metadata URL; no pointer/third-party extension support. |
+| XEP-0084 / XEP-0163 (user avatar/PEP) | Partial | `wire/avatar.go`, `engine/avatar.go`, `connector/user_avatars.go` | PEP metadata/data/event tests | Avatar data and metadata up to 1 MiB; data node or SSRF-safe metadata URL. |
 | XEP-0486 (room avatars) | Partial | `wire/avatar.go`, `engine/avatar.go`, `connector` | room avatar tests | Experimental where rooms expose compatible metadata. |
-| XEP-0384 / XEP-0420 / XEP-0454 (OMEMO 2, SCE, media) | Partial | `features/omemo`, `wire/omemo.go`, `engine/omemo*` | OMEMO/interop tests | Direct chats, trust, encrypted history and media; no PEP subscriptions, heartbeats, opt-out or group OMEMO yet. |
+| XEP-0384 / XEP-0420 / XEP-0454 (OMEMO 2, SCE, media) | Partial | `features/omemo`, `wire/omemo.go`, `engine/omemo*` | OMEMO/interop tests | Direct chats, trust, encrypted history and media. |
 | Legacy OMEMO 0.3 | Partial | `features/omemo/legacy.go`, `wire/legacy_omemo.go` | legacy/interop tests | Direct chats with transactional staged state; metadata limits above. |
-
-## Planned and not feasible
-
-| Standard/feature | Status | Rationale |
-| --- | --- | --- |
-| XEP-0369 and related MIX standards | Planned | In scope where the room model can be represented without semantic loss. |
-| XEP-0447 / XEP-0448 (stateless file sharing) | Planned | In scope for interoperable media exchange. |
-| XEP-0384 PEP subscriptions, heartbeats, opt-out and group encryption | Planned | Must be completed without weakening fail-closed trust and ratchet persistence. |
-| Voice/video calls (Jingle/XEP-0166 and related) | Not feasible | Requires a media and signaling gateway, not message translation. |
-| Polls | Not feasible | No sufficiently interoperable XMPP standard maps polls faithfully to Matrix. |
-| Disappearing messages | Not feasible | Durable bridge queues, retries and Matrix homeserver retention cannot preserve sender-controlled expiry end to end. |

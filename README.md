@@ -23,7 +23,7 @@ A Matrix–XMPP bridge built on [mautrix-go](https://github.com/maunium/go): con
 
 ### Protocol support
 
-The bridge implements the standards needed for a Matrix↔XMPP messaging bridge and refuses to claim features it cannot preserve faithfully. “Not feasible” means there is no interoperable standard or the bridge model cannot uphold the required guarantee. Standards not listed are not implemented. Detailed mappings and test references are in [docs/protocols.md](docs/protocols.md).
+The bridge implements the standards used for Matrix↔XMPP messaging. Supporting protocols such as PubSub/PEP, nicknames and delayed delivery are detailed in [docs/protocols.md](docs/protocols.md).
 
 | Standard | Status | Notes |
 | --- | --- | --- |
@@ -41,22 +41,19 @@ The bridge implements the standards needed for a Matrix↔XMPP messaging bridge 
 | XEP-0085 (chat states) | Supported | Typing indicators; ephemeral and never create portals. |
 | XEP-0308 (message correction) | Partial | Edits work in plaintext and OMEMO 2; legacy OMEMO cannot carry them and fails visibly. |
 | XEP-0424 / XEP-0444 / XEP-0461 (retraction / reaction / reply) | Partial | Full in plaintext and OMEMO 2; legacy OMEMO carries reactions/replies outside encryption and cannot retract. |
-| XEP-0426 / XEP-0428 / XEP-0334 (fallback / hints) | Partial | Bounded fallback and hint handling; unsupported markup retains text. |
+| XEP-0428 / XEP-0334 (fallback / hints) | Partial | Bounded fallback and hint handling; unsupported markup retains text. |
+| XEP-0393 (message styling) | Supported | Strict block/span styling; outbound styling is round-trip checked and otherwise falls back to plain text with XHTML. |
 | XEP-0071 / XEP-0004 / XEP-0066 (XHTML / data forms / OOB) | Partial | Safe formatting subset and OOB media; unknown markup falls back to text. |
 | XEP-0045 (multi-user chat) | Partial | Join/leave, occupants, roles, name, topic and mediated invitations; full room configuration is not mapped. |
+| XEP-0421 (MUC occupant identifiers) | Supported | Stable pseudonymous occupant IDs survive nick changes and reconnects when the room advertises support. |
 | XEP-0249 (direct invitations) | Supported | Incoming invitations can be accepted or rejected in Matrix; XMPP defines no standard decline stanza for this format. |
 | XEP-0363 (HTTP upload) | Supported | Discovery, size limits, PUT headers from the slot and SSRF-safe validation. |
 | XEP-0191 (blocking) | Supported | Local enforcement, optional server list sync and reconnect reconciliation. |
 | XEP-0054 / XEP-0153 (vCard / vCard avatar) | Supported | Bounded passive images and hash-preserving presence updates. |
-| XEP-0084 / XEP-0163 (PEP user avatar) | Partial | Avatar data and metadata; pointer/third-party avatar extensions are not implemented. |
+| XEP-0084 / XEP-0163 (PEP user avatar) | Partial | Avatar data and metadata. |
 | XEP-0486 (room avatars) | Partial | Experimental room avatar sync where the room exposes compatible metadata. |
-| XEP-0384 (OMEMO 2) | Partial | Direct chats, trust decisions and encrypted media; PEP subscriptions, heartbeats, opt-out and group encryption are planned. |
+| XEP-0384 (OMEMO 2) | Partial | Direct chats, trust decisions and encrypted media. |
 | Legacy OMEMO 0.3 | Partial | Direct chats with transactional ratchet state; metadata restrictions listed above. |
-| XEP-0369 and related MIX standards | Planned | In scope when the room model can be represented without semantic loss. |
-| XEP-0447 / XEP-0448 (stateless file sharing) | Planned | In scope for interoperable media exchange. |
-| Voice/video calls (Jingle/XEP-0166 etc.) | Not feasible | Requires a media and signaling gateway, not messaging translation. |
-| Polls | Not feasible | No sufficiently interoperable XMPP standard maps polls faithfully to Matrix. |
-| Disappearing messages | Not feasible | Durable bridge queues and Matrix homeserver retention cannot uphold sender-controlled expiry end to end. |
 
 Multi-account isolation is per login/bare JID. One bridge process may own many users, accounts and chats, but each account must have only one active writer process.
 

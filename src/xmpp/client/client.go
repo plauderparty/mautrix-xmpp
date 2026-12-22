@@ -42,6 +42,7 @@ const (
 	maxQueuedEventBytes = 8 << 20
 	maxUnackedStanzas   = 256
 	maxUnackedBytes     = 8 << 20
+	streamCounterMod    = uint64(1) << 32
 )
 
 // PresenceOptions is shared with the wire presence builder.
@@ -81,9 +82,9 @@ var _ xmppconn.Dialer = (*Dialer)(nil)
 func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Connection, error) {
 	conn, err := d.dial(ctx, account, true)
 	if err != nil && (errors.Is(err, errStreamResumeRejected) || errors.Is(err, errStreamResumeUnavailable)) && d.Store != nil {
-		// The old stream is gone or the server no longer offers pre-auth
-		// resumption. Discard its identifier and authenticate a fresh session;
-		// never authenticate on a half-resumed stream.
+		// The old stream is gone or the server no longer offers resumption.
+		// Discard its identifier and authenticate a fresh session; resumption
+		// must never fall through into binding a new resource.
 		if delErr := d.Store.DeleteResumableSession(ctx, account.Bare()); delErr != nil {
 			d.Log.Warn().Err(delErr).Msg("Failed to remove unusable resumable stream state")
 		}
@@ -92,15 +93,12 @@ func (d *Dialer) Dial(ctx context.Context, account identity.JID) (xmppconn.Conne
 	return conn, err
 }
 
-func (d *Dialer) authFeatures() []xmpp.StreamFeature {
-	return []xmpp.StreamFeature{
-		xmpp.SASL("", d.Creds.Password,
-			sasl.ScramSha256Plus, sasl.ScramSha256,
-			sasl.ScramSha1Plus, sasl.ScramSha1,
-			sasl.Plain,
-		),
-		xmpp.BindResource(),
-	}
+func (d *Dialer) saslFeature() xmpp.StreamFeature {
+	return xmpp.SASL("", d.Creds.Password,
+		sasl.ScramSha256Plus, sasl.ScramSha256,
+		sasl.ScramSha1Plus, sasl.ScramSha1,
+		sasl.Plain,
+	)
 }
 
 // prepareTLSConfig validates caller-supplied TLS policy and returns a safe
@@ -283,22 +281,15 @@ func (d *Dialer) dial(ctx context.Context, account identity.JID, allowResume boo
 	}
 	outcome := &resumeOutcome{}
 	startTLS := xmpp.StartTLS(tlsConfig)
-	negotiateStartTLS := startTLS.Negotiate
-	startTLS.Negotiate = func(ctx context.Context, session *xmpp.Session, data interface{}) (xmpp.SessionState, io.ReadWriter, error) {
-		mask, rw, err := negotiateStartTLS(ctx, session, data)
-		if err == nil && mask&xmpp.Secure == xmpp.Secure {
-			// A pre-TLS SM advertisement does not permit pre-auth resumption.
-			outcome.advertised = false
-		}
-		return mask, rw, err
-	}
-	features := []xmpp.StreamFeature{startTLS}
+	// XEP-0198 resumption is negotiated after SASL and before resource
+	// binding. When a resumable session exists, omit binding so a refused
+	// resume cannot fall through into a newly bound resource; Dial then
+	// discards the stale session and reconnects with a fresh stream.
+	features := []xmpp.StreamFeature{startTLS, d.saslFeature()}
 	if saved != nil {
-		// A resumable connection has exactly one path after TLS: resume the
-		// old stream. Refusal aborts this connection and Dial retries fresh.
 		features = append(features, resumptionFeature(saved, outcome))
 	} else {
-		features = append(features, d.authFeatures()...)
+		features = append(features, xmpp.BindResource())
 	}
 	negotiate := xmpp.NewNegotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
 		return xmpp.StreamConfig{Features: features}
@@ -852,11 +843,35 @@ func (c *connection) retransmitUnacked(ctx context.Context) error {
 	return nil
 }
 
+func wireStreamCounter(h uint64) string {
+	return strconv.FormatUint(h%streamCounterMod, 10)
+}
+
+// resolveStreamAck maps the 32-bit counter on the wire back to the local
+// monotonic counter. XEP-0198 counters wrap modulo 2^32, while the local
+// counter remains monotonic so persisted stream state cannot jump backwards.
+func resolveStreamAck(sent, wire uint64) (uint64, bool) {
+	if wire >= streamCounterMod {
+		return 0, false
+	}
+	candidate := (sent &^ (streamCounterMod - 1)) | wire
+	if candidate > sent {
+		if candidate < streamCounterMod {
+			return 0, false
+		}
+		candidate -= streamCounterMod
+	}
+	if sent-candidate >= streamCounterMod {
+		return 0, false
+	}
+	return candidate, true
+}
+
 func (c *connection) sendAcknowledgement(h uint64) error {
 	if !c.smActive() {
 		return nil
 	}
-	el := xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))
+	el := xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", wireStreamCounter(h))
 	return c.writeNonStanza(el)
 }
 
@@ -1345,7 +1360,7 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 				break
 			}
 		}
-		h, err := strconv.ParseUint(raw, 10, 64)
+		h, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil {
 			return fmt.Errorf("invalid stream acknowledgement counter")
 		}
@@ -1367,7 +1382,7 @@ func (c *connection) handleStreamManagement(reader xml.TokenReader, start *xml.S
 		if err := c.saveResumeState(h); err != nil {
 			return fmt.Errorf("persist stream handled count: %w", err)
 		}
-		if err := c.writeNonStanza(xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", fmt.Sprintf("%d", h))); err != nil {
+		if err := c.writeNonStanza(xmppwire.New(xmppwire.NSStreamManagement, "a").SetAttr("h", wireStreamCounter(h))); err != nil {
 			return err
 		}
 		return c.skipElement(reader, start)
@@ -1425,9 +1440,10 @@ func (c *connection) smUnackedSizeLocked() int {
 	return total
 }
 
-func (c *connection) applyOutboundAck(h uint64) bool {
+func (c *connection) applyOutboundAck(wireH uint64) bool {
 	c.smMu.Lock()
-	if h > c.smSent {
+	h, ok := resolveStreamAck(c.smSent, wireH)
+	if !ok {
 		c.smMu.Unlock()
 		return false
 	}

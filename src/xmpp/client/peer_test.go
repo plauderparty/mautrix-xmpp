@@ -43,7 +43,7 @@ type peerConfig struct {
 	offerStartTLS bool
 	directTLS     bool
 	offerSM       bool
-	omitPreAuthSM bool
+	omitSM        bool
 	failSMEnable  bool
 	autoAck       bool
 	answerPings   bool
@@ -266,27 +266,16 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 		}
 	}
 
-	var featureOrder []string
-	if s.cfg.offerSM && !s.cfg.omitPreAuthSM {
-		featureOrder = append(featureOrder, `<sm xmlns='`+testNamespaceStreamManagement+`'/>`)
+	featureOrder := []string{
+		`<mechanisms xmlns='` + testNamespaceSASL + `'><mechanism>PLAIN</mechanism></mechanisms>`,
+		`<bind xmlns='` + testNamespaceBind + `'/>`,
 	}
-	featureOrder = append(featureOrder, `<mechanisms xmlns='`+testNamespaceSASL+`'><mechanism>PLAIN</mechanism></mechanisms>`)
-	featureOrder = append(featureOrder, `<bind xmlns='`+testNamespaceBind+`'/>`)
 	if err := pc.writeString(s.streamHeader(randomID()) + s.features(strings.Join(featureOrder, ""))); err != nil {
 		return
 	}
 
 	node, err := readPeerNode(dec)
 	if err != nil {
-		return
-	}
-	if node.XMLName.Local == "resume" && node.XMLName.Space == testNamespaceStreamManagement {
-		s.handleResume(pc, node)
-		if s.cfg.refuseResume {
-			return
-		}
-		// The session is resumed; no further negotiation is needed.
-		s.receiveLoop(pc, dec)
 		return
 	}
 	if node.XMLName.Local != "auth" || node.XMLName.Space != testNamespaceSASL {
@@ -324,17 +313,30 @@ func (s *scriptedXMPPServer) handleConnection(raw net.Conn) {
 	if !s.cfg.omitBind {
 		postAuthFeatures = `<bind xmlns='` + testNamespaceBind + `'/>`
 	}
-	if s.cfg.offerSM {
+	if s.cfg.offerSM && !s.cfg.omitSM {
 		postAuthFeatures += `<sm xmlns='` + testNamespaceStreamManagement + `'/>`
 	}
 	if err := pc.writeString(s.streamHeader(randomID()) + s.features(postAuthFeatures)); err != nil {
 		return
 	}
 
-	bind, err := readPeerNode(dec)
-	if err != nil || bind.XMLName.Local != "iq" {
+	node, err = readPeerNode(dec)
+	if err != nil {
 		return
 	}
+	// XEP-0198 resumption is negotiated after SASL and before binding.
+	if node.XMLName.Local == "resume" && node.XMLName.Space == testNamespaceStreamManagement {
+		s.handleResume(pc, node)
+		if s.cfg.refuseResume {
+			return
+		}
+		s.receiveLoop(pc, dec)
+		return
+	}
+	if node.XMLName.Local != "iq" {
+		return
+	}
+	bind := node
 	resource := "test"
 	if bound := bind.child(testNamespaceBind, "bind"); bound != nil {
 		if requested := bound.child(testNamespaceBind, "resource"); requested != nil && requested.Text != "" {

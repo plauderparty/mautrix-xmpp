@@ -14,7 +14,45 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/conn"
 )
 
-func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {
+func TestStreamAcknowledgementCountersWrapAt32Bits(t *testing.T) {
+	const mod = uint64(1) << 32
+	for _, tc := range []struct {
+		name  string
+		sent  uint64
+		wire  uint64
+		want  uint64
+		valid bool
+	}{
+		{name: "normal", sent: 5, wire: 5, want: 5, valid: true},
+		{name: "stale lower", sent: 5, wire: 2, want: 2, valid: true},
+		{name: "first after wrap", sent: mod + 2, wire: 1, want: mod + 1, valid: true},
+		{name: "wrapped zero", sent: mod + 2, wire: 0, want: mod, valid: true},
+		{name: "future counter", sent: 5, wire: 6, valid: false},
+		{name: "counter too large", sent: 5, wire: mod, valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := resolveStreamAck(tc.sent, tc.wire)
+			if ok != tc.valid || (ok && got != tc.want) {
+				t.Fatalf("resolveStreamAck(%d, %d) = %d, %v; want %d, %v", tc.sent, tc.wire, got, ok, tc.want, tc.valid)
+			}
+		})
+	}
+	if got := wireStreamCounter(mod + 3); got != "3" {
+		t.Fatalf("wrapped wire counter = %q, want 3", got)
+	}
+}
+
+func TestResumptionNegotiationRequiresAuthentication(t *testing.T) {
+	feature := resumptionFeature(&xmppconn.ResumableSession{StreamID: "stream-1"}, &resumeOutcome{})
+	if feature.Necessary&(xmpp.Secure|xmpp.Authn) != xmpp.Secure|xmpp.Authn {
+		t.Fatalf("resumption must require a secure authenticated stream, got %v", feature.Necessary)
+	}
+	if feature.Prohibited&xmpp.Ready == 0 {
+		t.Fatal("resumption must not be offered on a ready stream")
+	}
+}
+
+func TestResumptionNegotiationResumesAfterSASL(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
@@ -67,7 +105,7 @@ func TestResumptionNegotiationResumesBeforeSASL(t *testing.T) {
 	origin, _ := jid.Parse("me@example.com")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	session, err := xmpp.NewSession(ctx, loc, origin, client, xmpp.Secure, negotiator)
+	session, err := xmpp.NewSession(ctx, loc, origin, client, xmpp.Secure|xmpp.Authn, negotiator)
 	if err != nil {
 		t.Fatal(err)
 	}

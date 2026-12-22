@@ -201,7 +201,7 @@ func TestLiveSessionRejectsUntrustedCertificate(t *testing.T) {
 	}
 }
 
-func TestLiveSessionResumesStreamWithoutReauthenticating(t *testing.T) {
+func TestLiveSessionResumesAuthenticatedStreamBeforeBinding(t *testing.T) {
 	srv := newScriptedXMPPServer(t, defaultPeerConfig())
 	store := &memoryResumeStore{}
 	dialer := srv.dialer("secret")
@@ -238,8 +238,8 @@ func TestLiveSessionResumesStreamWithoutReauthenticating(t *testing.T) {
 	if !srv.wasResumed() {
 		t.Fatal("server did not process a stream resumption")
 	}
-	if methods := srv.authenticationMethods(); len(methods) != 1 {
-		t.Fatalf("resumed stream authenticated again: %v", methods)
+	if methods := srv.authenticationMethods(); len(methods) != 2 || methods[0] != "PLAIN" || methods[1] != "PLAIN" {
+		t.Fatalf("resumed stream authentication sequence = %v", methods)
 	}
 	if got := len(srv.receivedLocal("presence")); got != firstPresence {
 		t.Fatalf("resumed stream replayed initial presence: %d -> %d", firstPresence, got)
@@ -276,8 +276,8 @@ func TestLiveSessionFallsBackWhenResumptionIsRefused(t *testing.T) {
 	if srv.connectionCount() < 2 {
 		t.Fatalf("connections = %d, want a refused resume plus a fresh session", srv.connectionCount())
 	}
-	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
-		t.Fatalf("fresh fallback authentication = %v", methods)
+	if methods := srv.authenticationMethods(); len(methods) < 2 || methods[0] != "PLAIN" || methods[1] != "PLAIN" {
+		t.Fatalf("fallback authentication = %v", methods)
 	}
 	if saved := store.current(); saved == nil || saved.StreamID == "expired-stream" {
 		t.Fatalf("fresh resumable session was not stored: %#v", saved)
@@ -286,7 +286,7 @@ func TestLiveSessionFallsBackWhenResumptionIsRefused(t *testing.T) {
 
 func TestLiveSessionFallsBackWhenResumptionIsNotAdvertised(t *testing.T) {
 	cfg := defaultPeerConfig()
-	cfg.omitPreAuthSM = true
+	cfg.omitSM = true
 	srv := newScriptedXMPPServer(t, cfg)
 	account := identity.MustParseJID("me@example.com")
 	store := &memoryResumeStore{session: &xmppconn.ResumableSession{
@@ -309,18 +309,18 @@ func TestLiveSessionFallsBackWhenResumptionIsNotAdvertised(t *testing.T) {
 	if srv.connectionCount() < 2 {
 		t.Fatalf("connections = %d, want an unavailable resume plus a fresh session", srv.connectionCount())
 	}
-	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
-		t.Fatalf("fresh fallback authentication = %v", methods)
+	if methods := srv.authenticationMethods(); len(methods) < 2 || methods[0] != "PLAIN" || methods[1] != "PLAIN" {
+		t.Fatalf("fallback authentication = %v", methods)
 	}
-	if saved := store.current(); saved == nil || saved.StreamID == "stale-stream" {
-		t.Fatalf("fresh resumable session was not stored: %#v", saved)
+	if saved := store.current(); saved != nil {
+		t.Fatalf("server without stream management stored resumable state: %#v", saved)
 	}
 }
 
 func TestLiveSessionFallsBackAfterDirectTLSResumptionUnavailable(t *testing.T) {
 	cfg := defaultPeerConfig()
 	cfg.directTLS = true
-	cfg.omitPreAuthSM = true
+	cfg.omitSM = true
 	srv := newScriptedXMPPServer(t, cfg)
 	account := identity.MustParseJID("me@example.com")
 	store := &memoryResumeStore{session: &xmppconn.ResumableSession{
@@ -343,11 +343,11 @@ func TestLiveSessionFallsBackAfterDirectTLSResumptionUnavailable(t *testing.T) {
 	if srv.connectionCount() < 2 {
 		t.Fatalf("connections = %d, want an unavailable resume plus a fresh session", srv.connectionCount())
 	}
-	if methods := srv.authenticationMethods(); len(methods) != 1 || methods[0] != "PLAIN" {
+	if methods := srv.authenticationMethods(); len(methods) < 2 || methods[0] != "PLAIN" || methods[1] != "PLAIN" {
 		t.Fatalf("fresh direct-TLS fallback authentication = %v", methods)
 	}
-	if saved := store.current(); saved == nil || saved.StreamID == "stale-direct-stream" {
-		t.Fatalf("fresh direct-TLS resumable session was not stored: %#v", saved)
+	if saved := store.current(); saved != nil {
+		t.Fatalf("server without stream management stored resumable state: %#v", saved)
 	}
 }
 

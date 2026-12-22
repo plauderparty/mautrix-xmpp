@@ -27,25 +27,24 @@ type resumeOutcome struct {
 	streamID   string
 }
 
-// resumptionFeature attempts to resume an existing stream before SASL. A
-// refusal returns an error so Dial can discard the stale session and start a
-// fresh authenticated stream without ever mixing SASL into a half-resumed one.
+// resumptionFeature resumes an existing stream after TLS and SASL, before
+// resource binding as required by XEP-0198 §5. A refusal aborts this
+// connection so Dial can discard the stale session and start a fresh
+// authenticated stream without ever mixing SASL into a half-resumed one.
 func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome) xmpp.StreamFeature {
 	return xmpp.StreamFeature{
 		Name:       xml.Name{Space: xmppwire.NSStreamManagement, Local: "sm"},
-		Necessary:  xmpp.Secure,
-		Prohibited: xmpp.Authn | xmpp.Ready,
+		Necessary:  xmpp.Secure | xmpp.Authn,
+		Prohibited: xmpp.Ready,
 		Parse: func(ctx context.Context, d *xml.Decoder, start *xml.StartElement) (bool, interface{}, error) {
 			if err := skipXMLTokens(d, start); err != nil {
 				return false, nil, err
 			}
-			// When resumption is possible this feature must be selected before
-			// SASL. A refusal returns an error and causes a fresh connection,
-			// not an authentication attempt on a half-resumed stream.
 			if saved != nil && saved.StreamID != "" {
 				outcome.advertised = true
+				return true, nil, nil
 			}
-			return saved != nil && saved.StreamID != "", nil, nil
+			return false, nil, nil
 		},
 		Negotiate: func(ctx context.Context, session *xmpp.Session, _ interface{}) (xmpp.SessionState, io.ReadWriter, error) {
 			if saved == nil || saved.StreamID == "" {
@@ -59,7 +58,7 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 				Name: xml.Name{Space: xmppwire.NSStreamManagement, Local: "resume"},
 				Attr: []xml.Attr{
 					{Name: xml.Name{Local: "previd"}, Value: saved.StreamID},
-					{Name: xml.Name{Local: "h"}, Value: strconv.FormatUint(saved.Inbound, 10)},
+					{Name: xml.Name{Local: "h"}, Value: wireStreamCounter(saved.Inbound)},
 				},
 			}
 			if err := w.EncodeToken(req); err != nil {
@@ -95,12 +94,13 @@ func resumptionFeature(saved *xmppconn.ResumableSession, outcome *resumeOutcome)
 				if el.Name.Local == "failed" {
 					return 0, nil, errStreamResumeRejected
 				}
-				h, err := strconv.ParseUint(el.Attr("h"), 10, 64)
+				rawH, err := strconv.ParseUint(el.Attr("h"), 10, 32)
 				if err != nil {
 					return 0, nil, fmt.Errorf("%w: stream resume response has invalid counter", errStreamResumeRejected)
 				}
+				h, ok := resolveStreamAck(saved.Sent, rawH)
 				ackedFloor := saved.Sent - uint64(len(saved.Unacked))
-				if h > saved.Sent || h < ackedFloor {
+				if !ok || h > saved.Sent || h < ackedFloor {
 					return 0, nil, fmt.Errorf("%w: stream resume response has an invalid acknowledgement count", errStreamResumeRejected)
 				}
 				// XEP-0198 §5: <resumed/> carries the original stream's previd

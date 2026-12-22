@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
@@ -31,6 +32,159 @@ type mucRoom struct {
 	// confirmation (status 110). XEP-0045 §7.2.2 requires the server to send
 	// the full occupant list first, so it cannot be discarded while unjoined.
 	pending map[string]groups.Occupant
+}
+
+func (e *Engine) roomSupportsOccupantID(room identity.JID) bool {
+	supported, _ := e.RoomCapability(room, capabilities.OccupantID)
+	return supported
+}
+
+// occupantWithEffectiveID applies XEP-0421 only when the room advertised the
+// feature. The fallback (XEP-0045 resource or item id) is retained so a later
+// capability refresh can downgrade safely.
+func (e *Engine) occupantWithEffectiveID(room identity.JID, occ groups.Occupant) groups.Occupant {
+	if occ.FallbackID == "" {
+		occ.FallbackID = occ.ID
+	}
+	supported, _ := e.RoomCapability(room, capabilities.OccupantID)
+	if supported && occ.OccupantID != "" {
+		occ.ID = occ.OccupantID
+	} else {
+		occ.ID = occ.FallbackID
+	}
+	if occ.ID == "" {
+		occ.ID = occ.Nick
+	}
+	return occ
+}
+
+// occupantIDConflict augments the uniqueness guarantee of XEP-0421 with
+// disclosed real JIDs. If two different room participants claim one occupant
+// id, the later presence falls back to its authenticated resource instead of
+// overwriting the existing Matrix identity.
+func occupantIDConflict(existing, incoming groups.Occupant) bool {
+	if existing.RealJID != nil && incoming.RealJID != nil {
+		return !existing.RealJID.Bare().EqualBare(incoming.RealJID.Bare())
+	}
+	return false
+}
+
+// reconcileMUCOccupantIDs re-keys the live roster after room capability
+// evidence changes. This matters when the first presence arrives before the
+// asynchronous disco#info result: identities start on the XEP-0045 fallback
+// and move to the stable XEP-0421 identifier once the room confirms support.
+func (e *Engine) reconcileMUCOccupantIDs(ctx context.Context, room identity.JID) {
+	room = room.Bare()
+	supported, _ := e.RoomCapability(room, capabilities.OccupantID)
+	var changes []occupantIDChange
+	e.mu.Lock()
+	state := e.rooms[room.String()]
+	if state == nil || !state.joined {
+		e.mu.Unlock()
+		return
+	}
+	changes = e.rekeyOccupantsLocked(state, supported)
+	e.mu.Unlock()
+	if sink, ok := e.sink.(GroupSink); ok {
+		sort.Slice(changes, func(i, j int) bool { return changes[i].old.ID < changes[j].old.ID })
+		for _, item := range changes {
+			if err := sink.HandleGroupPresence(ctx, &groups.Presence{
+				Room: room, Occupant: item.old, Action: groups.PresenceLeave,
+			}); err != nil {
+				e.log.Warn().Err(err).Msg("Failed to forward MUC identity migration leave")
+			}
+			if err := sink.HandleGroupPresence(ctx, &groups.Presence{
+				Room: room, Occupant: item.now, Action: groups.PresenceUpdate,
+			}); err != nil {
+				e.log.Warn().Err(err).Msg("Failed to forward MUC identity migration update")
+			}
+		}
+	}
+}
+
+type occupantIDChange struct {
+	old groups.Occupant
+	now groups.Occupant
+}
+
+// desiredOccupantIDs computes conflict-free effective IDs under e.mu.
+// Duplicate desired stable identifiers are resolved by keeping the colliding
+// occupants on their unique XEP-0045 fallback instead of overwriting a Matrix
+// ghost. The input map is not mutated.
+func desiredOccupantIDs(occupants map[string]groups.Occupant, supported bool) map[string]string {
+	keys := make([]string, 0, len(occupants))
+	for id := range occupants {
+		keys = append(keys, id)
+	}
+	sort.Strings(keys)
+	desired := make(map[string]string, len(keys))
+	for _, oldID := range keys {
+		occ := occupants[oldID]
+		fallback := occ.FallbackID
+		if fallback == "" {
+			fallback = oldID
+		}
+		candidate := fallback
+		if supported && occ.OccupantID != "" {
+			candidate = occ.OccupantID
+		}
+		if candidate == "" {
+			candidate = occ.Nick
+		}
+		desired[oldID] = candidate
+	}
+	if !supported {
+		return desired
+	}
+	for {
+		counts := make(map[string]int, len(desired))
+		for _, id := range desired {
+			counts[id]++
+		}
+		changed := false
+		for oldID, id := range desired {
+			if counts[id] > 1 && id != oldID {
+				occ := occupants[oldID]
+				fallback := occ.FallbackID
+				if fallback == "" {
+					fallback = oldID
+				}
+				desired[oldID] = fallback
+				changed = true
+			}
+		}
+		if !changed {
+			return desired
+		}
+	}
+}
+
+// rekeyOccupantsLocked installs effective identifiers under e.mu.
+func (e *Engine) rekeyOccupantsLocked(state *mucRoom, supported bool) []occupantIDChange {
+	desired := desiredOccupantIDs(state.occupants, supported)
+	rebuilt := make(map[string]groups.Occupant, len(state.occupants))
+	var changes []occupantIDChange
+	selfID := state.selfID
+	for oldID, occ := range state.occupants {
+		if occ.FallbackID == "" {
+			occ.FallbackID = oldID
+		}
+		old := occ
+		old.ID = oldID
+		occ.ID = desired[oldID]
+		if occ.ID == "" {
+			occ.ID = oldID
+		}
+		rebuilt[occ.ID] = occ
+		if selfID == oldID {
+			state.selfID = occ.ID
+		}
+		if occ.ID != oldID && oldID != selfID {
+			changes = append(changes, occupantIDChange{old: old, now: occ})
+		}
+	}
+	state.occupants = rebuilt
+	return changes
 }
 
 // JoinMUC makes the room desired and waits until the server confirms the
@@ -209,6 +363,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		go e.discoverRoomCapabilities(ctx, decoded.Room)
 	}
 	key := decoded.Room.String()
+	effective := e.occupantWithEffectiveID(decoded.Room, decoded.Occupant)
 	e.mu.Lock()
 	state := e.rooms[key]
 	if state == nil {
@@ -266,7 +421,7 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			notifyJoinWaiters(waiters, errors.New("room membership ended"))
 			return true
 		}
-		self := decoded.Occupant
+		self := effective
 		self.RealJID = &account
 		wasJoined := state.joined
 		state.created = hasMUCStatusCode(decoded.Codes, 201)
@@ -277,9 +432,10 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			// occupants' presence was delivered before status 110 per
 			// XEP-0045 §7.1/§7.2.2.
 			state.occupants = make(map[string]groups.Occupant)
-			for id, occ := range state.pending {
-				if id != self.ID {
-					state.occupants[id] = occ
+			for _, occ := range state.pending {
+				occ = e.occupantWithEffectiveID(decoded.Room, occ)
+				if occ.ID != self.ID {
+					state.occupants[occ.ID] = occ
 					pendingJoins = append(pendingJoins, occ)
 				}
 			}
@@ -311,7 +467,36 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 		e.startArchiveSync(ctx, messaging.GroupChat(state.room))
 		return true
 	}
+	occ := effective
 	leave := decoded.Type == "unavailable"
+	var superseded *groups.Occupant
+	if !leave {
+		existing, exists := state.occupants[occ.ID]
+		if !exists && state.pending != nil {
+			existing, exists = state.pending[occ.ID]
+		}
+		if exists && occ.ID == occ.OccupantID && occ.OccupantID != "" && occupantIDConflict(existing, occ) {
+			e.log.Warn().Str("room", key).Str("occupant_id", occ.OccupantID).
+				Msg("Ignoring conflicting XEP-0421 occupant identifier")
+			occ.ID = occ.FallbackID
+			if occ.ID == "" {
+				occ.ID = occ.Nick
+			}
+		} else if occ.OccupantID != "" && occ.ID == occ.OccupantID {
+			// A late capability refresh can race the next presence. If the
+			// participant is still keyed by its fallback id, remove that entry
+			// so the stable identity does not create a duplicate occupant.
+			for existingID, other := range state.occupants {
+				if existingID != occ.ID && other.OccupantID == occ.OccupantID {
+					old := other
+					old.ID = existingID
+					superseded = &old
+					delete(state.occupants, existingID)
+					break
+				}
+			}
+		}
+	}
 	if !state.joined {
 		// XEP-0045 sends the other occupants' presence before the self
 		// presence with status 110. Buffer it until the join is confirmed.
@@ -319,27 +504,44 @@ func (e *Engine) handleMUCPresence(ctx context.Context, stanza *xmppwire.Element
 			if state.pending == nil {
 				state.pending = make(map[string]groups.Occupant)
 			}
-			state.pending[decoded.Occupant.ID] = decoded.Occupant
+			state.pending[occ.ID] = occ
 		} else if state.pending != nil {
-			delete(state.pending, decoded.Occupant.ID)
+			delete(state.pending, occ.ID)
 		}
 		e.mu.Unlock()
 		return true
 	}
+	if leave && hasMUCStatusCode(decoded.Codes, 303) && occ.OccupantID != "" && occ.ID == occ.OccupantID {
+		// XEP-0045 nick changes are announced with an unavailable presence
+		// carrying status 303 followed by an available presence for the new
+		// nick. With a stable XEP-0421 identity the participant never left, so
+		// keep the Matrix membership and let the follow-up update the name.
+		if _, existed := state.occupants[occ.ID]; existed {
+			e.mu.Unlock()
+			return true
+		}
+	}
 	action := groups.PresenceJoin
-	if _, existed := state.occupants[decoded.Occupant.ID]; existed {
+	if _, existed := state.occupants[occ.ID]; existed {
 		action = groups.PresenceUpdate
 	}
 	if leave {
 		action = groups.PresenceLeave
-		delete(state.occupants, decoded.Occupant.ID)
+		delete(state.occupants, occ.ID)
 	} else {
-		state.occupants[decoded.Occupant.ID] = decoded.Occupant
+		state.occupants[occ.ID] = occ
 	}
 	e.mu.Unlock()
 	if sink, ok := e.sink.(GroupSink); ok {
+		if superseded != nil {
+			if err := sink.HandleGroupPresence(ctx, &groups.Presence{
+				Room: decoded.Room, Occupant: *superseded, Action: groups.PresenceLeave,
+			}); err != nil {
+				e.log.Warn().Err(err).Msg("Failed to forward superseded MUC occupant leave")
+			}
+		}
 		if err := sink.HandleGroupPresence(ctx, &groups.Presence{
-			Room: decoded.Room, Occupant: decoded.Occupant, Action: action,
+			Room: decoded.Room, Occupant: occ, Action: action,
 		}); err != nil {
 			e.log.Warn().Err(err).Msg("Failed to forward MUC occupant update")
 		}

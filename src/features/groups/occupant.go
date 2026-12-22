@@ -26,11 +26,16 @@ const (
 	RoleNone        Role = "none"
 )
 
-// Occupant is one participant in a room. ID is the room's stable occupant
-// identifier when the server provides one; Nick is the display nick. RealJID
+// Occupant is one participant in a room. ID is the effective room-scoped
+// identity used for Matrix ghosts and lookups. FallbackID preserves the
+// XEP-0045 resource or item id used before XEP-0421 identifiers were trusted.
+// OccupantID is the server-attached XEP-0421 identifier and must only be used
+// after the room advertised that feature. Nick is the display nick. RealJID
 // is populated only when the server disclosed it.
 type Occupant struct {
 	ID          string
+	FallbackID  string
+	OccupantID  string
 	Nick        string
 	RealJID     *identity.JID
 	Affiliation Affiliation
@@ -40,6 +45,9 @@ type Occupant struct {
 func (o Occupant) stableID() string {
 	if o.ID != "" {
 		return o.ID
+	}
+	if o.FallbackID != "" {
+		return o.FallbackID
 	}
 	return o.Nick
 }

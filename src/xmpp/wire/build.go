@@ -129,10 +129,7 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 		if err != nil {
 			return err
 		}
-		if body != "" {
-			msg.Add(WithText(NSClient, "body", body))
-		}
-		addXHTML(msg, event.Formatting)
+		addMessageBody(msg, body, event.Formatting, len(event.Attachments) == 0)
 		addReplyElement(msg, event)
 		if len(event.Attachments) > 1 {
 			return errors.New("OOB carries one attachment per XMPP message")
@@ -150,8 +147,7 @@ func buildMessageContent(msg *Element, event *messaging.Event, allowEncrypted bo
 		if event.Body == "" {
 			return errors.New("edit requires a body")
 		}
-		msg.Add(WithText(NSClient, "body", event.Body))
-		addXHTML(msg, event.Formatting)
+		addMessageBody(msg, event.Body, event.Formatting, true)
 		msg.Add(New(NSCorrection, "replace").SetAttr("id", event.Replaces))
 		msg.Add(New(NSFallback, "fallback").SetAttr("for", NSCorrection))
 	case messaging.EventRetraction:
@@ -193,6 +189,29 @@ func BuildMessageContent(event *messaging.Event) (*Element, error) {
 		return nil, err
 	}
 	return msg, nil
+}
+
+// addMessageBody emits the plain body plus the richest compatible formatting
+// representations. When the formatting document can be represented exactly
+// as XEP-0393 styling, the body itself carries those directives. Otherwise
+// the body remains plain and an explicit <unstyled/> marker prevents styling
+// clients from interpreting literal punctuation. XHTML-IM is retained for
+// clients that support only the older rich-message format.
+func addMessageBody(msg *Element, body string, doc *formatting.Document, allowStyling bool) {
+	styled := false
+	if allowStyling && doc != nil {
+		if candidate, ok := formatting.RenderStyling(doc); ok {
+			body = candidate
+			styled = true
+		}
+	}
+	if body != "" {
+		msg.Add(WithText(NSClient, "body", body))
+	}
+	addXHTML(msg, doc)
+	if body != "" && !styled {
+		msg.Add(New(NSStyling, "unstyled"))
+	}
 }
 
 // addXHTML adds an XHTML-IM representation next to the complete plain body.

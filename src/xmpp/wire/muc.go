@@ -62,6 +62,7 @@ func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, erro
 			out.Occupant.Nick = nick
 		}
 		out.Occupant.Affiliation = groups.ParseAffiliation(item.Attr("affiliation"))
+
 		out.Occupant.Role = groups.ParseRole(item.Attr("role"))
 		out.Reason = item.Attr("reason")
 		if allowRealJID && item.Attr("jid") != "" {
@@ -72,6 +73,8 @@ func DecodeMUCPresence(el *Element, allowRealJID bool) (*MUCPresence, bool, erro
 			}
 		}
 	}
+	out.Occupant.FallbackID = out.Occupant.ID
+	out.Occupant.OccupantID = decodeOccupantID(el)
 	if out.Type == "error" {
 		errEl := el.Child(NSClient, "error")
 		if errEl == nil {

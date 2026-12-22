@@ -61,6 +61,7 @@ func (e *Engine) discoverRoomCapabilities(ctx context.Context, room identity.JID
 			e.log.Warn().Err(err).Str("entity", set.Entity).Msg("Failed to persist XMPP capabilities")
 		}
 	}
+	e.reconcileMUCOccupantIDs(ctx, room)
 	if set.Has(capabilities.MUCAvatar) {
 		e.updateMUCAvatar(ctx, room, hash, hasAvatar)
 	}

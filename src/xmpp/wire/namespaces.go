@@ -40,6 +40,8 @@ const (
 	NSStreamManagement   = "urn:xmpp:sm:3"                           // XEP-0198
 	NSXHTMLIM            = "http://jabber.org/protocol/xhtml-im"     // XEP-0071
 	NSXHTML              = "http://www.w3.org/1999/xhtml"            // XEP-0071
+	NSStyling            = "urn:xmpp:styling:0"                      // XEP-0393
+	NSOccupantID         = "urn:xmpp:occupant-id:0"                  // XEP-0421
 	NSPubSub             = "http://jabber.org/protocol/pubsub"       // XEP-0060
 	NSPubSubEvent        = "http://jabber.org/protocol/pubsub#event" // XEP-0060
 	NSPubSubOwner        = "http://jabber.org/protocol/pubsub#owner" // XEP-0060

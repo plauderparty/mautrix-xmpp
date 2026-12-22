@@ -17,6 +17,7 @@ const (
 	MAM        Feature = "urn:xmpp:mam:2"                      // XEP-0313
 	Blocking   Feature = "urn:xmpp:blocking"                   // XEP-0191
 	MUC        Feature = "http://jabber.org/protocol/muc"      // XEP-0045
+	OccupantID Feature = "urn:xmpp:occupant-id:0"              // XEP-0421
 	HTTPUpload Feature = "urn:xmpp:http:upload:0"              // XEP-0363
 	// MUCAvatar is XEP-0486 advertised as vCard-temp support on the room or
 	// service together with a roominfo avatar hash when one is set.

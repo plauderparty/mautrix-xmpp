@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/capabilities"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/formatting"
@@ -32,6 +33,10 @@ type MessageInfo struct {
 	MAMQueryID string
 	// ChatState is the outer XEP-0085 state, independent of message content.
 	ChatState string
+	// OccupantID is the XEP-0421 identifier carried by a room or occupant
+	// stanza. It is trustworthy only when the room advertised the feature;
+	// callers must still gate its use on room capability evidence.
+	OccupantID string
 }
 
 // MAMContext authorizes exactly one in-flight archive query. A MAM result is
@@ -55,7 +60,7 @@ func InspectMessage(root *Element, opts DecodeOptions) (*MessageInfo, error) {
 	msgType := normalizeMessageType(env.inner.Attr("type"))
 	info := &MessageInfo{
 		From: from, Type: msgType, MAM: env.mam, MAMQueryID: env.queryID,
-		ChatState: chatState(env.inner),
+		ChatState: chatState(env.inner), OccupantID: decodeOccupantID(env.inner),
 	}
 	if hasEncryptedContent(env.inner) {
 		// Chat state outside an encrypted envelope is unauthenticated and must
@@ -97,6 +102,10 @@ type DecodeOptions struct {
 	// Decrypted is set only after authenticated OMEMO content has been
 	// decrypted. XEP-0454 aesgcm:// URLs are fetched only in this context.
 	Decrypted bool
+	// TrustOccupantID authorizes the room-attached XEP-0421 identifier for a
+	// groupchat sender. It must only be set after the room advertised
+	// occupancy identifiers; unsupported rooms may reflect forged elements.
+	TrustOccupantID bool
 	// MAM, when non-nil, authorizes a single archive result for QueryID from
 	// Archive. MAM results without matching authorization are rejected.
 	MAM *MAMContext
@@ -271,6 +280,15 @@ func contentChildren(el *Element, local string) []*Element {
 	return out
 }
 
+func stylingDisabled(el *Element) bool {
+	if el == nil {
+		return false
+	}
+	// Any marker expresses the sender's intent not to style the body. Style
+	// it only when no marker is present.
+	return len(el.ChildrenNamed(NSStyling, "unstyled")) > 0
+}
+
 func bodyOf(el *Element) string {
 	var fallback string
 	for _, child := range contentChildren(el, "body") {
@@ -336,14 +354,19 @@ func decodeMessageBase(env unwrapped, opts DecodeOptions) (*messaging.Event, err
 		if !from.Bare().EqualBare(opts.Chat.Peer) || from.Resource == "" {
 			return nil, fmt.Errorf("group message from %s does not belong to room %s", from, opts.Chat.Peer)
 		}
-		// The authenticated room/nick address identifies the occupant. Extension
-		// elements in a message are authored by the sender and must not be able to
-		// select another occupant ID, nick or real JID. Roster data from MUC
-		// presence is applied by the runtime after decoding.
+		// The authenticated room/nick address identifies the occupant. A
+		// room-attached XEP-0421 identifier is used only when the runtime has
+		// verified that the room advertises the feature; senders could
+		// otherwise forge an extension element in rooms that merely reflect
+		// unknown children. Roster data is still applied after decoding.
 		event.OccupantID = from.Resource
 		event.OccupantNick = from.Resource
 		if opts.Chat.Kind == messaging.ChatPM {
 			event.OccupantID = opts.Chat.OccupantID
+		} else if opts.TrustOccupantID {
+			if id := decodeOccupantID(inner); id != "" {
+				event.OccupantID = id
+			}
 		}
 	} else {
 		event.Sender = from.Bare()
@@ -401,6 +424,33 @@ func boundedID(value string) string {
 		return ""
 	}
 	return value
+}
+
+// decodeOccupantID extracts one well-formed XEP-0421 occupant-id. Duplicate,
+// empty, oversized, whitespace-padded or content-bearing elements are ignored
+// so malformed metadata never becomes an identity.
+func decodeOccupantID(el *Element) string {
+	if el == nil {
+		return ""
+	}
+	items := el.ChildrenNamed(NSOccupantID, "occupant-id")
+	if len(items) != 1 {
+		return ""
+	}
+	item := items[0]
+	if len(item.Children) > 0 || strings.TrimSpace(item.Text) != "" {
+		return ""
+	}
+	id := item.Attr("id")
+	if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+		return ""
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return id
 }
 
 func trustedStanzaIDSender(raw string, opts DecodeOptions) (identity.JID, bool) {
@@ -475,6 +525,14 @@ func decodeMessageContent(inner *Element, event *messaging.Event, opts DecodeOpt
 	if !encrypted && (event.Kind == messaging.EventMessage || event.Kind == messaging.EventEdit) {
 		if doc := decodeXHTML(inner); doc != nil {
 			event.Formatting = doc
+		} else if body != "" && !stylingDisabled(inner) {
+			// XEP-0393 is the modern body syntax. XHTML-IM remains richer
+			// when both are present, so styling is parsed only as a fallback.
+			// Parse failures keep the complete plain body and never reject
+			// an otherwise valid message.
+			if doc, err := formatting.ParseStyling(body); err == nil {
+				event.Formatting = doc
+			}
 		}
 	}
 	if !encrypted && event.Kind == messaging.EventMessage && event.ReplyTo != "" {

@@ -26,6 +26,7 @@ var clientDiscoFeatures = []string{
 	NSReactions,
 	NSStanzaID,
 	NSOOB,
+	NSStyling,
 	NSMUC,
 	NSPing,
 	NSUserAvatarMetadata + "+notify",

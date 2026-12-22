@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/groups"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/omemo"
@@ -155,6 +156,9 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		return nil
 	}
 	opts.Chat = chat
+	if chat.Kind == messaging.ChatGroup && e.roomSupportsOccupantID(chat.Peer) {
+		opts.TrustOccupantID = true
+	}
 	// Enforce a known MUC private occupant's real-JID block before any OMEMO
 	// decryption attempts, matching the direct-chat ordering invariant.
 	selfPrivate := false
@@ -287,9 +291,21 @@ func (e *Engine) handleMessage(ctx context.Context, conn Connection, stanza *xmp
 		}
 	}
 	if chat.Kind == messaging.ChatGroup {
-		// Resolve the room-scoped resource against presence learned from the room
-		// service. A message's own extension elements are never authoritative.
-		if occ, ok := e.occupantByNick(chat.Peer, event.OccupantNick); ok {
+		// Resolve the room-scoped resource against presence learned from the
+		// room service. A message's extension elements are never authoritative
+		// unless the room advertised XEP-0421 and the decoder used its stable
+		// identifier.
+		var (
+			occ groups.Occupant
+			ok  bool
+		)
+		if opts.TrustOccupantID && info.OccupantID != "" {
+			occ, ok = e.occupantByID(chat.Peer, event.OccupantID)
+		}
+		if !ok {
+			occ, ok = e.occupantByNick(chat.Peer, event.OccupantNick)
+		}
+		if ok {
 			event.OccupantID, event.OccupantNick = occ.ID, occ.Nick
 			if e.cfg.AllowRealJID && occ.RealJID != nil {
 				real := occ.RealJID.Bare()
@@ -460,7 +476,16 @@ func (e *Engine) resolveChat(info *xmppwire.MessageInfo) (messaging.Chat, error)
 		// group message reflected by the room. If the sender is not in the
 		// live roster it must not fall through and become a public message.
 		if info.Type == "chat" || info.Type == "normal" || info.Type == "" {
-			occ, ok := e.occupantByNick(room, info.From.Resource)
+			var (
+				occ groups.Occupant
+				ok  bool
+			)
+			if e.roomSupportsOccupantID(room) && info.OccupantID != "" {
+				occ, ok = e.occupantByID(room, info.OccupantID)
+			}
+			if !ok {
+				occ, ok = e.occupantByNick(room, info.From.Resource)
+			}
 			if ok && occ.ID != "" {
 				return messaging.PrivateChat(room, occ.ID), nil
 			}

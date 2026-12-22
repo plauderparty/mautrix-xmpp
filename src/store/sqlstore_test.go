@@ -1001,3 +1001,32 @@ func TestSQLMarkUncertainIsAttemptScopedAndIdempotent(t *testing.T) {
 		t.Fatalf("completed uncertain job: %v", err)
 	}
 }
+
+func TestCapabilitiesLoadFiltersExpiredAndCorruptRows(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newSQLStore(t)
+	now := time.Now().UTC()
+	fresh := capabilities.Set{
+		Entity: "room@conference.example.org", Features: []capabilities.Feature{capabilities.MUC, capabilities.MAM},
+		Source: "disco", Observed: now, ExpiresAt: now.Add(time.Hour),
+	}
+	if err := s.SaveCapabilities(ctx, acct, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCapabilities(ctx, acct, capabilities.Set{
+		Entity: "expired@example.org", ExpiresAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Database.Exec(ctx, `INSERT INTO mautrix_xmpp_caps (account, entity, snapshot, expires_at)
+		VALUES ($1, $2, $3, $4)`, acct.String(), "corrupt@example.org", "{not-json", timeToDB(now.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCapabilities(ctx, other, fresh); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.LoadCapabilities(ctx, acct)
+	if err != nil || len(loaded) != 1 || loaded[0].Entity != fresh.Entity || !loaded[0].Has(capabilities.MUC) {
+		t.Fatalf("loaded capabilities = %#v, %v", loaded, err)
+	}
+}

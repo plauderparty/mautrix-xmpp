@@ -9,6 +9,7 @@ Each feature area has a short operator README and a local `AGENTS.md` contributo
 | messaging and XEP conversion | [messaging](messaging/README.md) | [messaging](../../src/features/messaging/AGENTS.md) |
 | presence, roster presence, chat states | [presence](presence/README.md) | [presence](../../src/features/presence/AGENTS.md) |
 | contacts and subscriptions | [contacts](contacts/README.md) | [contacts](../../src/features/contacts/AGENTS.md) |
+| profile nickname and status sync | [profile](profile/README.md) | [engine](../../src/engine/AGENTS.md), [connector](../../src/connector/AGENTS.md), [wire](../../src/xmpp/wire/AGENTS.md) |
 | user avatars (vCard, XEP-0153, PEP XEP-0084) | [avatars](avatars/README.md) | [engine](../../src/engine/AGENTS.md), [connector](../../src/connector/AGENTS.md), [wire](../../src/xmpp/wire/AGENTS.md) |
 | durable delivery, retries, retention | [reliability](reliability/README.md) | [reliability](../../src/features/reliability/AGENTS.md) |
 | attachment safety and media | [media](media/README.md) | [media](../../src/features/media/AGENTS.md) |

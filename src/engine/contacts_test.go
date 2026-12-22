@@ -297,6 +297,7 @@ type contactNameUpdate struct {
 	jid        identity.JID
 	roster     string
 	advertised string
+	status     string
 }
 
 type contactNameSink struct {
@@ -306,6 +307,11 @@ type contactNameSink struct {
 func (s *contactNameSink) HandleEvent(context.Context, *messaging.Event) error { return nil }
 func (s *contactNameSink) HandleContactName(_ context.Context, jid identity.JID, rosterName, advertisedNick string) error {
 	s.updates = append(s.updates, contactNameUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick})
+	return nil
+}
+
+func (s *contactNameSink) HandleContactProfile(_ context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error {
+	s.updates = append(s.updates, contactNameUpdate{jid: jid.Bare(), roster: rosterName, advertised: advertisedNick, status: advertisedStatus})
 	return nil
 }
 
@@ -404,5 +410,51 @@ func TestPresenceAdvertisedNickUpdatesContactWithoutChangingOnOffline(t *testing
 	}
 	if len(sink.updates) != 2 || sink.updates[1].advertised != "" {
 		t.Fatalf("clearing updates = %#v", sink.updates)
+	}
+}
+
+func TestPresenceStatusAndPEPNickUpdateContactProfile(t *testing.T) {
+	parallelTest(t)
+	store := newContactMemoryStore()
+	conn := newFakeConn()
+	eng := newContactTestEngine(t, store, conn)
+	sink := &contactNameSink{}
+	eng.sink = sink
+	_, _ = store.MutateContact(context.Background(), account, peer, func(rec *contacts.Record) {
+		*rec = contacts.NewFromRoster(peer)
+	})
+	phone := peer.String() + "/phone"
+	withStatus := presenceWithNick(phone, "Phone Nick")
+	withStatus.Add(xmppwire.WithText(xmppwire.NSClient, "status", "  At   lunch  "))
+	eng.handleRosterPresence(context.Background(), withStatus)
+	rec, _ := store.GetContact(context.Background(), account, peer)
+	if rec == nil || rec.AdvertisedStatus != "At lunch" || rec.AdvertisedNick != "Phone Nick" {
+		t.Fatalf("presence profile = %#v", rec)
+	}
+	pubsub := xmppwire.New(xmppwire.NSPubSubEvent, "event")
+	item := xmppwire.New(xmppwire.NSPubSubEvent, "item")
+	item.Add(xmppwire.BuildUserNickPayload("PEP Nick"))
+	pubsub.Add(xmppwire.New(xmppwire.NSPubSubEvent, "items").SetAttr("node", xmppwire.NSNick).Add(item))
+	evt, ok := xmppwire.DecodeUserNickPEPEvent(xmppwire.New(xmppwire.NSClient, "message").SetAttr("from", phone).Add(pubsub))
+	if !ok || evt == nil || !evt.HasNick || evt.Nickname != "PEP Nick" {
+		t.Fatalf("decoded PEP nick event = %#v, %v", evt, ok)
+	}
+	eng.handleUserNickPEPEvent(context.Background(), evt)
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedNick != "PEP Nick" || rec.AdvertisedStatus != "At lunch" {
+		t.Fatalf("PEP nickname update = %#v", rec)
+	}
+	// Going offline preserves the displayed profile status.
+	eng.handleRosterPresence(context.Background(), xmppwire.New(xmppwire.NSClient, "presence").
+		SetAttr("from", phone).SetAttr("type", "unavailable"))
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedStatus != "At lunch" {
+		t.Fatalf("offline cleared status: %#v", rec)
+	}
+	// A later available presence with no status explicitly clears it.
+	eng.handleRosterPresence(context.Background(), presenceWithNick(phone, "PEP Nick"))
+	rec, _ = store.GetContact(context.Background(), account, peer)
+	if rec.AdvertisedStatus != "" {
+		t.Fatalf("cleared status = %#v", rec)
 	}
 }

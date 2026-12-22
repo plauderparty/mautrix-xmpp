@@ -72,8 +72,8 @@ func TestSchemaUpgradesPreserveDataFromEveryReleasedVersion(t *testing.T) {
 			if err := s.QueryRow(ctx, `SELECT version, compat FROM mautrix_xmpp_version`).Scan(&gotVersion, &gotCompat); err != nil {
 				t.Fatal(err)
 			}
-			if gotVersion != 5 || gotCompat != 5 {
-				t.Fatalf("version after upgrade = %d/%d, want 5/5", gotVersion, gotCompat)
+			if gotVersion != 6 || gotCompat != 6 {
+				t.Fatalf("version after upgrade = %d/%d, want 6/6", gotVersion, gotCompat)
 			}
 			gotJob, err := s.Get(ctx, job.ID)
 			if err != nil || gotJob.State != job.State || string(gotJob.Payload) != string(job.Payload) {

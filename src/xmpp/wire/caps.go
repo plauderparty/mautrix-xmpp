@@ -30,6 +30,7 @@ var clientDiscoFeatures = []string{
 	NSMUC,
 	NSPing,
 	NSUserAvatarMetadata + "+notify",
+	NSNick + "+notify",
 }
 
 // ClientDiscoFeatures returns a copy of the client feature list.

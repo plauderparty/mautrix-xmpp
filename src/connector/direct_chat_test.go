@@ -36,10 +36,21 @@ func TestDirectChatNamePrecedenceAndTopic(t *testing.T) {
 			if got := directChatName(account, test.peer, test.roster, test.advertised); got != test.want {
 				t.Fatalf("name = %q, want %q", got, test.want)
 			}
-			if got := directChatTopic(test.peer); got != "XMPP private chat with "+test.peer.String() {
+			if got := directChatTopic(test.peer, ""); got != "XMPP private chat with "+test.peer.String() {
 				t.Fatalf("topic = %q", got)
 			}
 		})
+	}
+}
+
+func TestDirectChatTopicIncludesAndClearsProfileStatus(t *testing.T) {
+	parallelTest(t)
+	peer := identity.MustParseJID("peer@example.com")
+	if got, want := directChatTopic(peer, "  At   lunch\nnow "), "At lunch now\n\nXMPP private chat with peer@example.com"; got != want {
+		t.Fatalf("topic = %q, want %q", got, want)
+	}
+	if got := directChatTopic(peer, "  "); got != "XMPP private chat with peer@example.com" {
+		t.Fatalf("empty status topic = %q", got)
 	}
 }
 
@@ -102,6 +113,13 @@ func TestBridgeDirectChatRenamesWhenNicknameChanges(t *testing.T) {
 		name, _ := directChatRoomMeta(tb, roomID)
 		return name == "Peer Nick"
 	}, "direct chat rename to advertised nickname")
+	if err := client.HandleContactProfile(tb.ctx, peer, "", "Peer Nick", "Available to chat"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, time.Second, func() bool {
+		_, topic := directChatRoomMeta(tb, roomID)
+		return topic == "Available to chat\n\nXMPP private chat with peer@example.com"
+	}, "direct chat profile status topic")
 	if err := client.HandleContactName(tb.ctx, peer, "", ""); err != nil {
 		t.Fatal(err)
 	}

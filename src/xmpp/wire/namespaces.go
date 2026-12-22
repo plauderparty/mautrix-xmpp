@@ -30,6 +30,7 @@ const (
 	NSDiscoItems         = "http://jabber.org/protocol/disco#items"  // XEP-0030
 	NSVCard              = "vcard-temp"                              // XEP-0054
 	NSVCardUpdate        = "vcard-temp:x:update"                     // XEP-0153
+	NSNick               = "http://jabber.org/protocol/nick"         // XEP-0172
 	NSUserAvatarData     = "urn:xmpp:avatar:data"                    // XEP-0084
 	NSUserAvatarMetadata = "urn:xmpp:avatar:metadata"                // XEP-0084
 	NSCaps               = "http://jabber.org/protocol/caps"         // XEP-0115

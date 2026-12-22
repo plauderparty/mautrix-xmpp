@@ -39,6 +39,7 @@ func (e *Engine) startOwnPresenceSession(conn Connection, resumed bool) {
 		e.ownPresenceLast = e.cfg.Presence
 		e.ownPresenceLastAvatar = false
 		e.ownPresenceLastAvaHash = ""
+		e.ownPresenceLastNick = ""
 		e.ownPresenceHasLast = true
 	}
 	e.ownPresenceMu.Unlock()
@@ -86,11 +87,12 @@ func (e *Engine) ownPresenceLoop(ctx context.Context, conn Connection) {
 				e.ownPresenceMu.Unlock()
 				return
 			}
-			desired := e.ownPresenceDesired
+			desired, nickname := e.effectiveOwnPresence(e.ownPresenceDesired)
 			avatarKnown := e.ownAvatarPresenceKnown
 			avatarHash := e.ownAvatarPresenceHash
 			if e.ownPresenceHasLast && e.ownPresenceLast == desired &&
-				e.ownPresenceLastAvatar == avatarKnown && e.ownPresenceLastAvaHash == avatarHash {
+				e.ownPresenceLastAvatar == avatarKnown && e.ownPresenceLastAvaHash == avatarHash &&
+				e.ownPresenceLastNick == nickname {
 				e.ownPresenceMu.Unlock()
 				break
 			}
@@ -102,6 +104,7 @@ func (e *Engine) ownPresenceLoop(ctx context.Context, conn Connection) {
 			} else {
 				stanza = xmppwire.BuildPresenceOptions(desired)
 			}
+			xmppwire.AddUserNickPresence(stanza, nickname)
 			if err := conn.Send(ctx, stanza); err != nil {
 				e.log.Debug().Err(err).Msg("Failed to send updated XMPP presence")
 				return
@@ -111,9 +114,11 @@ func (e *Engine) ownPresenceLoop(ctx context.Context, conn Connection) {
 				e.ownPresenceLast = desired
 				e.ownPresenceLastAvatar = avatarKnown
 				e.ownPresenceLastAvaHash = avatarHash
+				e.ownPresenceLastNick = nickname
 				e.ownPresenceHasLast = true
 			}
-			unchanged := e.ownPresenceDesired == desired &&
+			currentDesired, currentNick := e.effectiveOwnPresence(e.ownPresenceDesired)
+			unchanged := currentDesired == desired && currentNick == nickname &&
 				e.ownAvatarPresenceKnown == avatarKnown && e.ownAvatarPresenceHash == avatarHash
 			e.ownPresenceMu.Unlock()
 			if unchanged {

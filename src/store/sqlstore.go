@@ -23,7 +23,7 @@ import (
 	_ "github.com/mautrix-xmpp/mautrix-xmpp/src/internal/logsafe"
 )
 
-//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql
+//go:embed schema.sql schema_v2.sql schema_v3.sql schema_v4.sql schema_v5.sql schema_v6.sql
 var schemaFS embed.FS
 
 var upgradeTable = dbutil.BuildUpgradeTable().

@@ -1,0 +1,9 @@
+# Contact and account profiles
+
+The bridge synchronizes bounded nickname, description/status and nickname hints without treating them as identity.
+
+**XMPP contacts → Matrix rooms:** accepted, non-blocked contacts' live presence `<status>` and XEP-0172 `<nick>` update the existing direct room. A contact's description is rendered above the stable line, separated by one blank line (`<status>\n\nXMPP private chat with <bare JID>`); clearing it restores the original description. Nickname changes are applied to the room name using the existing precedence: owner-assigned roster name, advertised nickname, then localpart/bare JID. Presence is authoritative while online; XEP-0172 PEP notifications and initial vCard `NICKNAME`/`NOTE` (or `DESC`) fetches provide persistent fallbacks. Updates are persisted as display hints and queued independently of the message pipeline. Profile events never create rooms; blocked/removed contacts clear profile-derived hints.
+
+**Matrix profile → linked XMPP accounts:** Matrix display names and status messages are applied to every XMPP login owned by the Matrix user. The status is written to the account's vCard `NOTE` (preserving unrelated fields such as photo and formatted name), published as a nickname PEP item where supported, and advertised in presence as `<status>`/XEP-0172 `<nick>`. Every own-vCard read-modify-write is serialized with avatar updates so neither loses fields. Matrix remains authoritative and the latest state is reapplied after reconnect; clearing removes the owned fields. MUC occupant nicknames are not changed automatically.
+
+Limits: text is normalized to bounded single-line UTF-8 (256 bytes for room profile hints), vCard fields are never echoed as arbitrary XML, and unsupported PEP/vCard servers still receive presence fields. Profile changes are not messages, are not retried through the durable outbox, and do not block message delivery.

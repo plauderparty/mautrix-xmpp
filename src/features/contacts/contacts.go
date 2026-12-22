@@ -38,9 +38,11 @@ type Record struct {
 
 	// RosterName is the name the account owner assigned to the contact in
 	// the XMPP roster. AdvertisedNick is the last nickname the contact
-	// advertised about themself with XEP-0172. Both are display hints only.
-	RosterName     string
-	AdvertisedNick string
+	// advertised about themself with XEP-0172. AdvertisedStatus is the last
+	// profile status advertised through presence/vCard. All are display hints.
+	RosterName       string
+	AdvertisedNick   string
+	AdvertisedStatus string
 }
 
 // Validate rejects malformed persistent records.
@@ -57,7 +59,7 @@ func (r Record) Validate() error {
 	if r.Accepted && r.PendingIn {
 		return errors.New("accepted contact cannot have a pending inbound subscription")
 	}
-	if !isNormalizedDisplayName(r.RosterName) || !isNormalizedDisplayName(r.AdvertisedNick) {
+	if !isNormalizedDisplayName(r.RosterName) || !isNormalizedDisplayName(r.AdvertisedNick) || !isNormalizedDisplayName(r.AdvertisedStatus) {
 		return errors.New("contact display name is not normalized")
 	}
 	return nil
@@ -99,6 +101,12 @@ func (r *Record) SetRosterName(name string) {
 // clears it.
 func (r *Record) SetAdvertisedNick(nick string) {
 	r.AdvertisedNick = NormalizeDisplayName(nick)
+}
+
+// SetAdvertisedStatus stores a normalized, single-line profile status hint.
+// An empty value clears it.
+func (r *Record) SetAdvertisedStatus(status string) {
+	r.AdvertisedStatus = NormalizeDisplayName(status)
 }
 
 // NewFromRoster creates a record for a contact that already exists on the
@@ -147,6 +155,7 @@ func (r *Record) Remove() {
 	r.NeedsRevoke = true
 	r.RosterName = ""
 	r.AdvertisedNick = ""
+	r.AdvertisedStatus = ""
 }
 
 // AppliedSubscription processes a presence stanza that confirms a change to
@@ -181,6 +190,7 @@ func (r *Record) AppliedRosterItem(subscription, ask string, exists bool) {
 		r.SubscribePending = false
 		r.RosterName = ""
 		r.AdvertisedNick = ""
+		r.AdvertisedStatus = ""
 		if !r.NeedsRevoke {
 			r.Accepted = false
 			r.PendingIn = false

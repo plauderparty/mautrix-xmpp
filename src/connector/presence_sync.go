@@ -181,12 +181,18 @@ func (c *Connector) applyMatrixPresenceToUser(ctx context.Context, user *bridgev
 }
 
 func (c *Connector) cachedMatrixPresence(mxid id.UserID) presence.MatrixState {
+	state, _ := c.cachedMatrixPresenceKnown(mxid)
+	return state
+}
+
+func (c *Connector) cachedMatrixPresenceKnown(mxid id.UserID) (presence.MatrixState, bool) {
 	if c == nil || mxid == "" {
-		return presence.MatrixState{}
+		return presence.MatrixState{}, false
 	}
 	c.matrixPresenceMu.Lock()
 	defer c.matrixPresenceMu.Unlock()
-	return c.matrixPresence[mxid]
+	state, ok := c.matrixPresence[mxid]
+	return state, ok
 }
 
 func matrixStateFromPresence(raw string, status string) presence.MatrixState {
@@ -249,6 +255,7 @@ func (c *Connector) setMatrixPresenceState(ctx context.Context, user *bridgev2.U
 	c.matrixPresence[user.MXID] = state
 	c.matrixPresenceMu.Unlock()
 	c.applyMatrixPresenceToUser(ctx, user)
+	c.queueMatrixProfileSync(user.MXID)
 }
 
 func unwrapManagementRoomBot(api bridgev2.MatrixAPI) bridgev2.MatrixAPI {

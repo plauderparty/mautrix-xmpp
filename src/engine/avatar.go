@@ -733,6 +733,11 @@ func (e *Engine) applyOwnAvatar(ctx context.Context, _ Connection, desired *ownA
 	if desired == nil {
 		return nil
 	}
+	// vCard writes are read-modify-write operations; serialize them with the
+	// profile worker so nickname/status updates and avatars preserve each
+	// other's fields.
+	e.ownVCardMu.Lock()
+	defer e.ownVCardMu.Unlock()
 	runCtx, cancel := context.WithTimeout(ctx, ownAvatarRequestTimeout)
 	defer cancel()
 	own := e.cfg.Account.Bare()

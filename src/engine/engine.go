@@ -61,6 +61,24 @@ type Engine struct {
 	ownAvatarPresenceHash  string
 	ownPresenceConn        Connection
 	ownPresenceWake        chan struct{}
+	ownPresenceLastNick    string
+
+	// Own profile text is synchronized from the Matrix profile. The vCard and
+	// nickname PEP worker coalesces the latest desired state and reapplies it
+	// per connection. ownVCardMu serializes read-modify-write operations with
+	// the avatar worker so neither update can discard the other's fields.
+	ownProfileMu         sync.Mutex
+	ownProfileDesired    ownProfileState
+	ownProfileDesiredGen uint64
+	ownProfileWake       chan struct{}
+	ownVCardMu           sync.Mutex
+
+	// Contact profile fetches are bounded asynchronous refreshes used for
+	// XEP-0172 PEP nicknames and vCard profile fallbacks.
+	profileMu    sync.Mutex
+	profileQueue map[string]profileFetchRequest
+	profileSeen  map[string]struct{}
+	profileWake  chan struct{}
 
 	// Own avatar state is driven by the Matrix profile (Matrix wins) and
 	// reconciled with live XMPP changes. Contact avatars are cached per bare
@@ -207,6 +225,10 @@ func New(cfg Config, dialer Dialer, store Store, sink Sink, log zerolog.Logger) 
 		presence:           presence.New(),
 		ownPresenceDesired: cfg.Presence,
 		ownPresenceWake:    make(chan struct{}, 1),
+		ownProfileWake:     make(chan struct{}, 1),
+		profileQueue:       make(map[string]profileFetchRequest),
+		profileSeen:        make(map[string]struct{}),
+		profileWake:        make(chan struct{}, 1),
 		avatarCache:        make(map[string]cachedUserAvatar),
 		avatarQueue:        make(map[string]avatarFetchRequest),
 		avatarSeen:         make(map[string]struct{}),
@@ -356,6 +378,7 @@ func (e *Engine) Run(ctx context.Context) {
 		e.conn = conn
 		e.mu.Unlock()
 		e.resetAvatarSession()
+		e.resetProfileSession()
 		e.clearOMEMODeviceCache()
 		e.uploadMu.Lock()
 		e.uploadService, e.uploadMax, e.uploadChecked = "", 0, false
@@ -381,6 +404,11 @@ func (e *Engine) Run(ctx context.Context) {
 			defer close(ownAvatarDone)
 			e.ownAvatarLoop(runCtx, conn)
 		}()
+		ownProfileDone := make(chan struct{})
+		go func() {
+			defer close(ownProfileDone)
+			e.ownProfileLoop(runCtx, conn)
+		}()
 		results := make(chan error, 2)
 		go func() { results <- e.receiveLoop(runCtx, conn) }()
 		// Cancel the whole session when a loop exits so setup and flush IQ
@@ -395,6 +423,11 @@ func (e *Engine) Run(ctx context.Context) {
 		go func() {
 			defer close(contactDone)
 			e.contactLoop(runCtx, conn)
+		}()
+		profileDone := make(chan struct{})
+		go func() {
+			defer close(profileDone)
+			e.contactProfileLoop(runCtx, conn)
 		}()
 		// OMEMO is enabled by default for every account. Setup runs after the
 		// receive loop (IQ responses need it) and before the outbox starts so a
@@ -458,7 +491,9 @@ func (e *Engine) Run(ctx context.Context) {
 		<-typingDone
 		<-avatarDone
 		<-ownAvatarDone
+		<-ownProfileDone
 		<-contactDone
+		<-profileDone
 		<-historyDone
 		<-blockSyncDone
 		e.failQueries(errors.New("XMPP connection closed"))

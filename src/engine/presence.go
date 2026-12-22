@@ -86,6 +86,8 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 		return
 	}
 	if blocked {
+		emptyNick, emptyStatus := "", ""
+		e.updateAdvertisedProfile(ctx, bare, &emptyNick, &emptyStatus)
 		e.forgetPresence(ctx, bare)
 		return
 	}
@@ -111,16 +113,26 @@ func (e *Engine) handleRosterPresence(ctx context.Context, stanza *xmppwire.Elem
 	before := e.presence.Summary(bare.String())
 	e.presence.Update(bare.String(), info.From.Resource, available, info.Show, info.Status, advertised, info.Priority)
 	after := e.presence.Summary(bare.String())
-	observedNick := ""
+	observedNick, observedStatus := "", ""
 	if after.Online {
 		observedNick = e.presence.AdvertisedNickname(bare.String())
+		observedStatus = after.Status
 	}
 	e.presenceMu.Unlock()
 	if before != after {
 		e.notifyRosterPresence(ctx, bare, after)
 	}
 	if after.Online {
-		e.updateAdvertisedNick(ctx, bare, observedNick)
+		e.observePresenceProfile(ctx, bare, observedNick, observedStatus)
+		e.profileMu.Lock()
+		_, seen := e.profileSeen[bare.String()]
+		if !seen && len(e.profileSeen) < maxQueuedProfileFetches {
+			e.profileSeen[bare.String()] = struct{}{}
+		}
+		e.profileMu.Unlock()
+		if !seen {
+			e.queueContactProfileFetch(bare, false)
+		}
 	}
 }
 

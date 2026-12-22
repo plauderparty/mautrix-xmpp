@@ -109,6 +109,13 @@ type ContactNameSink interface {
 	HandleContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) error
 }
 
+// ContactProfileSink extends ContactNameSink with the contact's latest
+// advertised profile status. Implementations must queue Matrix work and return
+// promptly; callbacks may run on the receive loop.
+type ContactProfileSink interface {
+	HandleContactProfile(ctx context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error
+}
+
 // ContactRequestSink is optionally implemented by a Sink to present a new
 // inbound XMPP subscription request to the user for approval.
 type ContactRequestSink interface {

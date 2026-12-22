@@ -18,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/engine"
+	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/contacts"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/identity"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/xmpp/wire"
@@ -252,13 +253,17 @@ func avatarFileExtension(mimeType string) string {
 // since the last synchronized state and double puppeting can update the real
 // Matrix profile.
 type matrixProfileState struct {
-	AvatarURL       id.ContentURIString
-	ContentID       string
-	MIMEType        string
-	Data            []byte
-	Known           bool
-	LastSynced      string
-	LastSyncedKnown bool
+	AvatarURL        id.ContentURIString
+	ContentID        string
+	MIMEType         string
+	Data             []byte
+	Known            bool
+	LastSynced       string
+	LastSyncedKnown  bool
+	DisplayName      string
+	DisplayNameKnown bool
+	Status           string
+	StatusKnown      bool
 }
 
 type ownAvatarEvent struct {
@@ -296,9 +301,11 @@ func (c *Connector) handleMatrixProfileMember(ctx context.Context, evt *event.Ev
 		return
 	}
 	avatarURL := member.AvatarURL
+	displayName := member.Displayname
 	c.profileAvatarMu.Lock()
 	state := c.matrixProfiles[mxid]
-	if state != nil && state.Known && state.AvatarURL == avatarURL && state.LastSyncedKnown {
+	if state != nil && state.Known && state.AvatarURL == avatarURL && state.LastSyncedKnown &&
+		state.DisplayNameKnown && state.DisplayName == displayName {
 		c.profileAvatarMu.Unlock()
 		return
 	}
@@ -476,15 +483,29 @@ func (c *Connector) processProfileAvatarJob(ctx context.Context, mxid id.UserID,
 	applyMatrix := func() { c.applyMatrixProfileAvatarToLogins(viewCtx, mxid, &state) }
 
 	profileCtx, cancelProfile := context.WithTimeout(ctx, matrixAvatarUploadTimeout)
+	presenceState, statusKnown := c.cachedMatrixPresenceKnown(mxid)
+	if statusKnown {
+		state.Status = presenceState.Status
+		state.StatusKnown = true
+		// Apply observed status text immediately; reading the profile/avatar
+		// must not delay the independent presence-mode sync or description.
+		c.applyMatrixProfileTextToLogins(viewCtx, mxid, &state)
+	}
 	profile, err := c.getMatrixUserProfile(profileCtx, mxid)
 	cancelProfile()
 	if err != nil {
 		c.br.Log.Debug().Err(err).Stringer("user_id", mxid).Msg("Failed to read Matrix user profile for avatar sync")
+		c.applyMatrixProfileTextToLogins(viewCtx, mxid, &state)
 		if state.Known {
 			applyMatrix()
 		}
 		return
 	}
+	displayName := profile.DisplayName
+	state.DisplayName = contacts.NormalizeDisplayName(displayName)
+	state.DisplayNameKnown = true
+	c.applyMatrixProfileTextToLogins(viewCtx, mxid, &state)
+
 	avatarURL := id.ContentURIString(profile.AvatarURL.String())
 	switch {
 	case avatarURL == "":
@@ -612,6 +633,40 @@ func (c *Connector) doublePuppetIntent(ctx context.Context, mxid id.UserID) brid
 	return api
 }
 
+func (c *Connector) applyMatrixProfileTextToLogins(ctx context.Context, mxid id.UserID, state *matrixProfileState) {
+	if c == nil || c.br == nil || state == nil {
+		return
+	}
+	var nickname, status *string
+	if state.DisplayNameKnown {
+		value := state.DisplayName
+		nickname = &value
+	}
+	if state.StatusKnown {
+		value := state.Status
+		status = &value
+	}
+	if nickname == nil && status == nil {
+		return
+	}
+	for _, login := range c.br.GetAllCachedUserLogins() {
+		if login == nil || login.User == nil || login.User.MXID != mxid {
+			continue
+		}
+		client, ok := login.Client.(*XMPPClient)
+		if !ok || client == nil || client.purging.Load() {
+			continue
+		}
+		eng := client.getEngine()
+		if eng == nil {
+			continue
+		}
+		if err := eng.SetOwnProfile(ctx, nickname, status); err != nil {
+			login.Log.Debug().Err(err).Msg("Failed to queue XMPP profile update")
+		}
+	}
+}
+
 func (c *Connector) applyMatrixProfileAvatarToLogins(ctx context.Context, mxid id.UserID, state *matrixProfileState) {
 	if c == nil || c.br == nil || state == nil {
 		return
@@ -668,7 +723,12 @@ func (c *XMPPClient) UpdateProfile(ctx context.Context, params *bridgev2.Profile
 		return bridgev2.RespError(mautrix.MInvalidParam.WithMessage("A name or avatar is required"))
 	}
 	if params.Name != nil {
-		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("XMPP profile name updates are not supported; Matrix profile names stay authoritative"))
+		if err := eng.SetOwnProfile(ctx, params.Name, nil); err != nil {
+			return bridgev2.WrapErrorInStatus(err)
+		}
+		if params.Avatar == nil {
+			return nil
+		}
 	}
 	if params.Avatar == nil {
 		return nil

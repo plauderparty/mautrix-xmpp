@@ -95,6 +95,7 @@ type fakeMatrix struct {
 
 	profileConfigured bool
 	avatarURLs        map[id.UserID]id.ContentURIString
+	displayNames      map[id.UserID]string
 	doublePuppet      bool
 }
 
@@ -106,6 +107,7 @@ func newFakeMatrix() *fakeMatrix {
 		ghostPresenceErr:      make(map[id.UserID]error),
 		ghostPresenceAttempts: make(map[id.UserID]int),
 		avatarURLs:            make(map[id.UserID]id.ContentURIString),
+		displayNames:          make(map[id.UserID]string),
 		state:                 make(map[id.RoomID]map[string]json.RawMessage),
 	}
 }
@@ -394,7 +396,7 @@ func (i *fakeIntent) GetProfileFor(_ context.Context, userID id.UserID) (*mautri
 	if !i.matrix.profileConfigured {
 		return nil, errors.New("profile not configured")
 	}
-	resp := &mautrix.RespUserProfile{}
+	resp := &mautrix.RespUserProfile{DisplayName: i.matrix.displayNames[userID]}
 	if raw := i.matrix.avatarURLs[userID]; raw != "" {
 		parsed, err := id.ParseContentURI(string(raw))
 		if err != nil {

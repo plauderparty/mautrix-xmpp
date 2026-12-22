@@ -1,6 +1,6 @@
 # Contacts and subscriptions
 
-Each account stores a per-bare-JID contact record separating local consent (`Accepted`, message requests) from confirmed server subscription state. Roster display names and XEP-0172 advertised nicknames are persisted as bounded single-line hints, not identities.
+Each account stores a per-bare-JID contact record separating local consent (`Accepted`, message requests) from confirmed server subscription state. Roster display names and XEP-0172/vCard advertised nicknames and profile status are persisted as bounded single-line hints, not identities. Profile status is shown in existing direct-room descriptions and nickname changes update room names.
 
 - Existing roster contacts count as accepted; server roster removal clears consent unless an explicit local removal is still pending.
 - Incoming subscription requests from unknown/removed contacts remain pending and are announced once in the management room. Accepting the message request, replying, or starting a chat records consent and queues subscribe/approve operations.

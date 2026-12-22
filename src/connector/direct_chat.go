@@ -13,12 +13,21 @@ import (
 	"github.com/mautrix-xmpp/mautrix-xmpp/src/features/messaging"
 )
 
-var _ engine.ContactNameSink = (*XMPPClient)(nil)
+var (
+	_ engine.ContactNameSink    = (*XMPPClient)(nil)
+	_ engine.ContactProfileSink = (*XMPPClient)(nil)
+)
 
-// directChatTopic is the stable description for a direct XMPP chat. It always
-// contains the full bare JID, even when the room name is shortened.
-func directChatTopic(peer identity.JID) string {
-	return "XMPP private chat with " + peer.Bare().String()
+// directChatTopic is the description for a direct XMPP chat. It always
+// contains the full bare JID, even when the room name is shortened. A current
+// profile status is placed above the stable line, separated by a blank line.
+func directChatTopic(peer identity.JID, status string) string {
+	base := "XMPP private chat with " + peer.Bare().String()
+	status = contacts.NormalizeDisplayName(status)
+	if status == "" {
+		return base
+	}
+	return status + "\n\n" + base
 }
 
 // directChatName chooses the Matrix room name for a direct chat. The account
@@ -39,14 +48,14 @@ func directChatName(account, peer identity.JID, rosterName, advertisedNick strin
 }
 
 func (c *XMPPClient) directChatDisplay(ctx context.Context, peer identity.JID) (name, topic string, err error) {
-	rosterName, advertisedNick := "", ""
+	rosterName, advertisedNick, advertisedStatus := "", "", ""
 	if eng := c.getEngine(); eng != nil {
-		rosterName, advertisedNick, err = eng.ContactNameHints(ctx, peer.Bare())
+		rosterName, advertisedNick, advertisedStatus, err = eng.ContactProfileHints(ctx, peer.Bare())
 		if err != nil {
 			return "", "", err
 		}
 	}
-	return directChatName(c.Account, peer, rosterName, advertisedNick), directChatTopic(peer), nil
+	return directChatName(c.Account, peer, rosterName, advertisedNick), directChatTopic(peer, advertisedStatus), nil
 }
 
 // directChatAvatar returns the peer's avatar for an XMPP direct chat room.
@@ -90,7 +99,7 @@ func (c *XMPPClient) directChatAvatar(ctx context.Context, peer identity.JID) *b
 }
 
 func contactNameChatInfo(client *XMPPClient, customName bool, update contactNameUpdate) *bridgev2.ChatInfo {
-	topic := directChatTopic(update.jid)
+	topic := directChatTopic(update.jid, update.advertisedStatus)
 	info := &bridgev2.ChatInfo{Topic: &topic}
 	if !customName {
 		name := directChatName(client.Account, update.jid, update.rosterName, update.advertisedNick)
@@ -109,24 +118,37 @@ func portalMetadata(portal *bridgev2.Portal) *PortalMetadata {
 }
 
 type contactNameUpdate struct {
-	client         *XMPPClient
-	jid            identity.JID
-	rosterName     string
-	advertisedNick string
+	client           *XMPPClient
+	jid              identity.JID
+	rosterName       string
+	advertisedNick   string
+	advertisedStatus string
 }
 
 // HandleContactName implements engine.ContactNameSink. It coalesces the latest
 // display-name hints in memory and wakes a worker so the XMPP receive loop is
 // never blocked on bridgev2 or Matrix I/O.
-func (c *XMPPClient) HandleContactName(_ context.Context, jid identity.JID, rosterName, advertisedNick string) error {
+func (c *XMPPClient) HandleContactName(ctx context.Context, jid identity.JID, rosterName, advertisedNick string) error {
+	advertisedStatus := ""
+	if eng := c.getEngine(); eng != nil && !jid.IsZero() {
+		if _, _, status, err := eng.ContactProfileHints(ctx, jid.Bare()); err == nil {
+			advertisedStatus = status
+		}
+	}
+	return c.HandleContactProfile(ctx, jid, rosterName, advertisedNick, advertisedStatus)
+}
+
+// HandleContactProfile implements engine.ContactProfileSink. The whole latest
+// hint set is queued so a status update cannot erase a nickname and vice versa.
+func (c *XMPPClient) HandleContactProfile(_ context.Context, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) error {
 	if c == nil || c.Main == nil || c.UserLogin == nil || jid.IsZero() {
 		return nil
 	}
-	c.Main.queueContactName(c, jid.Bare(), rosterName, advertisedNick)
+	c.Main.queueContactProfile(c, jid.Bare(), rosterName, advertisedNick, advertisedStatus)
 	return nil
 }
 
-func (c *Connector) queueContactName(client *XMPPClient, jid identity.JID, rosterName, advertisedNick string) {
+func (c *Connector) queueContactProfile(client *XMPPClient, jid identity.JID, rosterName, advertisedNick, advertisedStatus string) {
 	if c == nil || client == nil || client.UserLogin == nil || jid.IsZero() {
 		return
 	}
@@ -136,7 +158,8 @@ func (c *Connector) queueContactName(client *XMPPClient, jid identity.JID, roste
 		c.contactNames = make(map[networkid.PortalKey]contactNameUpdate)
 	}
 	c.contactNames[key] = contactNameUpdate{
-		client: client, jid: jid, rosterName: rosterName, advertisedNick: advertisedNick,
+		client: client, jid: jid, rosterName: rosterName,
+		advertisedNick: advertisedNick, advertisedStatus: advertisedStatus,
 	}
 	c.contactNameMu.Unlock()
 	select {

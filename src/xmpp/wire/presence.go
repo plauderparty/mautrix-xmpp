@@ -104,6 +104,15 @@ func buildPresenceFields(opts PresenceOptions) *Element {
 	return out
 }
 
+// AddUserNickPresence adds the optional XEP-0172 nickname extension to one
+// outgoing presence stanza. The caller normalizes the bounded display text.
+func AddUserNickPresence(out *Element, nickname string) *Element {
+	if out != nil && nickname != "" {
+		out.Add(WithText(NSNick, "nick", nickname))
+	}
+	return out
+}
+
 // BuildUnavailablePresence broadcasts that the account is going unavailable.
 // Clients SHOULD send it before closing their presence session.
 func BuildUnavailablePresence() *Element {

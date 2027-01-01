@@ -165,6 +165,7 @@ func (e *Engine) handleLegacyOMEMOInbound(ctx context.Context, conn Connection, 
 			} else {
 				event = decoded
 				applyOuterReplyMetadata(event, enc)
+				applyOuterCorrectionMetadata(event, enc.Inner)
 			}
 		}
 	}

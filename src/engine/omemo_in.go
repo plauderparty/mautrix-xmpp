@@ -61,6 +61,29 @@ func applyOuterReplyMetadata(event *messaging.Event, enc *xmppwire.EncryptedInbo
 	event.ReplyFallback = outer.Fallback
 }
 
+// applyOuterCorrectionMetadata turns a decrypted body into an edit when the
+// outer encrypted stanza carried XEP-0308 replacement metadata. An
+// authenticated correction already decoded from the inner payload always wins.
+// Outer metadata is unauthenticated, like the legacy reply compatibility path,
+// but sender matching and reference resolution still happen before it can
+// touch an existing message.
+func applyOuterCorrectionMetadata(event *messaging.Event, outer *xmppwire.Element) {
+	if event == nil || outer == nil || event.Kind != messaging.EventMessage || event.Body == "" {
+		return
+	}
+	target := xmppwire.DecodeOuterCorrection(outer)
+	if target == "" {
+		return
+	}
+	event.Kind = messaging.EventEdit
+	event.Replaces = target
+	// Correction replaces the logical payload; keep reply fallback metadata
+	// from making the event invalid as an edit.
+	event.ReplyTo = ""
+	event.ReplyToJID = identity.JID{}
+	event.ReplyFallback = nil
+}
+
 func (e *Engine) omemoInboxItem(event *messaging.Event) (reliability.InboxItem, error) {
 	payload, err := json.Marshal(event)
 	if err != nil {
@@ -192,6 +215,7 @@ func (e *Engine) handleOMEMOInbound(ctx context.Context, conn Connection, stanza
 				} else {
 					event = decoded
 					applyOuterReplyMetadata(event, enc)
+					applyOuterCorrectionMetadata(event, enc.Inner)
 				}
 			}
 		}

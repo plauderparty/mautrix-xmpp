@@ -454,3 +454,50 @@ func TestBuildEncryptedMessagesRequestOuterReceipts(t *testing.T) {
 		t.Fatalf("inner SCE content duplicated outer hints: %#v", inner.Children)
 	}
 }
+
+func TestBuildMessageEditReferencesSenderAssignedID(t *testing.T) {
+	ev := &messaging.Event{
+		Kind: messaging.EventEdit, Account: identity.MustParseJID("me@example.com"),
+		Chat:     messaging.DirectChat(identity.MustParseJID("peer@example.org")),
+		OriginID: "edit-origin-1", Sender: identity.MustParseJID("me@example.com"),
+		Replaces: "original-sender-id", Body: "corrected body",
+	}
+	stanza, err := BuildMessage(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stanza.Attr("id") != "edit-origin-1" {
+		t.Fatalf("correction stanza id = %q", stanza.Attr("id"))
+	}
+	replace := stanza.Child(NSCorrection, "replace")
+	if replace == nil || replace.Attr("id") != "original-sender-id" {
+		t.Fatalf("correction target = %#v", replace)
+	}
+	if stanza.Child(NSClient, "body") == nil {
+		t.Fatal("correction body missing")
+	}
+	if fallback := stanza.Child(NSFallback, "fallback"); fallback == nil || fallback.Attr("for") != NSCorrection {
+		t.Fatalf("correction fallback = %#v", fallback)
+	}
+}
+
+func TestDecodeOuterCorrection(t *testing.T) {
+	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<body>fallback</body>
+		<encrypted xmlns="urn:xmpp:omemo:2"></encrypted>
+		<replace xmlns="urn:xmpp:message-correct:0" id="sender-origin"/>
+	</message>`)
+	if got := DecodeOuterCorrection(el); got != "sender-origin" {
+		t.Fatalf("outer correction target = %q", got)
+	}
+	if got := DecodeOuterCorrection(parseXML(t, `<message xmlns="jabber:client"/>`)); got != "" {
+		t.Fatalf("missing correction decoded as %q", got)
+	}
+	mixed := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org" to="me@example.com" type="chat">
+		<retract xmlns="urn:xmpp:message-retract:1" id="retract-target"/>
+		<replace xmlns="urn:xmpp:message-correct:0" id="edit-target"/>
+	</message>`)
+	if got := DecodeOuterCorrection(mixed); got != "" {
+		t.Fatalf("retraction with correction fallback decoded as edit %q", got)
+	}
+}

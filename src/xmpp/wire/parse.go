@@ -680,6 +680,18 @@ func DecodeOuterReply(inner *Element, body string) *OuterReply {
 	}
 }
 
+// DecodeOuterCorrection extracts XEP-0308 correction target metadata carried
+// outside an encrypted payload. Legacy OMEMO encrypts only the body, so
+// clients that send corrections there place <replace/> in the outer stanza.
+// The metadata is not authenticated; callers must prefer correction metadata
+// decrypted from an authenticated OMEMO 2 SCE payload.
+func DecodeOuterCorrection(inner *Element) string {
+	if inner == nil || retractionTarget(inner) != "" {
+		return ""
+	}
+	return boundedID(correctionTarget(inner))
+}
+
 // replyFallbackRanges extracts the XEP-0428 compatibility fallback regions
 // for an XEP-0461 reply. If a client did not send an explicit fallback marker,
 // a conservative leading "> " quote block is recognized as the common legacy

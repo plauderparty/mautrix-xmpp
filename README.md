@@ -41,7 +41,7 @@ The bridge implements the standards used for Matrix↔XMPP messaging. Supporting
 | XEP-0359 (stanza IDs) | Supported | Archive, origin and stanza IDs are scoped and deduplicated. |
 | XEP-0184 / XEP-0333 (receipts / markers) | Supported | Best-effort delivery and read markers. |
 | XEP-0085 (chat states) | Supported | Typing indicators; ephemeral and never create portals. |
-| XEP-0308 (message correction) | Partial | Edits work in plaintext and OMEMO 2; legacy OMEMO cannot carry them and fails visibly. |
+| XEP-0308 (message correction) | Partial | Edits work in plaintext and OMEMO 2; legacy OMEMO encrypts the replacement body and carries the correction target outside encryption. |
 | XEP-0424 / XEP-0444 / XEP-0461 (retraction / reaction / reply) | Partial | Full in plaintext and OMEMO 2; legacy OMEMO carries reactions/replies outside encryption and cannot retract. |
 | XEP-0428 / XEP-0334 (fallback / hints) | Partial | Bounded fallback and hint handling; unsupported markup retains text. |
 | XEP-0393 (message styling) | Supported | Strict block/span styling; outbound styling is round-trip checked and otherwise falls back to plain text with XHTML. |

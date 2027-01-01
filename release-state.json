@@ -1,8 +1,8 @@
 {
-  "build": 27,
-  "commit": "281bc54dec1ec4ae97f9cfbe678992e86eebd4b3",
-  "month": 12,
+  "build": 1,
+  "commit": "438a8016813a554d5fb6113a379c3315606e6d4c",
+  "month": 1,
   "schema": 1,
-  "version": "26.12.27",
-  "year": 2026
+  "version": "27.01.1",
+  "year": 2027
 }

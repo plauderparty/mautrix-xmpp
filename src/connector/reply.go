@@ -86,34 +86,77 @@ func (c *XMPPClient) outboundReplyTarget(chat messaging.Chat, target *database.M
 	if target == nil {
 		return "", identity.JID{}
 	}
-	var id string
 	var to identity.JID
-	if meta, _ := target.Metadata.(*MessageMetadata); meta != nil {
-		if chat.Kind == messaging.ChatGroup {
-			room := chat.Peer.Bare().String()
-			for _, sid := range meta.StanzaIDs {
-				if sid.ID != "" && sid.By == room {
-					id = sid.ID
-					break
-				}
-			}
-		}
-		if id == "" {
-			id = meta.OriginID
-			if id == "" {
-				id = meta.RemoteID
-			}
-		}
-		if meta.AuthorJID != "" {
-			if parsed, err := identity.ParseJID(meta.AuthorJID); err == nil {
-				to = parsed
-			}
+	if meta, _ := target.Metadata.(*MessageMetadata); meta != nil && meta.AuthorJID != "" {
+		if parsed, err := identity.ParseJID(meta.AuthorJID); err == nil {
+			to = parsed
 		}
 	}
 	if to.IsZero() {
 		to = c.inferReplyAuthorJID(chat, target)
 	}
-	return id, to
+	return c.outboundStanzaTargetID(chat, target), to
+}
+
+// groupRoomStanzaID returns the room-assigned XEP-0359 stanza-id for a MUC
+// message, if one was recorded.
+func groupRoomStanzaID(chat messaging.Chat, meta *MessageMetadata) string {
+	if chat.Kind != messaging.ChatGroup || meta == nil {
+		return ""
+	}
+	room := chat.Peer.Bare().String()
+	for _, sid := range meta.StanzaIDs {
+		if sid.ID != "" && sid.By == room {
+			return sid.ID
+		}
+	}
+	return ""
+}
+
+// outboundStanzaTargetID chooses the identifier used by XEP-0444 reactions,
+// XEP-0424 retractions and XEP-0461 replies. XEP-0444/XEP-0424 require the
+// room-assigned stanza-id in MUCs; outside MUCs the sender's origin-id is
+// preferred, falling back to the raw stanza id. Legacy metadata without those
+// fields still resolves.
+func (c *XMPPClient) outboundStanzaTargetID(chat messaging.Chat, target *database.Message) string {
+	if target == nil {
+		return ""
+	}
+	meta, _ := target.Metadata.(*MessageMetadata)
+	if meta == nil {
+		return ""
+	}
+	if id := groupRoomStanzaID(chat, meta); id != "" {
+		return id
+	}
+	if meta.OriginID != "" {
+		return meta.OriginID
+	}
+	return meta.RemoteID
+}
+
+// outboundCorrectionTargetID chooses the identifier used by XEP-0308 message
+// corrections. Unlike replies, retractions and reactions, XEP-0308 must
+// address the id the original sender assigned: the XEP-0359 origin-id when
+// present, otherwise the raw stanza id. Referencing the MUC room-assigned
+// stanza-id breaks correction matching on compliant clients, which render the
+// correction as a brand-new message. The room stanza-id is retained only as a
+// fallback for legacy metadata that has no sender-assigned id.
+func (c *XMPPClient) outboundCorrectionTargetID(chat messaging.Chat, target *database.Message) string {
+	if target == nil {
+		return ""
+	}
+	meta, _ := target.Metadata.(*MessageMetadata)
+	if meta == nil {
+		return ""
+	}
+	if meta.OriginID != "" {
+		return meta.OriginID
+	}
+	if meta.RemoteID != "" {
+		return meta.RemoteID
+	}
+	return groupRoomStanzaID(chat, meta)
 }
 
 func (c *XMPPClient) inferReplyAuthorJID(chat messaging.Chat, target *database.Message) identity.JID {
@@ -215,10 +258,12 @@ func replyTrimmedMatrixContent(content *event.MessageEventContent, hasReply bool
 
 // HandleSuppressedEcho persists server-assigned identifiers observed on an
 // echo of a bridge-sent message. Group replies need the room stanza-id, which
-// is only known after the echo arrives, so update the saved message metadata
-// off the receive loop in the connector's serialized task queue.
+// is only known after the echo arrives, and control events from another XMPP
+// client of the same account need the account's occupant identity indexed as
+// well. Both are updated off the receive loop in the connector's serialized
+// task queue.
 func (c *XMPPClient) HandleSuppressedEcho(_ context.Context, ev *messaging.Event) {
-	if c == nil || ev == nil || ev.OriginID == "" || len(ev.StanzaIDs) == 0 ||
+	if c == nil || ev == nil || ev.OriginID == "" || ev.Kind != messaging.EventMessage ||
 		c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
 		return
 	}
@@ -228,9 +273,15 @@ func (c *XMPPClient) HandleSuppressedEcho(_ context.Context, ev *messaging.Event
 }
 
 func (c *XMPPClient) persistSuppressedEchoMetadata(ev *messaging.Event) {
+	if ev == nil || ev.OriginID == "" || c.Main == nil || c.Main.br == nil || c.UserLogin == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	bridgeID := c.outboundBridgeID(ev.Chat, ev.OriginID)
+	if err := c.putMessageRefs(ctx, ev, string(bridgeID)); err != nil {
+		c.UserLogin.Log.Warn().Err(err).Str("portal", ev.Chat.PortalID()).Msg("Failed to store sent XMPP message echo references")
+	}
 	delay := 50 * time.Millisecond
 	for attempt := 0; attempt < 6; attempt++ {
 		if ctx.Err() != nil {

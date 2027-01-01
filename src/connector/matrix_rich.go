@@ -76,7 +76,7 @@ func (c *XMPPClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixE
 	if msg.Content == nil || (msg.Content.MsgType != event.MsgText && msg.Content.MsgType != event.MsgNotice) {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixEditOnlyText, nil)))
 	}
-	target := remoteIDOf(msg.EditTarget)
+	target := c.outboundCorrectionTargetID(chat, msg.EditTarget)
 	if target == "" {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixEditUnknownTarget, nil)))
 	}
@@ -108,7 +108,7 @@ func (c *XMPPClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
 		return err
 	}
-	target := remoteIDOf(msg.TargetMessage)
+	target := c.outboundStanzaTargetID(chat, msg.TargetMessage)
 	if target == "" {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixDeleteUnknownTarget, nil)))
 	}
@@ -156,7 +156,7 @@ func (c *XMPPClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 	if handled, err := c.Main.decisions.gatePortal(ctx, c, msg.Portal, chat, "", sourceEventID); handled {
 		return nil, err
 	}
-	target := remoteIDOf(msg.TargetMessage)
+	target := c.outboundStanzaTargetID(chat, msg.TargetMessage)
 	if target == "" {
 		return nil, bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixTargetUnknown, nil)))
 	}
@@ -211,7 +211,7 @@ func (c *XMPPClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 	if err != nil {
 		return err
 	}
-	target := remoteIDOf(targetMessage)
+	target := c.outboundStanzaTargetID(chat, targetMessage)
 	if target == "" {
 		return bridgev2.RespError(mautrix.MUnrecognized.WithMessage("%s", c.text(ctx, i18n.KeyMatrixTargetUnknown, nil)))
 	}

@@ -39,15 +39,17 @@ func (c *XMPPClient) queueRemoteEvent(evt bridgev2.RemoteEvent) error {
 	return errors.New("bridge rejected inbound XMPP event")
 }
 
-// putEventRefs records every stable XEP-0359/archive identifier that an XMPP
-// peer may cite in replies, edits, reactions, retractions or receipts. Raw
-// stanza IDs remain separately available in message metadata.
-func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) error {
-	if ev == nil || ev.Kind != messaging.EventMessage || ev.RemoteID == "" || c.Main == nil || c.Main.Store == nil {
+// eventRefSenderKeys returns every authenticated sender identity a message may
+// be addressed by. Direct chats use the bare peer JID. Group chats also keep
+// the visible nick and stable occupant-id aliases: occupant IDs can migrate
+// after room capability discovery, and own MUC messages must resolve whether
+// the sender is identified by the account or by the room occupancy.
+func eventRefSenderKeys(ev *messaging.Event) []string {
+	if ev == nil {
 		return nil
 	}
-	senderKeys := []string{ev.SenderKey()}
-	addSenderKey := func(key string) {
+	senderKeys := make([]string, 0, 4)
+	add := func(key string) {
 		if key == "" {
 			return
 		}
@@ -58,18 +60,45 @@ func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) erro
 		}
 		senderKeys = append(senderKeys, key)
 	}
+	add(ev.SenderKey())
 	if ev.Chat.Kind != messaging.ChatDirect {
 		// XEP-0461 "to" addresses the visible room occupant JID, while the
-		// daemon may track a distinct server occupant-id. Register the nick
-		// alias as well so exact lookups succeed without guessing.
+		// daemon may track a distinct server occupant-id. SenderKey already
+		// covers the occupant-id; also register the nick and disclosed real
+		// JID so lookups survive occupant-id reconciliation and privacy modes.
 		if ev.OccupantNick != "" {
-			addSenderKey(ev.Chat.Peer.Bare().String() + "/" + ev.OccupantNick)
+			add(ev.Chat.Peer.Bare().String() + "/" + ev.OccupantNick)
 		}
 		if !ev.Sender.IsZero() {
-			addSenderKey(ev.Sender.Bare().String())
+			add(ev.Sender.Bare().String())
 		}
 	}
-	seen := make(map[string]struct{}, len(ev.StanzaIDs)+3)
+	return senderKeys
+}
+
+// putEventRefs records every stable XEP-0359/archive identifier that an XMPP
+// peer may cite in replies, edits, reactions, retractions or receipts. Raw
+// stanza IDs remain separately available in message metadata.
+func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) error {
+	if ev == nil || ev.Kind != messaging.EventMessage || ev.RemoteID == "" {
+		return nil
+	}
+	return c.putMessageRefs(ctx, ev, ev.RemoteID)
+}
+
+// putMessageRefs stores the identifier aliases for one bridge message under
+// every sender identity that can legitimately address it. It is also used for
+// suppressed own-message echoes, whose server-assigned stanza IDs are only
+// observed after the Matrix-originated send completes.
+func (c *XMPPClient) putMessageRefs(ctx context.Context, ev *messaging.Event, bridgeID string) error {
+	if ev == nil || bridgeID == "" || c.Main == nil || c.Main.Store == nil || c.UserLogin == nil {
+		return nil
+	}
+	senderKeys := eventRefSenderKeys(ev)
+	if len(senderKeys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ev.StanzaIDs)+4)
 	var ids []string
 	add := func(id string) {
 		if id == "" {
@@ -89,7 +118,7 @@ func (c *XMPPClient) putEventRefs(ctx context.Context, ev *messaging.Event) erro
 	}
 	for _, senderKey := range senderKeys {
 		for _, id := range ids {
-			if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), id, senderKey, ev.RemoteID); err != nil {
+			if err := c.Main.Store.PutRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), id, senderKey, bridgeID); err != nil {
 				return err
 			}
 		}
@@ -347,14 +376,23 @@ func (c *XMPPClient) resolveTarget(ctx context.Context, ev *messaging.Event, raw
 	if rawID == "" {
 		return "", nil
 	}
-	senderKey := ""
 	if sameSender {
-		senderKey = ev.SenderKey()
-		if senderKey == "" {
-			return "", nil
+		// Try every authenticated sender alias. A MUC occupant may have been
+		// indexed under a nick/fallback ID before XEP-0421 discovery migrated
+		// it to the stable occupant ID, and own messages may be indexed under
+		// either the account JID or the room occupancy.
+		for _, senderKey := range eventRefSenderKeys(ev) {
+			bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, senderKey)
+			if err != nil {
+				return "", err
+			}
+			if bridgeID != "" {
+				return networkid.MessageID(bridgeID), nil
+			}
 		}
+		return "", nil
 	}
-	bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, senderKey)
+	bridgeID, err := c.Main.Store.ResolveRef(ctx, string(c.UserLogin.ID), ev.Chat.PortalID(), rawID, "")
 	if err != nil || bridgeID == "" {
 		return "", err
 	}

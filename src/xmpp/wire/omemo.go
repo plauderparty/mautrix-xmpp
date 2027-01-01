@@ -348,11 +348,16 @@ func BuildOMEMO2Message(event *messaging.Event, sid uint32, keys []OMEMO2Key, pa
 }
 
 // BuildLegacyMessage builds an OMEMO 0.3 encrypted stanza. Legacy messages
-// authenticate only their payload; XEP-0461 reply metadata is carried outside
-// the encrypted element because the legacy payload is body-only.
+// authenticate only their payload; XEP-0461 reply metadata and the XEP-0308
+// correction target are carried outside the encrypted element because the
+// legacy payload is body-only. A correction carries no empty fallback marker:
+// the decrypted body is the actual replacement content, not fallback text.
 func BuildLegacyMessage(event *messaging.Event, sid uint32, iv []byte, keys []LegacyKey, payload []byte, hasPayload bool) (*Element, error) {
 	if event == nil {
 		return nil, errors.New("nil message")
+	}
+	if event.Kind == messaging.EventEdit && event.Replaces == "" {
+		return nil, errors.New("legacy edit requires a replacement target")
 	}
 	if !omemo.ValidDeviceID(sid) || len(iv) != 12 || len(keys) == 0 || len(keys) > omemo.MaxDevices*2 {
 		return nil, fmt.Errorf("%w: legacy OMEMO message", omemo.ErrMalformed)
@@ -388,6 +393,9 @@ func BuildLegacyMessage(event *messaging.Event, sid uint32, iv []byte, keys []Le
 	msg.Add(envelope)
 	if event.Kind == messaging.EventMessage {
 		addReplyElement(msg, event)
+	}
+	if event.Kind == messaging.EventEdit {
+		msg.Add(New(NSCorrection, "replace").SetAttr("id", event.Replaces))
 	}
 	msg.Add(New(NSHints, "store"))
 	return msg, nil

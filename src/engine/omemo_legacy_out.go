@@ -35,11 +35,14 @@ func omemoLegacyUntrustedError(devices []legacyRecipient) error {
 }
 
 // prepareLegacyOMEMOSend handles OMEMO 0.3 conversations. The legacy protocol
-// authenticates only the payload, so only plain text bodies are supported.
-// Encrypted attachments use their XEP-0454 aesgcm:// URL as that body; no OOB
-// element is emitted outside the encrypted payload. XEP-0444 reactions are
-// body-less metadata that legacy payloads cannot carry, so they are sent as
-// normal clear-text reaction stanzas without touching OMEMO state.
+// authenticates only the payload, so only plain text bodies and plain-text
+// corrections of those bodies are supported. A correction encrypts its
+// replacement body and carries the XEP-0308 target outside the encrypted
+// payload, like XEP-0461 reply metadata. Encrypted attachments use their
+// XEP-0454 aesgcm:// URL as that body; no OOB element is emitted outside the
+// encrypted payload. XEP-0444 reactions are body-less metadata that legacy
+// payloads cannot carry, so they are sent as normal clear-text reaction
+// stanzas without touching OMEMO state.
 func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job, event *messaging.Event, peerDevices []uint32) (*xmppwire.Element, bool, error) {
 	store, ok := e.omemoInfra()
 	if !ok {
@@ -48,10 +51,13 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 	if event.Kind == messaging.EventReactions {
 		return nil, false, nil
 	}
-	if event.Kind != messaging.EventMessage {
-		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
+	if event.Kind != messaging.EventMessage && event.Kind != messaging.EventEdit {
+		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages and edits", ErrOMEMOUnsupportedContent)
 	}
 	if len(event.Attachments) > 0 {
+		if event.Kind == messaging.EventEdit {
+			return nil, true, fmt.Errorf("%w: legacy OMEMO edits do not support attachments", ErrOMEMOUnsupportedContent)
+		}
 		if err := validateOMEMOAttachments(event); err != nil {
 			return nil, true, err
 		}
@@ -61,7 +67,7 @@ func (e *Engine) prepareLegacyOMEMOSend(ctx context.Context, job reliability.Job
 		return nil, true, err
 	}
 	if body == "" {
-		return nil, true, fmt.Errorf("%w: legacy OMEMO only supports plain text messages", ErrOMEMOUnsupportedContent)
+		return nil, true, fmt.Errorf("%w: legacy OMEMO requires a plain text body", ErrOMEMOUnsupportedContent)
 	}
 	peerJID := event.Chat.Peer.Bare()
 

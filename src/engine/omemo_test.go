@@ -1347,6 +1347,55 @@ func TestOMEMOLegacyDirectRoundTripAndPlaintextGuard(t *testing.T) {
 		t.Fatalf("legacy reaction leaked a plaintext body: %+v", reactionStanza)
 	}
 	server.mu.Unlock()
+
+	// Legacy OMEMO carries corrections by encrypting the replacement body and
+	// placing only the XEP-0308 target outside the encrypted payload.
+	editJob, err := engA.Enqueue(context.Background(), &messaging.Event{
+		Account: account, Chat: messaging.DirectChat(peer), Sender: account,
+		OriginID: "legacy-edit", Replaces: "legacy-2", Kind: messaging.EventEdit,
+		Body: "legacy edited secret", Timestamp: time.Now().UTC().Add(3 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "bob decrypts legacy edit", func() bool { return sinkB.count() == 3 })
+	if result, ok := sinkA.resultForJob(editJob); !ok || result.state != reliability.JobSent {
+		t.Fatalf("legacy edit result = %+v, ok=%v", result, ok)
+	}
+	events = sinkB.eventsSnapshot()
+	edited := events[2]
+	if edited.Kind != messaging.EventEdit || edited.Replaces != "legacy-2" || edited.Body != "legacy edited secret" {
+		t.Fatalf("inbound legacy edit = %#v", edited)
+	}
+	editedRec, err := storeA.LoadOMEMOAccount(context.Background(), account)
+	if err != nil || editedRec == nil || editedRec.Revision <= afterRec.Revision {
+		t.Fatalf("legacy edit did not advance OMEMO state: before=%+v after=%+v err=%v", afterRec, editedRec, err)
+	}
+	server.mu.Lock()
+	editStanza := server.messages[len(server.messages)-1]
+	if editStanza.Child(xmppwire.NSLegacyOMEMO, "encrypted") == nil {
+		server.mu.Unlock()
+		t.Fatalf("legacy edit was not encrypted: %+v", editStanza)
+	}
+	replace := editStanza.Child(xmppwire.NSCorrection, "replace")
+	if replace == nil || replace.Attr("id") != "legacy-2" {
+		server.mu.Unlock()
+		t.Fatalf("legacy edit correction metadata = %#v", replace)
+	}
+	if editStanza.Child(xmppwire.NSFallback, "fallback") != nil {
+		server.mu.Unlock()
+		t.Fatalf("legacy edit emitted an empty whole-body fallback: %+v", editStanza)
+	}
+	editRaw, err := xmppwire.EncodeXML(editStanza)
+	if err != nil {
+		server.mu.Unlock()
+		t.Fatal(err)
+	}
+	if editStanza.Child(xmppwire.NSClient, "body") != nil || strings.Contains(string(editRaw), "legacy edited secret") {
+		server.mu.Unlock()
+		t.Fatalf("legacy edit leaked plaintext: %s", editRaw)
+	}
+	server.mu.Unlock()
 }
 
 func TestOMEMOLegacyRetractionIsSkippedWithoutEncryption(t *testing.T) {

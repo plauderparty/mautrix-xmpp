@@ -2726,7 +2726,7 @@ func TestBridgeIgnoresUnsupportedRetractionOutcome(t *testing.T) {
 		OriginID: "retract-origin", MatrixEventID: "$redact:test", Retracts: "remote-1",
 		Timestamp: time.Now().UTC(),
 	}
-	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrOMEMOUnsupportedContent)
+	cause := fmt.Errorf("%w: legacy OMEMO does not support retractions", engine.ErrOMEMOUnsupportedContent)
 	beforeEvents := len(tb.matrix.snapshotEvents())
 	beforeStatuses := len(tb.matrix.snapshotStatuses())
 	client.processSendResult(sendResult{event: ev, state: reliability.JobDead, err: cause})
@@ -2761,7 +2761,7 @@ func TestBridgeStillShowsUnsupportedEditFailure(t *testing.T) {
 		OriginID: "edit-origin", MatrixEventID: "$edit:test", Replaces: "remote-1", Body: "edited",
 		Timestamp: time.Now().UTC(),
 	}
-	cause := fmt.Errorf("%w: legacy OMEMO only supports plain text messages", engine.ErrOMEMOUnsupportedContent)
+	cause := fmt.Errorf("%w: encrypted group chats are not supported", engine.ErrOMEMOUnsupportedContent)
 	client.processSendResult(sendResult{event: ev, state: reliability.JobDead, err: cause})
 	waitForCondition(t, 3*time.Second, func() bool {
 		for _, evt := range tb.matrix.snapshotEvents() {

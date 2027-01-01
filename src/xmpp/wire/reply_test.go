@@ -228,6 +228,46 @@ func TestBuildLegacyMessageCarriesReplyOutsideEncryption(t *testing.T) {
 	}
 }
 
+func TestBuildLegacyMessageCarriesCorrectionOutsideEncryption(t *testing.T) {
+	ev := testEvent(t, "legacy correction secret")
+	ev.Kind = messaging.EventEdit
+	ev.Replaces = "sender-origin-1"
+	msg, err := BuildLegacyMessage(ev, 1, make([]byte, 12),
+		[]LegacyKey{{Device: 2, Data: []byte("key")}}, []byte("ciphertext"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Child(NSLegacyOMEMO, "encrypted") == nil {
+		t.Fatal("legacy correction has no encrypted payload")
+	}
+	if msg.Child(NSClient, "body") != nil {
+		t.Fatal("legacy correction leaked a plaintext body")
+	}
+	replace := msg.Child(NSCorrection, "replace")
+	if replace == nil || replace.Attr("id") != "sender-origin-1" {
+		t.Fatalf("legacy correction metadata = %#v", replace)
+	}
+	if msg.Child(NSFallback, "fallback") != nil {
+		t.Fatal("legacy correction emitted an empty whole-body fallback marker")
+	}
+	if msg.Attr("id") != ev.OriginID {
+		t.Fatalf("legacy correction stanza id = %q, want %q", msg.Attr("id"), ev.OriginID)
+	}
+	raw, err := EncodeXML(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "legacy correction secret") {
+		t.Fatalf("legacy correction stanza leaked plaintext: %s", raw)
+	}
+
+	ev.Replaces = ""
+	if _, err := BuildLegacyMessage(ev, 1, make([]byte, 12),
+		[]LegacyKey{{Device: 2, Data: []byte("key")}}, []byte("ciphertext"), true); err == nil {
+		t.Fatal("legacy correction without a replacement target was accepted")
+	}
+}
+
 func TestDecodeOuterReplyFromGajimShapedEncryptedStanza(t *testing.T) {
 	plaintext := "> ja, alles super xD\nlegacy reply"
 	el := parseXML(t, `<message xmlns="jabber:client" from="peer@example.org/phone" to="me@example.com" id="g2" type="chat">
